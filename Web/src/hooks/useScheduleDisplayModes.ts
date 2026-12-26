@@ -3,6 +3,7 @@ import ApiService from '@services/api.service';
 import { useSignalR } from '@contexts/SignalRContext/useSignalR';
 import type { NotificationDisplayModeChangedEvent } from '@contexts/SignalRContext/types';
 import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
+import { getErrorMessage } from '@utils/error';
 import type {
   NotificationDisplayMode,
   ServiceScheduleInfo
@@ -15,6 +16,12 @@ interface ScheduleDisplayModes {
   defaultMode: NotificationDisplayMode;
   /** False until the first read of both settles, answered or not. */
   ready: boolean;
+  /** False until the global default was read or pushed; `defaultMode` is then nobody's choice. */
+  defaultModeRead: boolean;
+  /** Why the last read of the global default failed, only while it was never read. */
+  defaultModeError: string | null;
+  /** Reads both again; Retry for the global default. */
+  retry: () => Promise<void>;
 }
 
 /**
@@ -47,6 +54,8 @@ export function useScheduleDisplayModes(): ScheduleDisplayModes {
   const [displayModes, setDisplayModes] = useState<ScheduleDisplayModeMap>({});
   const [defaultMode, setDefaultMode] = useState<NotificationDisplayMode>('full');
   const [ready, setReady] = useState(false);
+  const [defaultModeRead, setDefaultModeRead] = useState(false);
+  const [defaultReadError, setDefaultReadError] = useState<string | null>(null);
   const { on, off, invoke, isConnected } = useSignalR();
   const isConnectedRef = useRef(isConnected);
   isConnectedRef.current = isConnected;
@@ -65,6 +74,7 @@ export function useScheduleDisplayModes(): ScheduleDisplayModes {
     defaultGeneration.current += 1;
     resyncPending.current.defaultMode = false;
     setDefaultMode(event.mode);
+    setDefaultModeRead(true);
   }, []);
 
   const refresh = useCallback(async (): Promise<void> => {
@@ -97,6 +107,7 @@ export function useScheduleDisplayModes(): ScheduleDisplayModes {
         .catch((error: unknown) => {
           if (active.current && defaultGeneration.current === defaultRequest) {
             resyncPending.current.defaultMode = true;
+            setDefaultReadError(getErrorMessage(error));
           }
           console.error('useScheduleDisplayModes default seed failed:', error);
         })
@@ -136,5 +147,12 @@ export function useScheduleDisplayModes(): ScheduleDisplayModes {
     void refresh();
   });
 
-  return { modes: displayModes, defaultMode, ready };
+  return {
+    modes: displayModes,
+    defaultMode,
+    ready,
+    defaultModeRead,
+    defaultModeError: defaultModeRead ? null : defaultReadError,
+    retry: refresh
+  };
 }

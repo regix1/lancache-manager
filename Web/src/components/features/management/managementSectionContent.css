@@ -531,7 +531,6 @@
 
 .db-table-destinations-label {
   color: var(--theme-text-muted);
-  opacity: 0.7;
 }
 
 .db-table-destination {

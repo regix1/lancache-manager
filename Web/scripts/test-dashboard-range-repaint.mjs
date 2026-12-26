@@ -82,22 +82,29 @@ test('the fetch writes no slice before the batch answers', () => {
 });
 
 test('a range change asks for no skeleton', () => {
-  const [rangeChange] = collectIn(
-    file,
-    (node) =>
-      ts.isCallExpression(node) &&
-      node.expression.getText(file) === 'fetchAllData' &&
-      node.arguments.length === 1 &&
-      node.arguments[0].getText(file).includes('timeRangeChange')
-  );
-  assert.ok(rangeChange, 'the time range effect is what refetches on a new range');
+  const callsIn = (root, name) =>
+    collectIn(root, (node) => ts.isCallExpression(node) && node.expression.getText(file) === name);
+  const declared = (name) =>
+    collectIn(
+      file,
+      (node) => ts.isVariableDeclaration(node) && node.name.getText(file) === name
+    )[0];
 
-  const showLoading = rangeChange.arguments[0].properties.find(
-    (property) => property.name.getText(file) === 'showLoading'
+  const rangeEffect = callsIn(file, 'useEffect').find((effect) =>
+    effect.arguments[0].getText(file).includes('prevTimeRangeRef.current = timeRange')
   );
-  assert.equal(
-    showLoading?.initializer.getText(file),
-    'false',
+  assert.ok(rangeEffect, 'the time range effect is what refetches on a new range');
+  assert.equal(callsIn(rangeEffect, 'readNewRange').length, 1, 'a new range starts one read');
+  assert.deepEqual(
+    callsIn(declared('readNewRange'), 'refreshData').map((call) => call.getText(file)),
+    ['refreshData(true)'],
+    'the read is forced, so a running request or the debounce cannot drop it'
+  );
+
+  const [batch] = callsIn(declared('refreshData'), 'fetchAllData');
+  assert.ok(batch, 'refreshData reads the batch');
+  assert.ok(
+    !batch.arguments[0].getText(file).includes('showLoading'),
     'a skeleton here hides the old figures without replacing them until the fetch completes'
   );
 });

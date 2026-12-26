@@ -70,7 +70,7 @@
 
 /* The strip's column count follows its card's width, not the window's: a half-width card on a
    tablet or a two-column desktop is as narrow as a phone card. */
-.widget-card:has(> .dash-readout) {
+.widget-card:has(.dash-readout) {
   container-type: inline-size;
 }
 
@@ -230,13 +230,11 @@
   white-space: nowrap;
 }
 
-.peak-usage-heatmap-row-label--am,
-.peak-usage-skeleton-row-label--am {
+.peak-usage-heatmap-row-label--am {
   grid-area: am;
 }
 
-.peak-usage-heatmap-row-label--pm,
-.peak-usage-skeleton-row-label--pm {
+.peak-usage-heatmap-row-label--pm {
   grid-area: pm;
 }
 
@@ -273,19 +271,6 @@
 .peak-usage-hour-label {
   white-space: nowrap;
   text-align: center;
-}
-
-.peak-usage-skeleton-row-label {
-  width: 1.75rem;
-  height: 0.625rem;
-  border-radius: var(--theme-border-radius-sm);
-}
-
-.peak-usage-skeleton-axis-tick {
-  height: 0.5rem;
-  width: 70%;
-  margin-inline: auto;
-  border-radius: var(--theme-border-radius-sm);
 }
 
 /* Peak Usage heatmap legend swatches (static styles; cell colors stay
@@ -472,65 +457,6 @@
   padding: 0;
 }
 
-/* PeakUsageHours skeleton */
-.peak-usage-skeleton {
-  display: flex;
-  flex-direction: column;
-  gap: 0.75rem;
-}
-
-.peak-usage-skeleton-bar {
-  height: 2rem;
-  width: 100%;
-  border-radius: var(--theme-border-radius);
-}
-
-.peak-usage-skeleton-cards {
-  display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 0.75rem;
-}
-
-.peak-usage-skeleton-card {
-  display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
-  padding: 0.75rem;
-  min-height: 72px;
-  border-radius: var(--theme-border-radius);
-  background: var(--theme-skeleton-base);
-}
-
-.peak-usage-skeleton-card-label {
-  height: 0.625rem;
-  width: 50%;
-  border-radius: var(--theme-border-radius-sm);
-}
-
-.peak-usage-skeleton-card-value {
-  height: 1.5rem;
-  width: 40%;
-  border-radius: var(--theme-border-radius-sm);
-}
-
-.peak-usage-skeleton-cell {
-  width: 100%;
-  height: 1.25rem;
-  border-radius: var(--theme-border-radius-sm);
-}
-
-.peak-usage-skeleton-legend {
-  display: flex;
-  gap: 0.75rem;
-  padding-top: 0.75rem;
-}
-
-.peak-usage-skeleton-legend-item {
-  height: 0.625rem;
-  width: 3rem;
-  border-radius: var(--theme-border-radius-sm);
-}
-
 .cache-growth-progress {
   display: block;
   -webkit-appearance: none;
@@ -651,6 +577,41 @@
   min-height: 16rem;
   font-size: var(--font-size-sm);
   color: var(--theme-text-muted);
+}
+
+/* From 640px up the chart has one height, and the box that stands in for it (loading, empty,
+   failed) has that height plus the 3rem of the legend row only a drawn chart carries, so the page
+   below the card does not move when the answer comes. The basis is set because a chart without one
+   first draws at half its width. */
+@media (min-width: 640px) {
+  .dash-line-chart {
+    flex-basis: 22rem;
+    min-height: 22rem;
+  }
+
+  .dash-line-chart-placeholder {
+    min-height: 25rem;
+  }
+}
+
+/* Up to here Compare's controls can take two rows, which makes its card the taller one. Both tabs
+   have that height, the chart taking the spare 3rem, so a tab switch does not move the page. */
+@media (min-width: 640px) and (max-width: 819.98px) {
+  .line-trend-card {
+    min-height: 41.0625rem;
+  }
+
+  .dash-line-chart {
+    max-height: 25rem;
+  }
+}
+
+/* On the narrowest phones the tab switch can take a second row. The chart gives up that row's
+   height, so the card keeps the one it has on every phone. */
+@media (max-width: 359.98px) {
+  .dash-line-chart {
+    min-height: 13.25rem;
+  }
 }
 
 .line-trend-header {

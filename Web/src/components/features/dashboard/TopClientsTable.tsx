@@ -92,7 +92,8 @@ const TopClientsTable: React.FC<TopClientsTableProps> = memo(
     const { t } = useTranslation();
     // The rows arrive as a prop; whether their section failed, and why, lives in the dashboard data.
     // A batch whose every section failed (`batchFailed`) has one box at the top of the Dashboard.
-    const { failedSections, batchFailed, error, batchRetrying, retryBatch } = useStats();
+    const { failedSections, batchFailed, error, rangeFetching, batchRetrying, retryBatch } =
+      useStats();
     const loadError = failedSections.clients ? error : null;
     const [sortBy, setSortBy] = useState<SortOption>('total');
 
@@ -118,6 +119,7 @@ const TopClientsTable: React.FC<TopClientsTableProps> = memo(
     }, [clientStats, sortBy]);
 
     const displayClients = useMemo(() => sortedClients.slice(0, 10), [sortedClients]);
+    const awaitingRange = rangeFetching && displayClients.length === 0 && loadError === null;
 
     // The server ranks by traffic and stops at 100, so every sort here re-ranks that set only.
     const isRankedWithinCap = clientStats.length >= 100;
@@ -228,7 +230,7 @@ const TopClientsTable: React.FC<TopClientsTableProps> = memo(
 
         {(loading || displayClients.length > 0) && loadErrorBlock}
 
-        {loading ? (
+        {loading || awaitingRange ? (
           loadingRows
         ) : displayClients.length > 0 ? (
           <>

@@ -32,6 +32,8 @@ interface RetroDownloadsHookOptions {
   client: string;
   /** Free-text search. */
   search: string;
+  /** The search box as it reads now. `search` follows it a moment later, when typing pauses. */
+  typedSearch: string;
   /** Whether to hide 127.0.0.1 / ::1 rows. */
   hideLocalhost: boolean;
   /** Whether to hide zero-byte rows. */
@@ -79,6 +81,9 @@ interface RetroDownloadsHookResult {
   isRequesting: boolean;
   /** True once a request has answered. The totals above are placeholders until then. */
   hasResponse: boolean;
+  /** True when the last answer is for the range, filters and search that are picked now. An empty
+   *  list says something about them only then. */
+  answersFilters: boolean;
   error: Error | null;
   /** Asks for the same page again; the last rows stay on screen while it runs. */
   reload: () => void;
@@ -180,6 +185,7 @@ export function useRetroDownloads(options: RetroDownloadsHookOptions): RetroDown
     service,
     client,
     search,
+    typedSearch,
     hideLocalhost,
     hideMetadata,
     hideSmallFiles,
@@ -208,6 +214,26 @@ export function useRetroDownloads(options: RetroDownloadsHookOptions): RetroDown
   // placeholder by value, so the difference has to be carried by the absence itself: a reader that
   // acts on the count needs to know it is looking at an answer and not at a fetch that has not run.
   const [data, setData] = useState<RetroDownloadResponse | null>(null);
+  // Everything that decides which downloads a list holds. Page, size, sort and grouping are left
+  // out: a list that is empty stays empty under any of them.
+  const filtersWith = (searchText: string): string =>
+    JSON.stringify([
+      mockMode,
+      service,
+      client,
+      searchText,
+      hideLocalhost,
+      hideMetadata,
+      hideSmallFiles,
+      hideEvicted,
+      hideUnknown,
+      hitMiss,
+      startTime,
+      endTime,
+      eventId
+    ]);
+  const requestedFilters = filtersWith(search);
+  const [answeredFilters, setAnsweredFilters] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [isFetching, setIsFetching] = useState<boolean>(false);
   const [isRequesting, setIsRequesting] = useState<boolean>(false);
@@ -352,6 +378,7 @@ export function useRetroDownloads(options: RetroDownloadsHookOptions): RetroDown
     // the same walk.
     if (mockMode && !isAllItems) {
       setData(MockDataService.generateMockRetroData(params));
+      setAnsweredFilters(requestedFilters);
       hasInitialDataRef.current = true;
       setError(null);
       setIsFetching(false);
@@ -390,6 +417,7 @@ export function useRetroDownloads(options: RetroDownloadsHookOptions): RetroDown
     pending
       .then((response) => {
         setData(response);
+        setAnsweredFilters(requestedFilters);
         hasInitialDataRef.current = true;
         setError(null);
       })
@@ -405,6 +433,7 @@ export function useRetroDownloads(options: RetroDownloadsHookOptions): RetroDown
           // selection is pruned elsewhere, so an empty result is the correct state here,
           // not an error banner.
           setData(EMPTY_RESPONSE);
+          setAnsweredFilters(requestedFilters);
           hasInitialDataRef.current = true;
           setError(null);
           return;
@@ -458,6 +487,7 @@ export function useRetroDownloads(options: RetroDownloadsHookOptions): RetroDown
     startTime,
     endTime,
     eventId,
+    requestedFilters,
     refreshVersion
   ]);
 
@@ -476,6 +506,7 @@ export function useRetroDownloads(options: RetroDownloadsHookOptions): RetroDown
     isFetching,
     isRequesting,
     hasResponse: data !== null,
+    answersFilters: answeredFilters === filtersWith(typedSearch),
     error,
     reload
   };

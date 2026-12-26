@@ -978,12 +978,14 @@ const EventCalendar: React.FC<EventCalendarProps> = ({ events, onEventClick, onD
       {/* Empty month message */}
       {!hasEventsThisMonth && (
         <div className="mt-6 py-6 text-center rounded-lg border border-dashed border-[var(--theme-border-secondary)] bg-[var(--theme-bg-tertiary-strong)]">
-          <p className="text-sm font-medium mb-1 text-[var(--theme-text-secondary)]">
+          <p className="text-sm font-medium text-[var(--theme-text-secondary)]">
             {t('events.calendar.emptyMonth', { month: monthNames[currentMonth.getMonth()] })}
           </p>
-          <p className="text-xs text-[var(--theme-text-muted)]">
-            {t('events.calendar.emptyMonthHint')}
-          </p>
+          {onDayClick && (
+            <p className="text-xs mt-1 text-[var(--theme-text-muted)]">
+              {t('events.calendar.emptyMonthHint')}
+            </p>
+          )}
         </div>
       )}
     </div>

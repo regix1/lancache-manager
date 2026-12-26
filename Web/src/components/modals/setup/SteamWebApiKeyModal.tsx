@@ -144,7 +144,7 @@ const SteamWebApiKeyModal: React.FC<SteamWebApiKeyModalProps> = ({
 
           <div className="space-y-2 text-sm text-themed-secondary">
             <p className="font-medium text-info-text">{t('modals.steamWebApi.info.stepsTitle')}</p>
-            <ol className="list-decimal list-inside space-y-1 ml-2">
+            <ol className="list-decimal list-inside space-y-1 ml-2 break-words">
               <li>
                 {t('modals.steamWebApi.info.step1')}{' '}
                 <a

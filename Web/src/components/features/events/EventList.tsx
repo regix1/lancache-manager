@@ -501,12 +501,14 @@ const EventList: React.FC<EventListProps> = ({ events, onEventClick }) => {
         <div className="w-16 h-16 mx-auto mb-4 rounded-2xl flex items-center justify-center bg-[var(--theme-bg-tertiary)]">
           <CalendarClock className="w-8 h-8 text-[var(--theme-text-muted)]" />
         </div>
-        <h3 className="text-lg font-semibold mb-2 text-[var(--theme-text-primary)]">
+        <h3 className="text-lg font-semibold text-[var(--theme-text-primary)]">
           {t('events.list.empty.title')}
         </h3>
-        <p className="text-sm max-w-sm mx-auto text-[var(--theme-text-secondary)]">
-          {t('events.list.empty.description')}
-        </p>
+        {onEventClick && (
+          <p className="text-sm max-w-sm mt-2 mx-auto text-[var(--theme-text-secondary)]">
+            {t('events.list.empty.description')}
+          </p>
+        )}
       </div>
     );
   }

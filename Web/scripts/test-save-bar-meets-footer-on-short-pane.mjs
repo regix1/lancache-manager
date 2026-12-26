@@ -172,14 +172,15 @@ test(
         },
         // Measured in its failed-load state, where every card keeps the height it had while loading,
         // the row of its range chip included: 838px for Service Analytics, which loads at the height
-        // of five services, and 398px for Cache Growth in the Live range.
+        // of five services, 498px for Peak Usage Hours, which loads at the height of its loaded chart,
+        // and 398px for Cache Growth in the Live range.
         {
           name: 'Dashboard at 390x844',
           shape: { open: openOn('dashboard', 'main'), width: 390, height: 844 },
-          main: [0, 114, 390, 5301],
-          content: [16, 138, 358, 5253],
-          footer: [0, 5415, 390, 53],
-          scrollHeight: 5468
+          main: [0, 114, 390, 5445],
+          content: [16, 138, 358, 5397],
+          footer: [0, 5559, 390, 53],
+          scrollHeight: 5612
         },
         {
           name: 'Downloads at 390x844',

@@ -28,7 +28,8 @@ import { useSignalR } from '@contexts/SignalRContext/useSignalR';
 import { useStats, useDownloads } from '@contexts/DashboardDataContext/hooks';
 import ApiService from '@services/api.service';
 import { ApiError } from '@services/apiError';
-import { getErrorMessage, isTimeoutError } from '@utils/error';
+import { changeFailure, getErrorMessage, isTimeoutError } from '@utils/error';
+import { failedWith, type ChangeFailure } from '@utils/failureAttempt';
 import { SAVE_TIMEOUT_MS } from '@utils/saveQueue';
 import { useKnownClientIps } from '@/hooks/useKnownClientIps';
 import ClientPane from './ClientPane';
@@ -426,6 +427,12 @@ const ClientsSection: React.FC<ClientsSectionProps> = ({
   const [deleteConfirmGroup, setDeleteConfirmGroup] = useState<ClientGroup | null>(null);
   const shownDeleteGroup = useHeldValue(deleteConfirmGroup);
   const [deletingGroup, setDeletingGroup] = useState(false);
+  const [deleteGroupError, setDeleteGroupError] = useState<ChangeFailure | null>(null);
+
+  const askDeleteGroup = (group: ClientGroup): void => {
+    setDeleteGroupError(null);
+    setDeleteConfirmGroup(group);
+  };
 
   const confirmDeleteGroup = async (): Promise<void> => {
     if (deleteConfirmGroup === null || deletingGroup) return;
@@ -438,13 +445,11 @@ const ClientsSection: React.FC<ClientsSectionProps> = ({
       );
       setDeleteConfirmGroup(null);
     } catch (err) {
-      if (isTimeoutError(err)) {
-        // The delete may still land, and it is this page's own then, so its mark stays.
-        onError(t('common.errors.changeNoAnswer'));
-      } else {
-        deletedHereRef.current = null;
-        onError(t('management.sections.clients.errors.deleteNicknameFailed'), err);
-      }
+      // A delete that got no answer may still land, and it is this page's own then, so its mark stays.
+      if (!isTimeoutError(err)) deletedHereRef.current = null;
+      setDeleteGroupError(
+        failedWith(changeFailure(t('management.sections.clients.errors.deleteNicknameFailed'), err))
+      );
     } finally {
       setDeletingGroup(false);
     }
@@ -550,7 +555,7 @@ const ClientsSection: React.FC<ClientsSectionProps> = ({
             onSaved={(next: ClientsPick) => {
               if (panesLeftRef.current === panesLeft) movePick(next);
             }}
-            onDelete={setDeleteConfirmGroup}
+            onDelete={askDeleteGroup}
           />
         );
     }
@@ -814,6 +819,16 @@ const ClientsSection: React.FC<ClientsSectionProps> = ({
         <Alert color="warning" icon={null}>
           <p className="text-sm">{t('management.sections.clients.deleteNicknameWarning')}</p>
         </Alert>
+        {deleteGroupError !== null && (
+          <Alert
+            key={deleteGroupError.attempt}
+            color="error"
+            icon={null}
+            title={deleteGroupError.title}
+          >
+            {deleteGroupError.text}
+          </Alert>
+        )}
       </ConfirmationModal>
     </TabPanel>
   );

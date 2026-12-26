@@ -3466,7 +3466,7 @@ class ApiService {
   static async getPrefillDefaults(service: string): Promise<PrefillDefaults> {
     const response = await fetch(
       `${API_BASE}/system/prefill-defaults?service=${service}`,
-      this.getFetchOptions()
+      this.getFetchOptions({ signal: AbortSignal.timeout(10000) })
     );
     return ApiService.handleResponse<PrefillDefaults>(response);
   }

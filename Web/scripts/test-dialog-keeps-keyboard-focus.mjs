@@ -222,6 +222,12 @@ const waitForFocusTag = async (page, expected, message) => {
   }
 };
 
+/** Moves the keyboard focus to the item of the open menu. */
+const focusMenuItem = async (page) => {
+  await page.getByRole('button', { name: 'Item', exact: true }).focus();
+  assert.equal(await readFocusTag(page), 'BUTTON', 'the menu item has the focus');
+};
+
 const openLower = async (page) => {
   await page.locator('#opener').focus();
   await page.keyboard.press('Enter');
@@ -756,6 +762,7 @@ if (!PLAYWRIGHT_PATH) {
               await openLower(page);
               await page.locator('#a-ctl').focus();
               await triggerCause(page, 'a', mode);
+              await waitForFocusTag(page, 'late in lower', 'expected heading focus');
               await page.waitForTimeout(200);
               assert.equal(await readFocusTag(page), 'late in lower');
               assert.deepEqual(pageErrors, []);
@@ -1041,7 +1048,7 @@ if (!PLAYWRIGHT_PATH) {
               if (focusTarget === 'button') {
                 await page.locator('#menu').focus();
               } else {
-                await page.getByText('Item', { exact: true }).focus();
+                await focusMenuItem(page);
               }
               await page.locator('#label').click();
               await page.waitForTimeout(200);
@@ -1094,7 +1101,7 @@ if (!PLAYWRIGHT_PATH) {
             await page.keyboard.press('Enter');
             await page.locator('#label').waitFor();
             await page.evaluate(settle);
-            await page.getByText('Item', { exact: true }).focus();
+            await focusMenuItem(page);
             await page.mouse.click(8, 8);
             await waitGone(page, '#label');
             await page.evaluate(settle);
@@ -1137,7 +1144,7 @@ if (!PLAYWRIGHT_PATH) {
             await page.keyboard.press('Enter');
             await page.locator('#label').waitFor();
             await page.evaluate(settle);
-            await page.getByText('Item', { exact: true }).focus();
+            await focusMenuItem(page);
             await page.evaluate(() => globalThis.item_a(false));
             await waitForFocusTag(
               page,

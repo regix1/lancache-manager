@@ -4,6 +4,7 @@ import { hookStore, saveFailure, turn } from './component-hooks.mjs';
 import { withStubs } from './component-tree.mjs';
 import {
   ApiError,
+  changeFailure,
   failedAttempt,
   failedWith,
   isTimeoutError,
@@ -90,6 +91,7 @@ const sharedReal = {
   ...prefillConstants,
   useTranslation: () => translation,
   noAutofill: {},
+  changeFailure,
   getErrorMessage: (error) => error.message,
   isTimeoutError,
   isUnansweredError,

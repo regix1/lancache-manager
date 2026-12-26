@@ -198,6 +198,7 @@ const Dashboard: React.FC = () => {
     failedSections,
     batchFailed,
     error,
+    rangeFetching,
     batchRetrying,
     retryBatch
   } = useStats();
@@ -752,7 +753,7 @@ const Dashboard: React.FC = () => {
         subtitle: failedSections.cache
           ? failedToLoadSubtitle
           : cacheInfo && !hasCacheScan
-            ? t('dashboard.cards.noCacheScanData')
+            ? t(canJumpToStorage ? 'dashboard.cards.noCacheScanData' : 'dashboard.cards.noScanData')
             : [
                 cacheFilesValue === 'size'
                   ? t('dashboard.cards.scanTotalFiles', {
@@ -865,7 +866,8 @@ const Dashboard: React.FC = () => {
       failedSections,
       cacheSnapshotFailed,
       detectionFailed,
-      failedToLoadSubtitle
+      failedToLoadSubtitle,
+      canJumpToStorage
     ]
   );
 
@@ -1158,7 +1160,7 @@ const Dashboard: React.FC = () => {
             cardLayout === 'balanced' ? getFlowSpanClass(cardIndex, visibleCards.length) : '';
           const isCurrentCard = card.key === 'activeDownloads' || card.key === 'activeClients';
           // A failed sparkline section keeps the previous window's series, so nothing is drawn.
-          const cardSparklineData = sparklinesFailed
+          const rangeSeries = sparklinesFailed
             ? undefined
             : card.key === 'bandwidthSaved'
               ? sparklineData?.bandwidthSaved.data
@@ -1169,6 +1171,10 @@ const Dashboard: React.FC = () => {
                   : card.key === 'addedToCache'
                     ? sparklineData?.addedToCache.data
                     : undefined;
+          // The card writes "No data in this range" for a series too short to draw. While a new
+          // range is read, that says nothing about it. A series that draws stays on screen.
+          const cardSparklineData =
+            rangeFetching && (rangeSeries?.length ?? 0) < 2 ? undefined : rangeSeries;
 
           return (
             <div

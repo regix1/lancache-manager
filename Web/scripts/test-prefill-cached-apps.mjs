@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import ts from 'typescript';
 import { ofType } from './component-tree.mjs';
+import { changeFailure, failedWith, slot } from './failure-attempt.mjs';
 import { drawPicker, mountPanel, shownGameName } from './prefill-panel.mjs';
 import {
   appTranslator,
@@ -828,6 +829,7 @@ test('ordinary picker clear-all aborts stale requests, clears status, and reload
     ownedGames: [],
     isSessionActiveRef: { current: true },
     setIsClearingAllCache: () => undefined,
+    setClearCacheError: () => undefined,
     notifyError: assert.fail,
     refreshGames: async () => {
       reloads += 1;
@@ -1525,11 +1527,16 @@ test('ordinary clear-all failure survives a concurrent successful library refres
   const picker = panel(['A']);
   let reject;
   const notices = [];
+  const clearError = slot(null);
   const bindings = {
     ...picker.bindings,
     gamesEpochRef: { current: 1 },
     gamesKeyRef: { current: 'epic:session-a' },
     setIsClearingAllCache: () => undefined,
+    showGameSelectionRef: { current: true },
+    setClearCacheError: clearError.set,
+    changeFailure,
+    failedWith,
     notifyError: (...args) => notices.push(args),
     addLog: () => undefined,
     serviceId: 'epic',
@@ -1554,5 +1561,8 @@ test('ordinary clear-all failure survives a concurrent successful library refres
   assert.equal(notices.length, 1);
   assert.equal(notices[0][0], 'prefill.errors.clearAllFromCacheFailed');
   assert.equal(notices[0][1].message, 'private failure details');
+  assert.equal(notices[0][2].silent, true, 'a popup repeats what the open picker shows');
+  assert.equal(clearError.value.title, 'prefill.errors.clearAllFromCacheFailed');
+  assert.equal(clearError.value.text, 'private failure details');
   assert.deepEqual(picker.badges(), ['A', 'B']);
 });

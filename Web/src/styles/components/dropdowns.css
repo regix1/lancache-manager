@@ -719,14 +719,13 @@
   }
 
   .github-section-label.dependency {
-    color: var(--theme-text-muted);
+    color: var(--theme-text-primary);
     background-color: var(--theme-text-muted-subtle);
   }
 
   .github-section-hint {
     font-size: var(--font-size-2xs);
-    color: var(--theme-text-muted);
-    opacity: 0.7;
+    color: var(--theme-text-secondary);
   }
 
   /* Repos List */

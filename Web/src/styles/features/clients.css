@@ -135,6 +135,18 @@
   }
 }
 
+/* On the narrowest phones a label can be wider than its column, so it wraps, and a figure whose
+   neighbor's label takes two lines stays level with that neighbor's figure. */
+@media (max-width: 359.98px) {
+  .clients-cell:not(.clients-cell--client) {
+    justify-content: space-between;
+  }
+
+  .clients-cell:not(.clients-cell--client)::before {
+    white-space: normal;
+  }
+}
+
 /* ---- Real columns from 768px up (dense ~38px rows) ---- */
 @media (min-width: 768px) {
   .clients-grid {

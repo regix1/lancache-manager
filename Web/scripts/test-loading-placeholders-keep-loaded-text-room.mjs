@@ -7,6 +7,7 @@ import {
   loadedBatch,
   MARK,
   markLoaded,
+  memoryStats,
   PIECES,
   reach,
   readLoaded,
@@ -60,31 +61,6 @@ const winterLan = {
   endTimeUtc: '2026-12-11T18:00:00Z',
   colorIndex: 2,
   createdAtUtc: '2026-10-01T09:00:00Z'
-};
-
-const memoryStats = {
-  totalSystemMemoryMB: 16384,
-  totalSystemMemoryGB: 16,
-  workingSetMB: 512,
-  workingSetGB: 0.5,
-  managedMB: 256,
-  managedGB: 0.25,
-  unmanagedMB: 256,
-  unmanagedGB: 0.25,
-  totalAllocatedMB: 1024,
-  totalAllocatedGB: 1,
-  heapSizeMB: 300,
-  heapSizeGB: 0.29,
-  committedMB: 600,
-  committedGB: 0.59,
-  fragmentedMB: 10,
-  fragmentedGB: 0.01,
-  threadCount: 40,
-  handleCount: 900,
-  gen0Collections: 10,
-  gen1Collections: 5,
-  gen2Collections: 1,
-  timestamp: '2026-12-07T12:00:00Z'
 };
 
 /** The Dashboard with its batch held until the loaded batch answers it. */

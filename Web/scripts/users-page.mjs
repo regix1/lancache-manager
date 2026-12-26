@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import React from 'react';
 import { eventHub, heldPage, hookStore, saveFailure, turn } from './component-hooks.mjs';
 import { featureTree, inert, withStubs } from './component-tree.mjs';
-import { isUnansweredError } from './failure-attempt.mjs';
+import { changeFailure, isUnansweredError } from './failure-attempt.mjs';
 import { answerAll, send } from './grafana-card.mjs';
 import { shippedUtils } from './lifted-handlers.mjs';
 import { compileToUrl, compileTree, make, moduleUrl } from './transpile-module.mjs';
@@ -138,6 +138,7 @@ export const mountUsersPage = async ({ viewer, sessionsState, answers = {}, stan
     ApiService: api,
     SAVE_TIMEOUT_MS: 30000,
     themeService: { loadThemes: never },
+    changeFailure,
     getChangeErrorMessage,
     getErrorMessage: (error) => error.message,
     isAbortError: () => false,

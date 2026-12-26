@@ -299,6 +299,7 @@ const AuthenticationModal: React.FC<AuthenticationModalProps> = ({
                   guestModeLocked
                 }
                 fullWidth
+                className={dataAvailable === false ? 'max-[359.98px]:text-sm' : ''}
                 title={
                   guestModeLocked
                     ? t('modals.auth.guestMode.disabledTitle')

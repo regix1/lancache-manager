@@ -381,7 +381,7 @@ const EventModal: React.FC<EventModalProps> = ({
             contentClassName="space-y-4"
             actions={
               /* Actions */
-              <div className="event-modal-actions flex flex-row items-center justify-between gap-3 pt-4 border-t border-[var(--theme-border-primary)]">
+              <div className="event-modal-actions flex flex-row flex-wrap items-center justify-between gap-3 pt-4 border-t border-[var(--theme-border-primary)]">
                 {shownEvent && !readOnly ? (
                   <Button
                     type="button"
@@ -394,7 +394,7 @@ const EventModal: React.FC<EventModalProps> = ({
                 ) : (
                   <div />
                 )}
-                <div className="flex items-center gap-2">
+                <div className="ml-auto flex items-center gap-2">
                   <Button
                     type="button"
                     variant="default"

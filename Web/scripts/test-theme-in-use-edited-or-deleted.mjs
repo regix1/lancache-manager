@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { quietConsole, stubTimeout, turns } from './component-hooks.mjs';
-import { buttonLabeled, elementsIn } from './component-tree.mjs';
+import { buttonLabeled, elementsIn, failuresIn } from './component-tree.mjs';
 import { deferred } from './login-hook-drivers.mjs';
 import { bareAnswer, reply } from './sign-out-auth-service.mjs';
 import {
@@ -159,10 +159,13 @@ test('partial cleanup keeps the dialog open after moving off a deleted active th
 
         assert.equal(manager.getServerSelected(), 'dark-default');
         assert.equal(page.painted.at(-1), 'dark-default');
-        assert.deepEqual(manager.notified, ['management.themes.notifications.cleanupFailed']);
+        assert.deepEqual(manager.notified, [], 'a popup repeats what the open dialog says');
         assert.equal(manager.getReloads(), 0);
         const afterModal = cleanupModalIn(manager.drawn());
         assert.equal(afterModal.props.opened, true, 'dialog stays open after partial failure');
+        assert.deepEqual(failuresIn(afterModal), [
+          ['management.themes.notifications.cleanupFailed', 'common.errors.requestFailed']
+        ]);
         assert.equal(afterModal.props.loading, false);
       } finally {
         manager.unmount();
@@ -218,11 +221,12 @@ test('partial cleanup keeps the dialog open after moving off a deleted active th
         });
 
         assert.deepEqual(called, ['/api/themes/one', '/api/themes/two'], 'stops before third');
-        assert.deepEqual(manager.notified, ['common.errors.changeNoAnswer']);
+        assert.deepEqual(manager.notified, []);
         assert.equal(manager.getReloads(), 0);
         assert.ok(manager.getListReads() > listReadsBefore);
         const afterModal = cleanupModalIn(manager.drawn());
         assert.equal(afterModal.props.opened, true);
+        assert.deepEqual(failuresIn(afterModal), [[undefined, 'common.errors.changeNoAnswer']]);
         assert.equal(afterModal.props.loading, false);
       } finally {
         manager.unmount();
@@ -266,9 +270,11 @@ test('partial cleanup keeps the dialog open after moving off a deleted active th
         });
 
         assert.deepEqual(called, ['/api/themes/one'], 'skips second delete after signal aborted');
-        assert.deepEqual(manager.notified, ['common.errors.changeNoAnswer']);
+        assert.deepEqual(manager.notified, []);
         assert.equal(manager.getReloads(), 0);
-        assert.equal(cleanupModalIn(manager.drawn()).props.opened, true);
+        const afterModal = cleanupModalIn(manager.drawn());
+        assert.equal(afterModal.props.opened, true);
+        assert.deepEqual(failuresIn(afterModal), [[undefined, 'common.errors.changeNoAnswer']]);
       } finally {
         manager.unmount();
       }
@@ -438,7 +444,8 @@ test('timed-out delete, edit, and create requests show changeNoAnswer, reload th
         if (mode === 'delete') {
           const modal = singleDeleteModalIn(manager.drawn());
           assert.equal(modal.props.loading, false, 'delete modal unlocks while list read hangs');
-          assert.deepEqual(manager.notified, ['common.errors.changeNoAnswer']);
+          assert.deepEqual(manager.notified, []);
+          assert.deepEqual(failuresIn(modal), [[undefined, 'common.errors.changeNoAnswer']]);
           modal.props.onClose();
           assert.equal(singleDeleteModalIn(manager.drawn()).props.opened, false);
           pendingList.resolve({

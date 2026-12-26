@@ -82,8 +82,6 @@ export interface AuthStatusResponse {
   authenticationSetupRequired: boolean;
   /** Sent true only to an account holder, or while setup is required. */
   signInModeFromEnvironment: boolean;
-  /** Left out of the JSON when no OIDC login is set up. */
-  oidcDisplayName?: string;
   oidcPending: boolean;
   ownerOidcEnabled: boolean;
   /** False for a main administrator created by external sign-in who never set a local password. */

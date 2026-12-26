@@ -17,6 +17,8 @@ import { ConfirmationModal } from '@components/common/ConfirmationModal';
 import { Alert } from '@components/ui/Alert';
 import { LoadingState } from '@components/ui/ManagerCard';
 import { ErrorBlock } from '@components/ui/ErrorBlock';
+import { FailedReadButton } from '@components/ui/FailedReadButton';
+import { HeldControl } from '@components/ui/HeldControl';
 import type { SaveResult } from '@/types';
 import ApiService, { type IncrementalViabilityCheck } from '@services/api.service';
 import { useNotifications, type UnifiedNotification } from '@contexts/notifications';
@@ -631,7 +633,8 @@ interface ScheduleRowProps {
     key: string,
     mode: NotificationDisplayMode | 'default'
   ) => Promise<void>;
-  defaultMode: NotificationDisplayMode;
+  /** `null` while the global default is not read. */
+  defaultMode: NotificationDisplayMode | null;
   onNavigateToSteamApi?: () => void;
 }
 
@@ -1384,7 +1387,12 @@ const SchedulesSection: React.FC<SchedulesSectionProps> = ({
   onNavigateToSteamApi
 }) => {
   const { t } = useTranslation();
-  const { defaultMode } = useScheduleDisplayModes();
+  const {
+    defaultMode,
+    defaultModeRead,
+    defaultModeError,
+    retry: retryDefaultMode
+  } = useScheduleDisplayModes();
   const { mockMode } = useMockMode();
   const now = useMinuteClock();
   const [schedules, setSchedules] = useState<ServiceScheduleInfo[]>([]);
@@ -2013,26 +2021,36 @@ const SchedulesSection: React.FC<SchedulesSectionProps> = ({
         </div>
         <div className="schedules-section-actions">
           <div className="flex flex-wrap items-center gap-2 min-w-0 max-sm:flex-col max-sm:items-stretch">
-            <Tooltip
-              content={
-                mockMode
-                  ? t('management.sections.settings.mockModeActive')
-                  : `${t('management.schedules.defaultNotificationStyle')}: ${t('management.schedules.defaultNotificationStyleHelp')}`
-              }
-              position="bottom"
-              className="schedule-default-style-control"
-            >
-              <EnhancedDropdown
-                options={getNotificationStyleOptions(t)}
-                value={defaultMode}
-                onChange={handleDefaultNotificationDisplayModeChange}
-                disabled={!isAdmin || mockMode}
-                variant="button"
-                size="md"
-                className="w-full"
-                triggerAriaLabel={t('management.schedules.defaultNotificationStyle')}
+            {defaultModeError ? (
+              <FailedReadButton
+                error={defaultModeError}
+                onRetry={retryDefaultMode}
+                className="schedule-default-style-control"
               />
-            </Tooltip>
+            ) : (
+              <Tooltip
+                content={
+                  mockMode
+                    ? t('management.sections.settings.mockModeActive')
+                    : `${t('management.schedules.defaultNotificationStyle')}: ${t('management.schedules.defaultNotificationStyleHelp')}`
+                }
+                position="bottom"
+                className="schedule-default-style-control"
+              >
+                <HeldControl ready={defaultModeRead} className="w-full">
+                  <EnhancedDropdown
+                    options={getNotificationStyleOptions(t)}
+                    value={defaultMode}
+                    onChange={handleDefaultNotificationDisplayModeChange}
+                    disabled={!isAdmin || mockMode}
+                    variant="button"
+                    size="md"
+                    className="w-full"
+                    triggerAriaLabel={t('management.schedules.defaultNotificationStyle')}
+                  />
+                </HeldControl>
+              </Tooltip>
+            )}
           </div>
           <DisabledActionGate
             disabled={mockMode}
@@ -2124,7 +2142,7 @@ const SchedulesSection: React.FC<SchedulesSectionProps> = ({
               }
               onNotificationModeChange={handleNotificationModeChange}
               onNotificationDisplayModeChange={handleNotificationDisplayModeChange}
-              defaultMode={defaultMode}
+              defaultMode={defaultModeRead ? defaultMode : null}
             />
           ))}
         </div>

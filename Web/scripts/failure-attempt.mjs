@@ -8,12 +8,17 @@ export const { ApiError, assertOk, assertOkOrGone } = await import(
 );
 
 /** The shipped error helpers, sharing the `ApiError` class loaded above. */
-export const { isAbortError, isErrorWithoutReason, isTimeoutError, isUnansweredError } =
-  await import(
-    await compileTree('../src/utils/error.ts', {
-      '@/i18n': moduleUrl('export default { t: (key) => key };')
-    })
-  );
+export const {
+  changeFailure,
+  isAbortError,
+  isErrorWithoutReason,
+  isTimeoutError,
+  isUnansweredError
+} = await import(
+  await compileTree('../src/utils/error.ts', {
+    '@/i18n': moduleUrl('export default { t: (key) => key };')
+  })
+);
 
 /**
  * Stand-ins for the upgrade fields read by a lifted `loadConfig`. Returns fresh refs on each call

@@ -344,7 +344,7 @@ const AuthenticationManager: React.FC<AuthenticationManagerProps> = ({ onError, 
               {t('management.auth.status.disabled')}
             </span>
           </div>
-          <p className="text-xs mt-1 opacity-75">{t('management.auth.description.disabled')}</p>
+          <p className="text-xs mt-1">{t('management.auth.description.disabled')}</p>
         </div>
       </Alert>
     );
@@ -495,7 +495,7 @@ const AuthenticationManager: React.FC<AuthenticationManagerProps> = ({ onError, 
           <div className="flex items-center gap-2">
             <span className="font-medium text-sm sm:text-base">{getStatusText()}</span>
           </div>
-          <p className="text-xs mt-1 opacity-75">{getDescriptionText()}</p>
+          <p className="text-xs mt-1">{getDescriptionText()}</p>
         </Alert>
       )}
 

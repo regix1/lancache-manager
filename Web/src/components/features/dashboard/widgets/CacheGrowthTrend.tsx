@@ -37,7 +37,7 @@ const CacheGrowthTrend: React.FC<CacheGrowthTrendProps> = memo(
     const { cacheSnapshot, loading, error, failed } = useCacheSnapshot();
     const loadError = failed ? error : null;
     // A batch whose every section failed (`batchFailed`) has one box at the top of the Dashboard.
-    const { failedSections, batchFailed, batchRetrying, retryBatch } = useStats();
+    const { failedSections, batchFailed, rangeFetching, batchRetrying, retryBatch } = useStats();
     const connectionLost = useConnectionLost();
     const nextSnapshotTime = useFormattedDateTime(cacheSnapshot?.nextSnapshotUtc ?? null);
 
@@ -101,15 +101,28 @@ const CacheGrowthTrend: React.FC<CacheGrowthTrendProps> = memo(
         variant="panel"
       />
     );
+    const loadingText = (
+      <div className="flex items-center justify-center gap-2 text-sm text-themed-muted">
+        <LoadingSpinner size="sm" inline />
+        <span>{t('common.loading')}</span>
+      </div>
+    );
+    const noGrowthText = (
+      <EmptyState
+        icon={TrendingUp}
+        subtitle={
+          emptyState === 'waitingWithNextSnapshot'
+            ? t('widgets.cacheGrowthTrend.noDataNextDesc', { time: nextSnapshotTime })
+            : t('widgets.cacheGrowthTrend.noDataDesc')
+        }
+        title={t('widgets.cacheGrowthTrend.noDataTitle')}
+        variant="panel"
+      />
+    );
     const loadingWell = (
       <div className="well-surface dash-well mb-4 p-3 flex-1 flex flex-col justify-center">
         {live ? (
-          <HeldHeight loading={liveText}>
-            <div className="flex items-center justify-center gap-2 text-sm text-themed-muted">
-              <LoadingSpinner size="sm" inline />
-              <span>{t('common.loading')}</span>
-            </div>
-          </HeldHeight>
+          <HeldHeight loading={liveText}>{loadingText}</HeldHeight>
         ) : (
           <div className="flex items-center justify-center gap-2 text-xs text-themed-muted">
             <LoadingSpinner size="xs" inline />
@@ -249,17 +262,11 @@ const CacheGrowthTrend: React.FC<CacheGrowthTrendProps> = memo(
                 title={t('widgets.cacheGrowthTrend.emptyCacheTitle')}
                 variant="panel"
               />
+            ) : rangeFetching ? (
+              // Only here: the two texts above are true whatever a new range answers.
+              <HeldHeight loading={noGrowthText}>{loadingText}</HeldHeight>
             ) : (
-              <EmptyState
-                icon={TrendingUp}
-                subtitle={
-                  emptyState === 'waitingWithNextSnapshot'
-                    ? t('widgets.cacheGrowthTrend.noDataNextDesc', { time: nextSnapshotTime })
-                    : t('widgets.cacheGrowthTrend.noDataDesc')
-                }
-                title={t('widgets.cacheGrowthTrend.noDataTitle')}
-                variant="panel"
-              />
+              noGrowthText
             )}
           </div>
         )}

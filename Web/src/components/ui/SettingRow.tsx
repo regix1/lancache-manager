@@ -1,8 +1,10 @@
 import React from 'react';
 import { Checkbox } from './Checkbox';
+import { HeldControl } from './HeldControl';
 
 interface SettingRowProps {
-  checked: boolean;
+  /** `null` while the setting is not read yet: a bar stands in the checkbox's place. */
+  checked: boolean | null;
   onChange: (checked: boolean) => void;
   label: string;
   description: string;
@@ -24,12 +26,16 @@ export const SettingRow: React.FC<SettingRowProps> = ({
 }) => (
   <div className="flex items-start gap-3 py-2">
     <div className="pt-0.5">
-      <Checkbox
-        checked={checked}
-        onChange={(e) => onChange(e.target.checked)}
-        disabled={disabled}
-        aria-label={label}
-      />
+      <HeldControl ready={checked !== null}>
+        <Checkbox
+          // A block has no line of text around it, so the bar is as high as the checkbox.
+          className="block"
+          checked={checked === true}
+          onChange={(e) => onChange(e.target.checked)}
+          disabled={disabled}
+          aria-label={label}
+        />
+      </HeldControl>
     </div>
     <div className="flex-1 min-w-0">
       <p className="text-sm font-medium text-themed-primary">{label}</p>

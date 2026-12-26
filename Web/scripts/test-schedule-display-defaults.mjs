@@ -66,7 +66,8 @@ const hookUrl = await compileToUrl('../src/hooks/useScheduleDisplayModes.ts', {
   react: reactUrl,
   '@services/api.service': apiUrl,
   '@contexts/SignalRContext/useSignalR': signalRUrl,
-  '@hooks/useReconnectRefetch': reconnectUrl
+  '@hooks/useReconnectRefetch': reconnectUrl,
+  '@utils/error': moduleUrl('export const getErrorMessage = (error) => error.message;')
 });
 const { useScheduleDisplayModes } = await import(hookUrl);
 const { getNotificationStyleOptions } = await import(

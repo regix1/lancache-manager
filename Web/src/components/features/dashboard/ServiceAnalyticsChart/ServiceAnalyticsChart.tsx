@@ -41,7 +41,8 @@ const ServiceAnalyticsChart: React.FC<ServiceAnalyticsChartProps> = React.memo(
     const [gameService, setGameService] = useState<string>(ALL_GAME_SERVICES);
     const { gameDetectionData, failed: detectionFailed } = useGameDetection();
     // A batch whose every section failed (`batchFailed`) has one box at the top of the Dashboard.
-    const { failedSections, batchFailed, error, batchRetrying, retryBatch } = useStats();
+    const { failedSections, batchFailed, error, rangeFetching, batchRetrying, retryBatch } =
+      useStats();
     // The Games tab draws the detection cache; every other tab draws the service stats.
     const loadError = (activeTab === 'games' ? detectionFailed : failedSections.services)
       ? error
@@ -216,6 +217,38 @@ const ServiceAnalyticsChart: React.FC<ServiceAnalyticsChartProps> = React.memo(
         />
       ) : null;
 
+    // Not on the Games tab: its figures come from the detection cache, which no range changes.
+    const awaitingRange =
+      rangeFetching && chartData.isEmpty && loadError === null && activeTab !== 'games';
+    // Empty state keeps the body's full height so the placeholder matches neighboring cards.
+    const emptyBody = (
+      <div className="service-analytics-body service-analytics-body--placeholder">
+        <div className="well-surface dash-well p-3 flex flex-1">
+          <EmptyState
+            variant="panel"
+            icon={PieChart}
+            title={t('dashboard.serviceAnalytics.empty.title')}
+            subtitle={t('dashboard.serviceAnalytics.empty.description')}
+            action={
+              <Button
+                variant="filled"
+                color="secondary"
+                size="md"
+                onClick={() =>
+                  window.dispatchEvent(
+                    new CustomEvent(APP_EVENTS.NAVIGATE_TO_TAB, {
+                      detail: { tab: 'downloads' }
+                    })
+                  )
+                }
+              >
+                {t('dashboard.serviceAnalytics.empty.action')}
+              </Button>
+            }
+          />
+        </div>
+      </div>
+    );
     // Drawn in the loaded chart's own boxes, with five services.
     const loadingChart = (
       <div
@@ -367,6 +400,8 @@ const ServiceAnalyticsChart: React.FC<ServiceAnalyticsChartProps> = React.memo(
 
         {loading ? (
           loadingChart
+        ) : awaitingRange ? (
+          <HeldHeight loading={emptyBody}>{loadingChart}</HeldHeight>
         ) : !chartData.isEmpty ? (
           <div className="service-analytics-body" data-show-list={hasBreakdownList && showList}>
             {isCompareTab ? (
@@ -484,33 +519,7 @@ const ServiceAnalyticsChart: React.FC<ServiceAnalyticsChartProps> = React.memo(
             )}
           </HeldHeight>
         ) : (
-          // Empty state keeps the body's full height so the placeholder matches neighboring cards.
-          <div className="service-analytics-body service-analytics-body--placeholder">
-            <div className="well-surface dash-well p-3 flex flex-1">
-              <EmptyState
-                variant="panel"
-                icon={PieChart}
-                title={t('dashboard.serviceAnalytics.empty.title')}
-                subtitle={t('dashboard.serviceAnalytics.empty.description')}
-                action={
-                  <Button
-                    variant="filled"
-                    color="secondary"
-                    size="md"
-                    onClick={() =>
-                      window.dispatchEvent(
-                        new CustomEvent(APP_EVENTS.NAVIGATE_TO_TAB, {
-                          detail: { tab: 'downloads' }
-                        })
-                      )
-                    }
-                  >
-                    {t('dashboard.serviceAnalytics.empty.action')}
-                  </Button>
-                }
-              />
-            </div>
-          </div>
+          emptyBody
         )}
         {/* Outside the branches: the range still applies when the panel has nothing to show, and
             every other card keeps its chip in that state. */}

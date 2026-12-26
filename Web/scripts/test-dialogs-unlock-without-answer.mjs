@@ -2,13 +2,15 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import React from 'react';
 import { hookStore, quietConsole, stubTimeout, turns } from './component-hooks.mjs';
-import { elementsIn, errorAlertsIn, withStubs } from './component-tree.mjs';
+import { elementsIn, errorAlertsIn, failuresIn, withStubs } from './component-tree.mjs';
 import {
+  changeFailure,
   failedAttempt,
   failedWith,
   isTimeoutError,
   isUnansweredError,
-  shownText
+  shownText,
+  slot
 } from './failure-attempt.mjs';
 import { deferred } from './login-hook-drivers.mjs';
 import { mountEvents } from './reset-readers.mjs';
@@ -28,6 +30,8 @@ import {
 const STANDARD_TIMEOUT_MS = declaredValue('src/utils/saveQueue.ts', 'SAVE_TIMEOUT_MS');
 const LONG_TIMEOUT_MS = 120000;
 const TIMEOUT_ERROR = () => new DOMException('The operation timed out.', 'TimeoutError');
+/** What a dialog shows after the first change of it that got no answer: no title says it failed. */
+const NO_ANSWER = { title: undefined, text: 'common.errors.changeNoAnswer', attempt: 1 };
 
 const waitForAbort = (_url, options = {}) =>
   new Promise((_resolve, reject) => {
@@ -384,10 +388,15 @@ test('case C: representative dialogs unlock with changeNoAnswer on timeout', asy
       React: { ...React, ...sessionStore.hooks },
       ...sessionStore.hooks,
       useTranslation: () => ({ t: (key) => key }),
-      useErrorHandler: () => ({ notifyError: (message) => sessionNotices.push(message) }),
+      useErrorHandler: () => ({
+        notifyError: (message, _error, options) => {
+          if (!options?.silent) sessionNotices.push(message);
+        }
+      }),
       useHeldValue: (value) => value,
       isAccountHolder: () => false,
-      isTimeoutError,
+      changeFailure,
+      failedWith,
       ApiService: {
         deleteSession: async () => {
           throw TIMEOUT_ERROR();
@@ -420,7 +429,11 @@ test('case C: representative dialogs unlock with changeNoAnswer on timeout', asy
       (el) => el.type?.name === 'ConfirmationModal' && el.props.opened
     );
     assert.equal(unlockedModal.props.loading, false);
-    assert.deepEqual(sessionNotices, ['common.errors.changeNoAnswer']);
+    // The warning of this dialog is red too and stands first.
+    assert.deepEqual(failuresIn(unlockedModal).slice(1), [
+      [undefined, 'common.errors.changeNoAnswer']
+    ]);
+    assert.deepEqual(sessionNotices, [], 'a popup repeats what the open dialog says');
     unlockedModal.props.onClose();
     assert.equal(sessionClosed, true);
   } finally {
@@ -447,7 +460,10 @@ test('case C: representative dialogs unlock with changeNoAnswer on timeout', asy
         throw TIMEOUT_ERROR();
       },
       onSuccess: () => undefined,
-      onError: (message) => clientNotices.push(message),
+      onError: () => assert.fail('a popup repeats what the open dialog says'),
+      setDeleteGroupError: (update) => clientNotices.push(update(null)),
+      changeFailure,
+      failedWith,
       isTimeoutError,
       t: (key) => key,
       setDeleteConfirmGroup: (value) => {
@@ -458,7 +474,7 @@ test('case C: representative dialogs unlock with changeNoAnswer on timeout', asy
   await deleteClient();
   assert.equal(clientBusy, false);
   assert.notEqual(clientConfirm, null);
-  assert.deepEqual(clientNotices, ['common.errors.changeNoAnswer']);
+  assert.deepEqual(clientNotices, [NO_ANSWER]);
 
   // ScheduledPrefillSharedSettingsModal clear logins, validity, and persistence timeouts
   const settingsFile =
@@ -578,7 +594,7 @@ test('case E: handleLiftBan releases liftingBan without waiting for loadBans and
   const banRead = deferred();
   let readCalls = 0;
   const states = [];
-  const notices = [];
+  const shown = slot(null);
   let confirm = { id: 5 };
   const handler = bindLifted(
     liftConstArrow(
@@ -593,11 +609,13 @@ test('case E: handleLiftBan releases liftingBan without waiting for loadBans and
         }
       },
       onSuccess: () => assert.fail('timed-out liftBan must not report success'),
-      onError: (message) => notices.push(message),
+      onError: () => assert.fail('a popup repeats what the open dialog says'),
       setLiftBanConfirm: (value) => {
         confirm = value;
       },
-      isTimeoutError,
+      setLiftBanError: shown.set,
+      changeFailure,
+      failedWith,
       t: (key) => key,
       loadBans: () => {
         readCalls += 1;
@@ -613,13 +631,13 @@ test('case E: handleLiftBan releases liftingBan without waiting for loadBans and
   assert.equal(readCalls, 1);
   assert.deepEqual(states, [5, null]);
   assert.notEqual(confirm, null);
-  assert.deepEqual(notices, ['common.errors.changeNoAnswer']);
+  assert.deepEqual(shown.value, NO_ANSWER);
   banRead.resolve();
 });
 
 test('case F: timed-out nickname delete keeps deletedHereRef so the deletion raises no warning', async () => {
   const deletedHereRef = { current: null };
-  const notices = [];
+  const shown = slot(null);
   let confirm = { id: 3, nickname: 'Desk' };
   const confirmDelete = bindLifted(
     liftConstArrow(
@@ -635,7 +653,10 @@ test('case F: timed-out nickname delete keeps deletedHereRef so the deletion rai
         throw TIMEOUT_ERROR();
       },
       onSuccess: () => undefined,
-      onError: (message) => notices.push(message),
+      onError: () => assert.fail('a popup repeats what the open dialog says'),
+      setDeleteGroupError: shown.set,
+      changeFailure,
+      failedWith,
       isTimeoutError,
       t: (key) => key,
       setDeleteConfirmGroup: (value) => {
@@ -645,7 +666,8 @@ test('case F: timed-out nickname delete keeps deletedHereRef so the deletion rai
   );
   await confirmDelete();
   assert.equal(deletedHereRef.current, 3);
-  assert.deepEqual(notices, ['common.errors.changeNoAnswer']);
+  assert.notEqual(confirm, null, 'the dialog closed on a delete that may not have run');
+  assert.deepEqual(shown.value, NO_ANSWER);
 });
 
 test('case G: prefill list reads default to a 30 s limit and preserve a caller signal', async (t) => {
@@ -862,21 +884,22 @@ test('case K: handleTerminateAll and handleBanBySession hold busy until real Api
   const sessionsFile = 'src/components/features/management/sections/PrefillSessionsSection.tsx';
   try {
     globalThis.fetch = waitForAbort;
-    for (const [actionName, setterName] of [
-      ['handleTerminateAll', 'setTerminatingAll'],
-      ['handleBanBySession', 'setBanningSession']
+    for (const [actionName, setterName, title] of [
+      ['handleTerminateAll', 'setTerminatingAll', 'management.prefillSessions.errors.terminateAll'],
+      ['handleBanBySession', 'setBanningSession', 'management.prefillSessions.errors.banUser']
     ]) {
       timeouts.length = 0;
       controllers.length = 0;
       const busy = [];
       let closed = false;
-      const notices = [];
+      const messages = [];
       const loadSessions = bindLifted(
         liftHookCallback(sessionsFile, 'useCallback', 'ApiService.getPrefillSessions('),
         {
           sessionsRequestRef: { current: 0 },
           mockMode: false,
           setSessions: () => undefined,
+          setAnsweredFilters: () => undefined,
           setActiveSessions: () => undefined,
           setTotalCount: () => undefined,
           setHasLoadedSessions: () => undefined,
@@ -923,19 +946,18 @@ test('case K: handleTerminateAll and handleBanBySession hold busy until real Api
           }
         },
         onSuccess: () => undefined,
-        onError: (message) => notices.push(message),
-        isTimeoutError,
+        onError: () => assert.fail('a popup repeats what the open dialog says'),
         setTerminateAllConfirm: () => {
           closed = true;
         },
-        // A failed ban shows its error in its own dialog, the other one in a popup.
+        setTerminateAllError: (update) => messages.push(update(null)),
         setBanConfirm: (next) => {
           const shown = typeof next === 'function' ? next({}) : next;
           if (shown === null) closed = true;
-          else notices.push(shown.error.title);
+          else messages.push(shown.error);
         },
+        changeFailure,
         failedWith,
-        getErrorMessage: (error) => error.message,
         loadSessions,
         loadBans,
         t: (key) => key
@@ -951,7 +973,7 @@ test('case K: handleTerminateAll and handleBanBySession hold busy until real Api
       assert.equal(busy.length, 2);
       assert.equal(busy[1], actionName === 'handleTerminateAll' ? false : null);
       assert.equal(closed, false);
-      assert.equal(notices.length, 1);
+      assert.deepEqual(messages, [{ title, text: 'partial cleanup', attempt: 1 }]);
     }
   } finally {
     globalThis.fetch = shippedFetch;

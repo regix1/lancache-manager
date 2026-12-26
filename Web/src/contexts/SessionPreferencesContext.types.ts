@@ -4,6 +4,11 @@ import type { UserPreferences } from '@/types/userPreferences';
 interface SessionPreferencesContextType {
   getSessionPreferences: (sessionId: string) => UserPreferences | null;
   currentPreferences: UserPreferences | null;
+  /**
+   * True until the server sent the current session's row for the first time, by a read or a push. A
+   * window without a session has no row to wait for, so it is false there.
+   */
+  unread: boolean;
   /** The sentence for the current session's last failed preferences read, `null` after one that answered. */
   error: string | null;
   /** Asks again for the current session's preferences; Retry for Display preferences. */

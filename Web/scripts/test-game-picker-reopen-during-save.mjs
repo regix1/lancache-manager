@@ -3,7 +3,7 @@ import test from 'node:test';
 import React from 'react';
 import { hookStore, turns } from './component-hooks.mjs';
 import { buttonLabeled, elementsIn, withStubs } from './component-tree.mjs';
-import { failedWith } from './failure-attempt.mjs';
+import { changeFailure, failedWith } from './failure-attempt.mjs';
 import { deferred } from './login-hook-drivers.mjs';
 import { mountPanel } from './prefill-panel.mjs';
 import { compileToUrl, make } from './transpile-module.mjs';
@@ -94,7 +94,7 @@ const mountPicker = (onSave, onClose = () => undefined) => {
       noAutofill: {},
       formatBytes: (bytes) => String(bytes),
       isTimeoutError: (error) => error.name === 'TimeoutError',
-      getErrorMessage: (error) => error.message,
+      changeFailure,
       failedWith,
       CACHE_REASON_KEYS,
       resolveCacheStatus,

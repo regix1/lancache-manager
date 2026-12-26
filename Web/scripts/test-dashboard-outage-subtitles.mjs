@@ -148,6 +148,7 @@ test('the header stale dot lights only while a failed section still shows a conf
             'serviceOptions',
             'serviceStats',
             'sparklines',
+            'rangeFetches',
             'batchRetrying',
             'retryBatch',
             'refreshData',

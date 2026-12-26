@@ -7,11 +7,11 @@ import { tagNameOf } from './source-contracts.mjs';
 /**
  * The client-IP session group is rendered twice: once in the expanded card and once in the drawer.
  * They used to be two hand-maintained copies of the same 200 lines, and the drawer copy had drifted -
- * it dropped the dimmed row and both evicted badges, so one download read as evicted in the card and
- * as normal in the drawer.
+ * it dropped both evicted badges, so one download read as evicted in the card and as normal in the
+ * drawer.
  *
- * These checks pin the shape that makes that impossible: the markup lives in one component, the
- * evicted treatment appears once inside it, and NormalView keeps no second copy to drift again.
+ * These checks pin the shape that makes that impossible: the markup lives in one component with its
+ * evicted badges, and NormalView keeps no second copy to drift again.
  */
 
 const readWebSource = (relativePath) =>
@@ -68,7 +68,7 @@ const guardOf = (node, sourceFile) => {
   return null;
 };
 
-test('the session row carries the dimmed evicted treatment, in one place', () => {
+test('the session row is drawn in one place and never fades its text', () => {
   const rows = collect(
     groupFile,
     (node) =>
@@ -77,13 +77,11 @@ test('the session row carries the dimmed evicted treatment, in one place', () =>
 
   assert.equal(rows.length, 1, 'expected exactly one session row element in IpDownloadGroup.tsx');
 
-  const className = classNameOf(rows[0], groupFile);
-  assert.match(
-    className,
-    /download\.isEvicted/,
-    'the session row className must branch on download.isEvicted'
+  assert.doesNotMatch(
+    classNameOf(rows[0], groupFile),
+    /opacity-/,
+    'an evicted session is named by its badge, and its text stays readable'
   );
-  assert.match(className, /opacity-60/, 'an evicted session row must be dimmed with opacity-60');
 });
 
 test('both evicted badges are guarded and live in the shared component', () => {

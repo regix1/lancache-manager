@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { quietConsole, turns } from './component-hooks.mjs';
-import { elementsIn } from './component-tree.mjs';
+import { elementsIn, failuresIn } from './component-tree.mjs';
 import { bareAnswer, reply } from './sign-out-auth-service.mjs';
 import {
   cleanupModalIn,
@@ -79,13 +79,13 @@ test('retrying delete all custom themes after a state write failure still resets
         'ocean',
         'guest default stayed ocean because the state write failed'
       );
+      const secondModal = cleanupModalIn(manager.drawn());
       assert.deepEqual(
-        manager.notified,
-        ['management.themes.notifications.cleanupFailed'],
+        failuresIn(secondModal),
+        [['management.themes.notifications.cleanupFailed', 'common.errors.serverUnreachable']],
         'first press must report cleanup failure'
       );
-
-      const secondModal = cleanupModalIn(manager.drawn());
+      assert.deepEqual(manager.notified, [], 'a popup repeats what the open dialog says');
       assert.equal(secondModal.props.opened, true, 'modal must stay open for retry');
       assert.equal(secondModal.props.loading, false, 'modal must unlock after failure');
 

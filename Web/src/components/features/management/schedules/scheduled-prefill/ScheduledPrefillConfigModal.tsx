@@ -785,6 +785,11 @@ export function ScheduledPrefillConfigModal({
         cacheApps={gameSelection?.apps ?? []}
         cacheMessage={gameSelection?.message ?? null}
         error={gameLoadError}
+        onRescan={
+          gameSelection !== null && gameSelectionBlocked === null
+            ? () => loadGameSelection(gameSelection.serviceKey, gameSelection.sessionId)
+            : undefined
+        }
       />
       <ConfirmationModal
         opened={discardConfirmOpen}

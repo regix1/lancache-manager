@@ -120,3 +120,11 @@ export function getErrorMessage(error: unknown): string {
 export function getChangeErrorMessage(error: unknown): string {
   return isTimeoutError(error) ? i18n.t('common.errors.changeNoAnswer') : getErrorMessage(error);
 }
+
+/**
+ * What the dialog that asked for a change shows when it failed. A change that got no answer may
+ * still go through, so its text stands without a `title` that says it failed.
+ */
+export function changeFailure(title: string, error: unknown): { title?: string; text: string } {
+  return { title: isTimeoutError(error) ? undefined : title, text: getChangeErrorMessage(error) };
+}

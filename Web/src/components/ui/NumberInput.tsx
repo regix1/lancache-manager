@@ -5,7 +5,8 @@ import { ChevronDown, ChevronUp } from 'lucide-react';
 
 interface NumberInputProps {
   id?: string;
-  value: number;
+  /** Null while the value is not read: the box is empty and its steps are off. */
+  value: number | null;
   min: number;
   max: number;
   step?: number;
@@ -73,6 +74,7 @@ export function NumberInput({
   };
 
   const handleStep = (direction: 1 | -1) => {
+    if (value === null) return;
     setDraft(null);
     applyValue(value + direction * step);
   };
@@ -86,7 +88,7 @@ export function NumberInput({
         min={min}
         max={max}
         step={step}
-        value={draft ?? value}
+        value={draft ?? value ?? ''}
         disabled={disabled}
         aria-label={ariaLabel}
         className="themed-input w-full px-3 py-2"
@@ -97,7 +99,7 @@ export function NumberInput({
         <button
           type="button"
           className="spinner-btn"
-          disabled={disabled || value >= max}
+          disabled={disabled || value === null || value >= max}
           onClick={() => handleStep(1)}
           tabIndex={-1}
           aria-label={t('ui.numberInput.increase')}
@@ -107,7 +109,7 @@ export function NumberInput({
         <button
           type="button"
           className="spinner-btn"
-          disabled={disabled || value <= min}
+          disabled={disabled || value === null || value <= min}
           onClick={() => handleStep(-1)}
           tabIndex={-1}
           aria-label={t('ui.numberInput.decrease')}

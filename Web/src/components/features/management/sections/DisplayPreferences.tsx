@@ -1,9 +1,10 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useCallback, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Brush, Bell, Database } from 'lucide-react';
 import { SettingRow } from '@components/ui/SettingRow';
 import { SettingSection } from '@components/ui/SettingSection';
 import { ErrorBlock } from '@components/ui/ErrorBlock';
+import { HeldHeight } from '@components/ui/HeldHeight';
 import preferencesService, { type SaveAnswer } from '@services/preferences.service';
 import themeService from '@services/theme.service';
 import { useSessionPreferences } from '@contexts/useSessionPreferences';
@@ -26,7 +27,7 @@ interface DisplayPreferenceWrite {
 
 const DisplayPreferences: React.FC = () => {
   const { t } = useTranslation();
-  const { currentPreferences, setOptimisticPreference, error, resyncPreferences } =
+  const { currentPreferences, unread, setOptimisticPreference, error, resyncPreferences } =
     useSessionPreferences();
   const { notifyError } = useErrorHandler();
 
@@ -41,8 +42,9 @@ const DisplayPreferences: React.FC = () => {
   // Downloads preferences
   const [showDatasourceLabels, setShowDatasourceLabels] = useState(true);
 
-  // Initialize from SessionPreferencesContext when preferences are loaded
-  useEffect(() => {
+  // Initialize from SessionPreferencesContext when preferences are loaded. Before the paint, so no
+  // switch shows its start value in the frame the loading bars go.
+  useLayoutEffect(() => {
     if (currentPreferences) {
       setSharpCorners(currentPreferences.sharpCorners);
       setDisableTooltips(currentPreferences.disableTooltips);
@@ -220,13 +222,13 @@ const DisplayPreferences: React.FC = () => {
         <SettingRow
           label={t('management.sections.displayPreferences.sharpCorners')}
           description={t('management.sections.displayPreferences.sharpCornersDesc')}
-          checked={sharpCorners}
+          checked={unread ? null : sharpCorners}
           onChange={handleSharpCornersChange}
         />
         <SettingRow
           label={t('activeSessions.preferencesModal.tooltips')}
           description={t('management.sections.displayPreferences.disableTooltipsDesc')}
-          checked={!disableTooltips}
+          checked={unread ? null : !disableTooltips}
           onChange={(shown: boolean) => handleTooltipsChange(!shown)}
         />
       </SettingSection>
@@ -236,13 +238,13 @@ const DisplayPreferences: React.FC = () => {
         <SettingRow
           label={t('activeSessions.preferencesModal.stickyNotifications.title')}
           description={t('management.sections.displayPreferences.disableStickyNotificationsDesc')}
-          checked={!disableStickyNotifications}
+          checked={unread ? null : !disableStickyNotifications}
           onChange={(sticky: boolean) => handleStickyNotificationsChange(!sticky)}
         />
         <SettingRow
           label={t('management.sections.displayPreferences.keepNotificationsVisible')}
           description={t('management.sections.displayPreferences.keepNotificationsVisibleDesc')}
-          checked={picsAlwaysVisible}
+          checked={unread ? null : picsAlwaysVisible}
           onChange={handlePicsVisibleChange}
         />
       </SettingSection>
@@ -252,7 +254,7 @@ const DisplayPreferences: React.FC = () => {
         <SettingRow
           label={t('management.sections.displayPreferences.showDatasourceLabels')}
           description={t('management.sections.displayPreferences.showDatasourceLabelsDesc')}
-          checked={showDatasourceLabels}
+          checked={unread ? null : showDatasourceLabels}
           onChange={handleDatasourceLabelsChange}
         />
       </SettingSection>
@@ -263,17 +265,25 @@ const DisplayPreferences: React.FC = () => {
     return switches;
   }
 
+  const errorBlock = (
+    <ErrorBlock
+      title={t('activeSessions.errors.loadPreferences')}
+      message={error}
+      retryLabel={t('common.retry')}
+      onRetry={resyncPreferences}
+    />
+  );
+
   // The switches start at defaults, so before any preferences were read they would show a default
   // as if it were saved; the box stands in for them until a read answers.
+  if (unread || currentPreferences === null) {
+    return <HeldHeight loading={switches}>{errorBlock}</HeldHeight>;
+  }
+
   return (
     <div className="space-y-4">
-      <ErrorBlock
-        title={t('activeSessions.errors.loadPreferences')}
-        message={error}
-        retryLabel={t('common.retry')}
-        onRetry={resyncPreferences}
-      />
-      {currentPreferences !== null && switches}
+      {errorBlock}
+      {switches}
     </div>
   );
 };

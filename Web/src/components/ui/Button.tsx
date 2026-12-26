@@ -154,7 +154,7 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(function 
       }}
       {...props}
     >
-      <span className={`contents ${showLoading ? 'btn-busy-content' : ''}`}>
+      <span className={`contents [&>svg]:flex-shrink-0 ${showLoading ? 'btn-busy-content' : ''}`}>
         {leftSection}
         {children}
         {rightSection}

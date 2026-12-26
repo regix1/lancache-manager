@@ -2,7 +2,13 @@ import assert from 'node:assert/strict';
 import React from 'react';
 import { eventHub, heldPage, hookStore, readsSentBy, turn, turns } from './component-hooks.mjs';
 import { elementsIn, inert, ofType, passThrough, withStubs } from './component-tree.mjs';
-import { ApiError, failedAttempt, isTimeoutError } from './failure-attempt.mjs';
+import {
+  ApiError,
+  changeFailure,
+  failedAttempt,
+  failedWith,
+  isTimeoutError
+} from './failure-attempt.mjs';
 import { shippedUtils } from './lifted-handlers.mjs';
 import { deferred } from './login-hook-drivers.mjs';
 import { compileTree, make, operationBusyFor } from './transpile-module.mjs';
@@ -167,7 +173,8 @@ export const scanRow = (scanId, completedAtUtc, isCurrent) => ({
 
 /**
  * The saved-scan history list, drawn with every list read and every delete held in `reads` and
- * `deletes` until the test answers it.
+ * `deletes` until the test answers it. `notified` lists the error popups it raised and `succeeded`
+ * the success ones.
  */
 export const mountHistory = ({ onCurrentSnapshotDeleted = () => undefined } = {}) => {
   const store = hookStore();
@@ -179,11 +186,17 @@ export const mountHistory = ({ onCurrentSnapshotDeleted = () => undefined } = {}
   const AccordionSection = ({ badge, children }) => React.createElement('div', { badge }, children);
   const translate = (key) => key;
   const notified = [];
-  const notifyError = (message) => notified.push(message);
-  const notifySuccess = () => undefined;
+  const notifyError = (message, _error, options) => {
+    if (!options?.silent) notified.push(message);
+  };
+  const succeeded = [];
+  const notifySuccess = (message) => succeeded.push(message);
   const Component = make(HISTORY, 'CorruptionScanHistory', {
     ...withStubs(HISTORY, {}),
     ApiError,
+    changeFailure,
+    failedWith,
+    useHeldValue: make('src/hooks/useHeldValue.ts', 'useHeldValue', store.hooks),
     isTimeoutError: historyUtil('isTimeoutError'),
     React: { ...React, ...store.hooks },
     ...store.hooks,
@@ -234,6 +247,7 @@ export const mountHistory = ({ onCurrentSnapshotDeleted = () => undefined } = {}
     reads,
     deletes,
     notified,
+    succeeded,
     draw,
     settle,
     unmount: store.unmount,

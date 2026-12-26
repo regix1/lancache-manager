@@ -146,6 +146,10 @@ export const errorAlertsIn = (tree) =>
     (element) => element.type?.name === 'Alert' && ERROR_COLORS.includes(element.props.color)
   );
 
+/** The title and the text of each box `errorAlertsIn` finds. */
+export const failuresIn = (tree) =>
+  errorAlertsIn(tree).map(({ props }) => [props.title, props.children]);
+
 const ERROR_BLOCK = 'src/components/ui/ErrorBlock.tsx';
 
 /**

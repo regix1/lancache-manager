@@ -4,6 +4,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { hookStore, turn } from './component-hooks.mjs';
 import { elementsIn, featureTree, inert, ofType, textsIn, withStubs } from './component-tree.mjs';
+import { changeFailure } from './failure-attempt.mjs';
 import { shippedUtils } from './lifted-handlers.mjs';
 import { ApiError, deferred } from './login-hook-drivers.mjs';
 import {
@@ -311,7 +312,7 @@ export const drawPicker = async (props) => {
       i18n: appTranslator,
       FILE_SIZE_UNITS: declaredValue('src/utils/constants.ts', 'FILE_SIZE_UNITS')
     }),
-    getErrorMessage: (error) => error.message,
+    changeFailure,
     isTimeoutError: () => false
   });
   return draw(() =>
@@ -575,7 +576,11 @@ export const mountPanel = async ({
       },
       isConnected: true
     }),
-    useErrorHandler: () => ({ notifyError: (message) => notified.push(message) }),
+    useErrorHandler: () => ({
+      notifyError: (message, _error, options) => {
+        if (!options?.silent) notified.push(message);
+      }
+    }),
     useReconnectRefetch: (_isConnected, handler) => {
       onReconnect = handler;
     },
@@ -609,6 +614,7 @@ export const mountPanel = async ({
       supportedOperatingSystems
     }),
     // These helpers read the app's translations module, which the harness does not load.
+    changeFailure,
     getErrorMessage: (error) => error.message,
     getChangeErrorMessage: (error) => error.message,
     isTimeoutError: utils('isTimeoutError'),

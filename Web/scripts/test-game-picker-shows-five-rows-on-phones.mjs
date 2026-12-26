@@ -41,6 +41,16 @@ test(
           onRescan: undefined,
           isLoading: false
         })
+      },
+      {
+        name: 'scheduled, its container running',
+        html: gameSelectionModalHtml({
+          serviceId: 'epic',
+          games,
+          cachedAppIds: ['1010', '1011'],
+          onRescan: async () => undefined,
+          isLoading: false
+        })
       }
     ];
 

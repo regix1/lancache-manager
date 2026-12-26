@@ -504,6 +504,7 @@ const historySection = () => {
     setLoadingHistory: () => undefined,
     setExpandedHistory: () => undefined,
     setSessions: () => undefined,
+    setAnsweredFilters: () => undefined,
     setActiveSessions: () => undefined,
     setTotalCount: () => undefined,
     setCacheRoute: () => undefined,

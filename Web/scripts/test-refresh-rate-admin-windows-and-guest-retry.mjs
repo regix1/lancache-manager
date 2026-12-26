@@ -3,6 +3,7 @@ import test from 'node:test';
 import React from 'react';
 import { hookStore, turn } from './component-hooks.mjs';
 import { elementsIn, featureTree, inert } from './component-tree.mjs';
+import { failedReadButton } from './failed-read-button.mjs';
 import {
   authModule,
   compileToUrl,
@@ -215,20 +216,21 @@ test("a guest's Retry after a failed preferences read goes from the failure stra
     const SectionErrorChip = inert('SectionErrorChip');
     const EnhancedDropdown = inert('EnhancedDropdown');
     const Lock = inert('Lock');
-    const { Root: Selector } = await featureTree(
+    const { FailedReadButton, expand } = failedReadButton({ chip: SectionErrorChip });
+    const { Root } = await featureTree(
       'src/components/common/RefreshRateSelector.tsx',
       'RefreshRateSelector',
       {
         React,
         useTranslation: () => ({ t: (key) => key }),
         useRefreshRate: () => current,
-        useConnectionLost: () => false,
         Tooltip: inert('Tooltip'),
         EnhancedDropdown,
-        SectionErrorChip,
+        FailedReadButton,
         Lock
       }
     );
+    const Selector = (props) => expand(Root(props));
     /** What the header's refresh-rate control draws in one frame of the provider. */
     const drawnInNextFrame = () => {
       current = client.frame();

@@ -44,7 +44,7 @@ export const nameOf = (toml) => /^name = "(.*)"$/m.exec(toml)?.[1];
 
 const cleanId = (file) => file.replace(/[^a-zA-Z0-9-_]/g, '');
 
-const themeServer = (files, activeTheme = 'dark-default') => {
+export const themeServer = (files, activeTheme = 'dark-default') => {
   const state = {
     files: new Map(Object.entries(files)),
     uploads: [],

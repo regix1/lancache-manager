@@ -609,6 +609,7 @@ const makeHistoryComponent = (capture, language = 'en') => {
       capture.emptyStates.push(props);
       return jsxRuntime.jsx('p', { children: props.title });
     },
+    HeldHeight: stub('div'),
     LoadingState: stub('div', 'loaders'),
     Pagination: (props) => {
       capture.pagers.push(props);

@@ -5,7 +5,13 @@ import { sameStoredValue } from '../src/components/features/user/preferenceDraft
 import ts from 'typescript';
 import { hookStore, stubTimeout } from './component-hooks.mjs';
 import { deferred } from './login-hook-drivers.mjs';
-import { failedAttempt, failedWith, isUnansweredError, shownTexts } from './failure-attempt.mjs';
+import {
+  changeFailure,
+  failedAttempt,
+  failedWith,
+  isUnansweredError,
+  shownTexts
+} from './failure-attempt.mjs';
 import {
   component,
   containerListWait,
@@ -1007,7 +1013,7 @@ function createGamePicker(overrides = {}) {
     shownGameName,
     failedWith,
     sameStoredValue,
-    getErrorMessage: (error) => error.message,
+    changeFailure,
     isTimeoutError: () => false
   });
   const props = {
@@ -3378,6 +3384,7 @@ test('outer editor composes record controls and selection save and clear remain 
   assert.equal(retained.opened, true);
   assert.equal(retained.games.length, 2);
   assert.deepEqual(retained.unknownAppIds, ['10']);
+  assert.equal(retained.onRescan, undefined, 'Rescan is offered while no library can be read');
   assert.deepEqual(retained.selectedAppIds, ['not-in-library', '20']);
   assert.equal(calls.length, 1);
   assert.equal(loginTrigger.props.ref, selectGamesTrigger.props.ref);
@@ -3407,6 +3414,12 @@ test('outer editor composes record controls and selection save and clear remain 
   tree = runtime.render(render, props);
   assert.deepEqual(walk(tree, 'GameSelectionModal')[0].props.selectedAppIds, []);
   assert.equal(calls.length, 2);
+  await walk(tree, 'GameSelectionModal')[0].props.onRescan();
+  assert.equal(calls.length, 3, 'Rescan does not read the library again');
+  props.container = { ...props.container, isRunning: false };
+  runtime.render(render, props);
+  tree = runtime.render(render, props);
+  assert.equal(walk(tree, 'GameSelectionModal')[0].props.onRescan, undefined);
   runtime.unmount();
 });
 

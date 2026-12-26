@@ -11,7 +11,7 @@ import {
   type PanelPlacement,
   type PanelSpace
 } from '@hooks/useAnchoredPanel';
-import { MENU_GUTTER_PX } from '@utils/viewportClamp';
+import { clampToViewport, MENU_GUTTER_PX } from '@utils/viewportClamp';
 
 const MENU_GAP_PX = 4;
 /** Pre-measurement guess, used only on the pass before the menu is in the DOM. */
@@ -179,7 +179,7 @@ export const MultiSelectDropdown: React.FC<MultiSelectDropdownProps> = ({
    * A left-aligned menu that would overflow the right edge CENTERS on its trigger
    * rather than sliding to the gutter, which the shared below/above placement does not
    * do, so this menu supplies its own left edge and takes the side and the cut from the
-   * shared placement.
+   * shared placement. A left edge that puts the menu outside the window is pulled back in.
    */
   const place = useCallback(
     (space: PanelSpace): PanelPlacement => {
@@ -201,7 +201,12 @@ export const MultiSelectDropdown: React.FC<MultiSelectDropdownProps> = ({
             : anchor.left + (anchor.width - dropdownWidthPx) / 2;
       }
 
-      return { top, left, openUpward, availableHeight };
+      return {
+        top,
+        left: clampToViewport(left, dropdownWidthPx, viewportWidth, gutter),
+        openUpward,
+        availableHeight
+      };
     },
     [alignRight]
   );
@@ -307,7 +312,7 @@ export const MultiSelectDropdown: React.FC<MultiSelectDropdownProps> = ({
           <div
             ref={dropdownRef}
             data-closing={closing ? '' : undefined}
-            className={`msd-dropdown absolute z-[250] ${dropdownWidth || ''} themed-border-radius-sm overflow-hidden light-card-shadow border motion-reduce:animate-none ${
+            className={`msd-dropdown absolute z-[250] max-w-[calc(100vw-32px)] ${dropdownWidth || ''} themed-border-radius-sm overflow-hidden light-card-shadow border motion-reduce:animate-none ${
               closing
                 ? position.openUpward
                   ? 'animate-[dropdownSlideOutUp_0.14s_ease-in_forwards]'

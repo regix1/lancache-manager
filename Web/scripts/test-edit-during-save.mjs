@@ -500,11 +500,9 @@ const guestHarness = () => {
       ApiService: { getFetchOptions: () => ({}) },
       assertOk: async () => undefined,
       prefillConfigRequestRef: { current: 1 },
-      prefillLoadedRef: { current: new Set() },
       prefillChangedRef,
       setPrefillConfigs: state.configs.set,
       toGuestPrefillConfig,
-      setDraftPrefill: state.draft.set,
       setPrefillConfigError: (message) => state.errors.push(message),
       getErrorMessage: (error) => error.message
     }
@@ -556,20 +554,24 @@ test('guest prefill: a change set back to the saved value leaves the draft', () 
   assert.deepEqual(guest.state.draft.value, {}, 'Save would send a row nobody changed');
 });
 
-test('guest prefill: a change made while the first read runs is dropped when the read fails', async () => {
-  const guest = guestHarness();
-  const reading = guest.read(guest.service, 1);
-  guest.edit({ enabledByDefault: true });
-  await guest.answer('GET', undefined);
-  await reading;
+test('guest prefill: a service whose row was never read offers no field to change and sends nothing', async (t) => {
+  const reads = deferred();
+  const pane = await openGuestAccess(t, reads.promise);
+  assert.equal(pane.prefillHeld(), true, 'a field is open before its row was read');
 
-  assert.deepEqual(guest.state.errors, ['read failed']);
-  assert.equal(guest.state.loading.value.steam, false);
-  assert.deepEqual(
-    guest.state.draft.value,
-    {},
-    'Save would send the panel defaults the read never replaced'
-  );
+  // The held field takes no click; a change that got past it still must not reach the server.
+  pane.steamLength().onChange('3');
+  await pane.settle();
+  pane.save().onSave();
+  await pane.settle();
+  assert.equal(pane.saves.length, 0, 'Save sent a row built on values nobody stored');
+
+  reads.resolve();
+  await pane.settle();
+  assert.equal(pane.steamLength(), undefined, 'a field is open after its read failed');
+  pane.save().onSave();
+  await pane.settle();
+  assert.equal(pane.saves.length, 0, 'Save sent a row after its read failed');
 });
 
 test('guest prefill: a read that started before a save answered keeps the saved row', async () => {
@@ -587,10 +589,11 @@ test('guest prefill: a read that started before a save answered keeps the saved 
 /**
  * Users > Guest access, drawn whole on props a stored host setting changes. A read answers at once
  * with `stored`, or with a 503 while `readsFail` is set; every save waits in `saves` until the test
- * stores or refuses it. The mark of a running save is shared by the whole file, so the end of `t`
- * stores what a failed case left waiting.
+ * stores or refuses it. With `failAfter` every read waits for that promise and then fails. The mark
+ * of a running save is shared by the whole file, so the end of `t` stores what a failed case left
+ * waiting.
  */
-const openGuestAccess = async (t) => {
+const openGuestAccess = async (t, failAfter = null) => {
   const store = hookStore();
   const hub = eventHub();
   const Row = inert('PaneSettingRow');
@@ -622,11 +625,12 @@ const openGuestAccess = async (t) => {
     hold(() => {
       props.guestDuration = { durationHours: 6, source: 'config', envVarValue: 6 };
     });
-  const page = { readsFail: false };
+  const page = { readsFail: failAfter !== null };
   const stored = { ...storedDefaults(), allowedTimeFormats: ['server-24h', 'utc'] };
   const fetch = async (url, options) => {
     if (options.method !== undefined)
       return hold(() => reply(200, options.method === 'POST' ? JSON.parse(options.body) : {}));
+    await failAfter;
     if (page.readsFail) return reply(503, {});
     return reply(
       200,
@@ -684,6 +688,19 @@ const openGuestAccess = async (t) => {
           element.type === Dropdown &&
           element.props.triggerAriaLabel === 'user.panes.prefs.accessLastsFor'
       )?.props,
+    /** Whether every prefill field stands under a loading bar. */
+    prefillHeld: () => {
+      const drawn = draw();
+      const fields = drawn.filter(
+        (element) =>
+          element.type === Dropdown &&
+          /accessLastsFor|threadsFor/.test(element.props.triggerAriaLabel ?? '')
+      );
+      const held = drawn
+        .filter((element) => element.type.name === 'HeldControl' && !element.props.ready)
+        .map((element) => element.props.children);
+      return fields.length > 0 && fields.every((field) => held.includes(field));
+    },
     save: () => draw().find((element) => element.type === Bar).props
   };
 };

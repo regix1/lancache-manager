@@ -357,7 +357,7 @@ export function ScheduledPrefillSharedSettingsModal({
                         <NumberInput
                           id="scheduled-prefill-validity"
                           className="scheduled-prefill-number-cap scheduled-prefill-number-cap--full"
-                          value={days ?? PERSISTENT_PREFILL_VALIDITY_BOUNDS.min}
+                          value={days}
                           min={PERSISTENT_PREFILL_VALIDITY_BOUNDS.min}
                           max={PERSISTENT_PREFILL_VALIDITY_BOUNDS.max}
                           disabled={days === null}

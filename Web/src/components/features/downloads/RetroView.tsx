@@ -98,6 +98,8 @@ interface RetroViewProps {
   filterClient?: string;
   /** Server-side filter: free-text search. Only used when serverMode is true. */
   filterSearch?: string;
+  /** The search box as it reads now; `filterSearch` follows it when typing pauses. */
+  typedSearch: string;
   /** Server-side filter: hide localhost rows. Only used when serverMode is true. */
   filterHideLocalhost?: boolean;
   /** Server-side filter: hide zero-byte rows. Only used when serverMode is true. */
@@ -120,7 +122,7 @@ interface RetroViewProps {
    * How many rows the fetch below found. The page turns its own fetch off while this table is
    * showing, so its export button reads this count instead. Sent only once a request has answered:
    * before that the count on hand is a placeholder zero, not an empty table. Null while the last
-   * load failed: the rows still showing are an earlier answer's, so the count is not known.
+   * load failed, or while an empty answer is an earlier filter's: the count is not known then.
    */
   onTotalItemsChange: (totalItems: number | null) => void;
   /** True when more than one page can come, so the page bar's place is kept until an answer. */
@@ -258,6 +260,7 @@ const RetroView = memo(
         filterService = 'all',
         filterClient = 'all',
         filterSearch = '',
+        typedSearch,
         filterHideLocalhost = false,
         filterHideMetadata = false,
         filterHideSmallFiles = false,
@@ -297,6 +300,7 @@ const RetroView = memo(
         service: filterService,
         client: filterClient,
         search: filterSearch,
+        typedSearch,
         hideLocalhost: filterHideLocalhost,
         hideMetadata: filterHideMetadata,
         hideSmallFiles: filterHideSmallFiles,
@@ -313,6 +317,10 @@ const RetroView = memo(
       // Neither an answer nor a failure yet. The busy flags cannot say this: both are false on the
       // commit this table mounts in.
       const awaitingFirstPage = !serverRetro.hasResponse && !serverRetro.error;
+
+      // No rows, and the filters on screen have no answer yet, so the table cannot call itself empty.
+      const awaitingFilters =
+        serverRetro.items.length === 0 && !serverRetro.answersFilters && !serverRetro.error;
 
       // The page asked for is past the end of a list that has rows. The clamp below then asks for
       // the last page, so the table does not call the list empty before that answer.
@@ -355,15 +363,17 @@ const RetroView = memo(
       // Reported up while this table owns the fetch. Held back until a request has answered, so the
       // page never reads the placeholder zero this hook holds before that. The busy flags cannot
       // stand in for it: both are false on the commit this table mounts in, because the fetch that
-      // sets them runs in a sibling effect whose update lands on the next commit.
-      useEffect(() => {
+      // sets them runs in a sibling effect whose update lands on the next commit. Reported before the
+      // paint, so the page's own "nothing here" notice never shows beside this table's loading rows.
+      useLayoutEffect(() => {
         if (!serverMode || !serverRetro.hasResponse) return;
-        onTotalItemsChange(serverRetro.error ? null : serverRetro.totalItems);
+        onTotalItemsChange(serverRetro.error || awaitingFilters ? null : serverRetro.totalItems);
       }, [
         serverMode,
         serverRetro.hasResponse,
         serverRetro.totalItems,
         serverRetro.error,
+        awaitingFilters,
         onTotalItemsChange
       ]);
 
@@ -716,11 +726,20 @@ const RetroView = memo(
       );
 
       // Server mode: fade the table while a follow-up page/filter fetch is in
-      // flight (previous rows stay visible via keep-previous-data).
+      // flight (previous rows stay visible via keep-previous-data). A table with no
+      // rows does not fade, because its loading rows would fade out with it.
       useEffect(() => {
         if (!serverMode) return;
-        setPageFading(serverRetro.isFetching && !serverRetro.isLoading);
-      }, [serverMode, serverRetro.isFetching, serverRetro.isLoading, setPageFading]);
+        setPageFading(
+          serverRetro.isFetching && !serverRetro.isLoading && serverRetro.items.length > 0
+        );
+      }, [
+        serverMode,
+        serverRetro.isFetching,
+        serverRetro.isLoading,
+        serverRetro.items.length,
+        setPageFading
+      ]);
 
       // Fetch event associations for visible downloads
       // refreshVersion triggers re-fetch when cache is invalidated (e.g., DownloadsRefresh or an event date edit)
@@ -988,7 +1007,7 @@ const RetroView = memo(
                   <div className="virtual-list-parent virtual-list-parent-retro virtual-list-held">
                     {/* With the fetch off no answer stands behind the missing rows: the addresses of
                         the picked group are still loading. */}
-                    {!serverMode || awaitingFirstPage || pastLastPage ? (
+                    {!serverMode || awaitingFilters || pastLastPage ? (
                       <RetroSkeletonRows isDesktop={isDesktop} visibility={visibility} />
                     ) : (
                       !serverRetro.error && (

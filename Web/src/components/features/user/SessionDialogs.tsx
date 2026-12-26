@@ -7,7 +7,8 @@ import ApiService from '@services/api.service';
 import { isAccountHolder } from '@services/auth.service';
 import { useErrorHandler } from '@hooks/useErrorHandler';
 import { useHeldValue } from '@hooks/useHeldValue';
-import { isTimeoutError } from '@utils/error';
+import { changeFailure } from '@utils/error';
+import { failedWith, type ChangeFailure } from '@utils/failureAttempt';
 import { type Session, deviceTitle, sessionName } from './types';
 
 interface SessionDialogsProps {
@@ -33,8 +34,23 @@ const SessionDialogs: React.FC<SessionDialogsProps> = ({
   const [deleteInFlight, setDeleteInFlight] = useState(false);
   const shownRevoking = useHeldValue(revoking);
   const shownDeleting = useHeldValue(deleting);
+  const [revokeError, setRevokeError] = useState<ChangeFailure | null>(null);
+  const [deleteError, setDeleteError] = useState<ChangeFailure | null>(null);
 
-  // A failed request keeps the dialog open with its confirm button, so the admin can try again.
+  // A new opening starts without the failure of the last one, which stays drawn through its fade.
+  const [revokeOpen, setRevokeOpen] = useState(false);
+  if ((revoking !== null) !== revokeOpen) {
+    setRevokeOpen(revoking !== null);
+    if (revoking !== null) setRevokeError(null);
+  }
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  if ((deleting !== null) !== deleteOpen) {
+    setDeleteOpen(deleting !== null);
+    if (deleting !== null) setDeleteError(null);
+  }
+
+  // A failed request keeps the dialog open with its confirm button, so the admin can try again. The
+  // open dialog shows the reason, so a popup would repeat it.
   const confirmRevokeSession = async (): Promise<void> => {
     if (!revoking || revokeInFlight) return;
     try {
@@ -43,13 +59,9 @@ const SessionDialogs: React.FC<SessionDialogsProps> = ({
       onSessionsChange();
       onRevokeClose();
     } catch (err: unknown) {
-      if (isTimeoutError(err)) {
-        notifyError(t('common.errors.changeNoAnswer'));
-      } else {
-        notifyError(t('activeSessions.errors.revokeSession'), err, {
-          logLabel: 'Failed to revoke session'
-        });
-      }
+      const title = t('activeSessions.errors.revokeSession');
+      setRevokeError(failedWith(changeFailure(title, err)));
+      notifyError(title, err, { silent: true, logLabel: 'Failed to revoke session' });
     } finally {
       setRevokeInFlight(false);
     }
@@ -63,13 +75,9 @@ const SessionDialogs: React.FC<SessionDialogsProps> = ({
       onSessionsChange();
       onDeleteClose();
     } catch (err: unknown) {
-      if (isTimeoutError(err)) {
-        notifyError(t('common.errors.changeNoAnswer'));
-      } else {
-        notifyError(t('activeSessions.errors.deleteSession'), err, {
-          logLabel: 'Failed to delete session'
-        });
-      }
+      const title = t('activeSessions.errors.deleteSession');
+      setDeleteError(failedWith(changeFailure(title, err)));
+      notifyError(title, err, { silent: true, logLabel: 'Failed to delete session' });
     } finally {
       setDeleteInFlight(false);
     }
@@ -110,6 +118,11 @@ const SessionDialogs: React.FC<SessionDialogsProps> = ({
         <Alert color="warning" icon={null}>
           <p className="text-sm">{t('activeSessions.revokeModal.summary')}</p>
         </Alert>
+        {revokeError !== null && (
+          <Alert key={revokeError.attempt} color="error" icon={null} title={revokeError.title}>
+            {revokeError.text}
+          </Alert>
+        )}
       </ConfirmationModal>
 
       {/* A red trash separates the permanent delete from the revoke above, which only ends the
@@ -152,6 +165,11 @@ const SessionDialogs: React.FC<SessionDialogsProps> = ({
               : t('activeSessions.deleteModal.summary')}
           </p>
         </Alert>
+        {deleteError !== null && (
+          <Alert key={deleteError.attempt} color="error" icon={null} title={deleteError.title}>
+            {deleteError.text}
+          </Alert>
+        )}
       </ConfirmationModal>
     </>
   );

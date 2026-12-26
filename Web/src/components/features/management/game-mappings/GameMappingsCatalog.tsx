@@ -8,7 +8,8 @@ import { useAccordionGroupItem } from '@contexts/AccordionGroupContext';
 import { ErrorBlock } from '@components/ui/ErrorBlock';
 import { SectionErrorChip } from '@components/ui/SectionHeaderActions';
 import { Tooltip } from '@components/ui/Tooltip';
-import { EmptyState } from '@components/ui/ManagerCard';
+import { HeldHeight } from '@components/ui/HeldHeight';
+import { EmptyState, LoadingState } from '@components/ui/ManagerCard';
 import { useSignalR } from '@contexts/SignalRContext/useSignalR';
 import { useMockMode } from '@contexts/useMockMode';
 import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
@@ -129,6 +130,8 @@ function GameMappingsCatalog<TMapping extends GameMappingRow>({
   const [stats, setStats] = useState<GameMappingCatalogStats | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [error, setError] = useState<string | null>(null);
+  // The search in the box has no answer yet. A refresh of the same search does not set it.
+  const [reading, setReading] = useState(true);
   const [expanded, setExpanded] = useState(false);
   const toggleExpanded = useCallback(() => setExpanded((prev) => !prev), []);
   useAccordionGroupItem(accordionId, expanded, toggleExpanded);
@@ -145,6 +148,7 @@ function GameMappingsCatalog<TMapping extends GameMappingRow>({
       setMappings([]);
       setStats(null);
       setError(null);
+      setReading(false);
       return;
     }
     try {
@@ -154,6 +158,7 @@ function GameMappingsCatalog<TMapping extends GameMappingRow>({
       setMappings(mappingsData);
       setStats(statsData);
       setError(null);
+      setReading(false);
     } catch (err) {
       if (request !== catalogRequestRef.current) return;
       setError(getErrorMessage(err));
@@ -161,6 +166,7 @@ function GameMappingsCatalog<TMapping extends GameMappingRow>({
   }, [mockMode, loadMappings, loadStats]);
 
   useEffect(() => {
+    setReading(true);
     loadData();
   }, [loadData]);
 
@@ -174,6 +180,7 @@ function GameMappingsCatalog<TMapping extends GameMappingRow>({
       setMappings(results);
       setStats(libraryStats);
       setError(null);
+      setReading(false);
     } catch (err) {
       if (request !== catalogRequestRef.current) return;
       // The rows on screen answered an earlier query, not this one.
@@ -185,6 +192,7 @@ function GameMappingsCatalog<TMapping extends GameMappingRow>({
   const handleSearch = (value: string) => {
     // Every keystroke retires the reads before it, so only the query in the box writes.
     const request = ++catalogRequestRef.current;
+    if (value !== searchQuery) setReading(true);
     setSearchQuery(value);
     if (searchTimeoutRef.current) {
       clearTimeout(searchTimeoutRef.current);
@@ -317,6 +325,21 @@ function GameMappingsCatalog<TMapping extends GameMappingRow>({
     labels.lastSeen
   ]);
 
+  // As high as the table below at its full 400px.
+  const loadingRows = <LoadingState shape="table" rows={8} />;
+  const errorBox = error !== null && (
+    <ErrorBlock
+      title={loadErrorMessage}
+      message={error}
+      retryLabel={t('common.retry')}
+      onRetry={() =>
+        searchQuery.length >= 2
+          ? searchCatalog(searchQuery, ++catalogRequestRef.current)
+          : loadData()
+      }
+    />
+  );
+
   return (
     <AccordionSection
       title={t(labels.title)}
@@ -335,54 +358,43 @@ function GameMappingsCatalog<TMapping extends GameMappingRow>({
             : t(labels.description)}
         </p>
 
-        {/* Error / Info Message */}
-        {error && (
-          <ErrorBlock
-            title={loadErrorMessage}
-            message={error}
-            retryLabel={t('common.retry')}
-            onRetry={() =>
-              searchQuery.length >= 2
-                ? searchCatalog(searchQuery, ++catalogRequestRef.current)
-                : loadData()
-            }
+        {/* Error above the rows it leaves on screen */}
+        {mappings.length > 0 && errorBox}
+
+        {/* Search: also over an empty list, as long as the library has games to find */}
+        {(mappings.length > 0 || searchQuery || (stats !== null && stats.totalGames > 0)) && (
+          <SearchInput
+            value={searchQuery}
+            onChange={(e: React.ChangeEvent<HTMLInputElement>) => handleSearch(e.target.value)}
+            placeholder={t(labels.search)}
+            onClear={() => handleSearch('')}
           />
         )}
 
-        {/* Empty State */}
-        {!error && mappings.length === 0 && !searchQuery && (
-          <EmptyState variant="text" title={t(labels.noGames)} />
-        )}
-
-        {/* Search and Table */}
-        {(mappings.length > 0 || searchQuery) && (
-          <>
-            {/* Search */}
-            <SearchInput
-              value={searchQuery}
-              onChange={(e: React.ChangeEvent<HTMLInputElement>) => handleSearch(e.target.value)}
-              placeholder={t(labels.search)}
-              onClear={() => handleSearch('')}
-            />
-
-            {/* DataTable */}
-            {mappings.length === 0 ? (
-              error === null && <EmptyState variant="text" title={t(labels.noResults)} />
-            ) : (
-              <DataTable<TMapping>
-                columns={columns}
-                data={mappings}
-                keyExtractor={identifierColumn.value}
-                maxHeight="400px"
-                scrollClassName="csb--flow"
-                accentColor={() => themeColorVar(accentColor)}
-                resizable
-                striped
-                storageKey={columnWidthStorageKey}
-                compact
+        {mappings.length > 0 ? (
+          <DataTable<TMapping>
+            columns={columns}
+            data={mappings}
+            keyExtractor={identifierColumn.value}
+            maxHeight="400px"
+            scrollClassName="csb--flow"
+            accentColor={() => themeColorVar(accentColor)}
+            resizable
+            striped
+            storageKey={columnWidthStorageKey}
+            compact
+          />
+        ) : error === null && reading ? (
+          loadingRows
+        ) : (
+          <HeldHeight loading={loadingRows}>
+            {errorBox || (
+              <EmptyState
+                variant="text"
+                title={t(searchQuery ? labels.noResults : labels.noGames)}
               />
             )}
-          </>
+          </HeldHeight>
         )}
       </div>
     </AccordionSection>

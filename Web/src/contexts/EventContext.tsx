@@ -116,8 +116,8 @@ export const EventProvider: React.FC<EventProviderProps> = ({ children, mockMode
     }
 
     try {
-      // Fetch both endpoints independently so active events can still show for guests
-      // even if the full event list is unavailable.
+      // Fetch both endpoints independently so active events can still show even if the full event
+      // list is unavailable.
       const [allEventsResult, activeResult] = await Promise.allSettled([
         ApiService.getEvents(),
         ApiService.getActiveEvents()
@@ -154,16 +154,10 @@ export const EventProvider: React.FC<EventProviderProps> = ({ children, mockMode
           setSelectedEventId(null);
         }
       } else {
-        // The full list is the privileged half of the pair. The identity reset below is what keeps
-        // an administrator's events from reaching the guest who replaces them, so a failed read
-        // empties the list only for a guest, whose rejection is the normal answer and not worth an
-        // error banner. An administrator keeps the events on screen and is told the read failed.
-        if (authMode === 'authenticated') {
-          if (failure === null) failure = getErrorMessage(allEventsResult.reason);
-          console.error('Failed to fetch events:', allEventsResult.reason);
-        } else {
-          setEvents([]);
-        }
+        // The events on screen stay, and the reader is told that the read failed. The identity
+        // reset below keeps one session's events from reaching the next.
+        if (failure === null) failure = getErrorMessage(allEventsResult.reason);
+        console.error('Failed to fetch events:', allEventsResult.reason);
       }
       setError(failure);
     } finally {
@@ -174,7 +168,7 @@ export const EventProvider: React.FC<EventProviderProps> = ({ children, mockMode
         setLoading(false);
       }
     }
-  }, [authMode, mockMode, selectedEventId, setSelectedEventId]);
+  }, [mockMode, selectedEventId, setSelectedEventId]);
 
   // Initial load - fetch when authenticated or in guest mode
   const hasAccess = hasSession;
@@ -269,7 +263,7 @@ export const EventProvider: React.FC<EventProviderProps> = ({ children, mockMode
   // its end and joins at its start whichever read answers first, or if none does.
   // When the latest list read answered, the list names every event that exists, so a stored active
   // event it no longer holds was deleted. When that read failed, the kept list may still hold an
-  // event deleted since, so it adds nothing; a guest's list read is always refused and lands here.
+  // event deleted since, so it adds nothing.
   const nowMs = Date.now();
   const listedIds = new Set(events.map((event) => event.id));
   const answeredActive = filterActiveEvents(activeEvents, nowMs).filter(

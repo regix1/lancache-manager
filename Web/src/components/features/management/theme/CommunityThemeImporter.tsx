@@ -601,9 +601,9 @@ export const CommunityThemeImporter: React.FC<CommunityThemeImporterProps> = ({
                       <Tooltip
                         content={theme.meta?.name || theme.name}
                         position="top"
-                        className="block min-w-0"
+                        className="block min-w-0 truncate"
                       >
-                        <span className="font-medium text-themed-primary text-sm truncate">
+                        <span className="font-medium text-themed-primary text-sm">
                           {theme.meta?.name || theme.name}
                         </span>
                       </Tooltip>
@@ -620,7 +620,7 @@ export const CommunityThemeImporter: React.FC<CommunityThemeImporterProps> = ({
                     )}
                     <div className="flex items-center gap-2 text-xs text-themed-muted">
                       {theme.meta?.author && (
-                        <span>
+                        <span className="min-w-0 break-words">
                           {t('management.themes.by')} {theme.meta.author}
                         </span>
                       )}

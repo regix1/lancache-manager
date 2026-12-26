@@ -3,6 +3,7 @@ import { Button } from '../../ui/Button';
 import { EnhancedDropdown } from '@components/ui/EnhancedDropdown';
 import { MultiSelectDropdown } from '@components/ui/MultiSelectDropdown';
 import { SegmentedControl } from '@components/ui/SegmentedControl';
+import { HeldControl } from '@components/ui/HeldControl';
 import { HelpPopover } from '@components/ui/HelpPopover';
 import { SectionActionsMenu } from '@components/ui/SectionActionsMenu';
 import { ActionMenuDangerItem } from '@components/ui/ActionMenu';
@@ -39,7 +40,10 @@ interface PrefillCommandButtonsProps {
   selectedOS: string[];
   maxConcurrency: string;
   maxThreadLimit?: number | null;
-  /** Server Auto request budget; null while the first defaults read is in flight. */
+  /**
+   * Server Auto request budget; null until the first defaults read answers. The settings hold no
+   * saved value until then, so their fields are bars and no run can start.
+   */
   autoMaxConcurrency: number | null;
   /** Steam download mode, `full` or `incremental`; null hides the row (other services, guests). */
   mode: string | null;
@@ -131,13 +135,14 @@ export function PrefillCommandButtons({
   const hasSelection = selectedAppIds.length > 0;
 
   const isGlobalDisabled = isExecuting || !isSessionActive || !isLoggedIn;
+  const settingsRead = autoMaxConcurrency !== null;
 
   const getCommandDisabled = (id: CommandType): boolean => {
     const isPrefillCommand = id.startsWith('prefill');
     return (
       isGlobalDisabled ||
       (id === 'prefill' && !hasSelection) ||
-      (isPrefillCommand && !canStart) ||
+      (isPrefillCommand && (!canStart || !settingsRead)) ||
       (id.startsWith('clear-') && isPrefillActive)
     );
   };
@@ -237,41 +242,45 @@ export function PrefillCommandButtons({
             <div className="stat-pair">
               <span className="stat-pair__label">{t('prefill.runs.platformsLabel')}</span>
               <div className="stat-pair__value w-48">
-                <MultiSelectDropdown
-                  options={OS_OPTIONS.filter((opt) =>
-                    supportedOperatingSystems.includes(opt.value)
-                  ).map((opt) => ({
-                    ...opt,
-                    label: t(`prefill.settings.os.${opt.value}.label`),
-                    description: t(`prefill.settings.os.${opt.value}.description`)
-                  }))}
-                  values={selectedOS}
-                  onChange={onSelectedOSChange}
-                  disabled={isGlobalDisabled}
-                  minSelections={1}
-                  placeholder={t('prefill.placeholders.selectPlatforms')}
-                />
+                <HeldControl ready={settingsRead}>
+                  <MultiSelectDropdown
+                    options={OS_OPTIONS.filter((opt) =>
+                      supportedOperatingSystems.includes(opt.value)
+                    ).map((opt) => ({
+                      ...opt,
+                      label: t(`prefill.settings.os.${opt.value}.label`),
+                      description: t(`prefill.settings.os.${opt.value}.description`)
+                    }))}
+                    values={selectedOS}
+                    onChange={onSelectedOSChange}
+                    disabled={isGlobalDisabled}
+                    minSelections={1}
+                    placeholder={t('prefill.placeholders.selectPlatforms')}
+                  />
+                </HeldControl>
               </div>
             </div>
           )}
           <div className="stat-pair">
             <span className="stat-pair__label">{t('prefill.settings.downloadThreads')}</span>
             <div className="stat-pair__value w-48">
-              <EnhancedDropdown
-                options={getThreadOptions(maxThreadLimit).map((opt) => ({
-                  ...opt,
-                  label:
-                    opt.value === 'auto' && autoMaxConcurrency === null
-                      ? t('prefill.settings.threads.autoPlain')
-                      : t(`prefill.settings.threads.${opt.value}.label`, {
-                          value: autoMaxConcurrency
-                        }),
-                  description: t(`prefill.settings.threads.${opt.value}.description`)
-                }))}
-                value={maxConcurrency}
-                onChange={onMaxConcurrencyChange}
-                disabled={isGlobalDisabled}
-              />
+              <HeldControl ready={settingsRead}>
+                <EnhancedDropdown
+                  options={getThreadOptions(maxThreadLimit).map((opt) => ({
+                    ...opt,
+                    label:
+                      opt.value === 'auto' && autoMaxConcurrency === null
+                        ? t('prefill.settings.threads.autoPlain')
+                        : t(`prefill.settings.threads.${opt.value}.label`, {
+                            value: autoMaxConcurrency
+                          }),
+                    description: t(`prefill.settings.threads.${opt.value}.description`)
+                  }))}
+                  value={maxConcurrency}
+                  onChange={onMaxConcurrencyChange}
+                  disabled={isGlobalDisabled}
+                />
+              </HeldControl>
             </div>
           </div>
           {mode !== null && (
@@ -283,25 +292,27 @@ export function PrefillCommandButtons({
                 </HelpPopover>
               </span>
               <div className="stat-pair__value w-48">
-                <SegmentedControl
-                  fullWidth
-                  showLabels
-                  size="sm"
-                  value={mode}
-                  onChange={onModeChange}
-                  options={[
-                    {
-                      value: 'full',
-                      label: t('prefill.mode.full'),
-                      disabled: isGlobalDisabled
-                    },
-                    {
-                      value: 'incremental',
-                      label: t('prefill.mode.incremental'),
-                      disabled: isGlobalDisabled
-                    }
-                  ]}
-                />
+                <HeldControl ready={settingsRead}>
+                  <SegmentedControl
+                    fullWidth
+                    showLabels
+                    size="sm"
+                    value={mode}
+                    onChange={onModeChange}
+                    options={[
+                      {
+                        value: 'full',
+                        label: t('prefill.mode.full'),
+                        disabled: isGlobalDisabled
+                      },
+                      {
+                        value: 'incremental',
+                        label: t('prefill.mode.incremental'),
+                        disabled: isGlobalDisabled
+                      }
+                    ]}
+                  />
+                </HeldControl>
               </div>
             </div>
           )}
@@ -314,21 +325,23 @@ export function PrefillCommandButtons({
                 </HelpPopover>
               </span>
               <div className="stat-pair__value w-48">
-                <MultiSelectDropdown
-                  options={[
-                    { value: ALL_LANGUAGES, label: shownLanguageName(ALL_LANGUAGES) },
-                    ...RIOT_LANGUAGES.map((language) => ({
-                      value: language,
-                      label: shownLanguageName(language)
-                    })).sort((a, b) => a.label.localeCompare(b.label, resolveDisplayLocale()))
-                  ]}
-                  values={languages}
-                  onChange={onLanguagesChange}
-                  disabled={isGlobalDisabled}
-                  minSelections={1}
-                  searchable
-                  placeholder={t('prefill.languages.label')}
-                />
+                <HeldControl ready={settingsRead}>
+                  <MultiSelectDropdown
+                    options={[
+                      { value: ALL_LANGUAGES, label: shownLanguageName(ALL_LANGUAGES) },
+                      ...RIOT_LANGUAGES.map((language) => ({
+                        value: language,
+                        label: shownLanguageName(language)
+                      })).sort((a, b) => a.label.localeCompare(b.label, resolveDisplayLocale()))
+                    ]}
+                    values={languages}
+                    onChange={onLanguagesChange}
+                    disabled={isGlobalDisabled}
+                    minSelections={1}
+                    searchable
+                    placeholder={t('prefill.languages.label')}
+                  />
+                </HeldControl>
               </div>
             </div>
           )}

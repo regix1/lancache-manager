@@ -352,7 +352,7 @@ const GroupCard: React.FC<GroupCardProps> = ({
       data-download-group-id={group.id}
       className={`dl-card${isExpanded ? ' dl-card-expanded' : ''}${
         fullHeightBanners ? ' dl-card-banner-lg' : ''
-      }${isEvicted ? ' dl-card-evicted' : ''}`}
+      }`}
     >
       <button
         type="button"
@@ -699,7 +699,7 @@ const GridCard: React.FC<GridCardProps> = ({
   return (
     <div
       ref={cardRef}
-      className={`card-grid-item focus-ring--inset ${bannerOnly ? 'banner-only' : ''}${isEvicted ? ' opacity-60' : ''}`}
+      className={`card-grid-item focus-ring--inset ${bannerOnly ? 'banner-only' : ''}${bannerOnly && isEvicted ? ' opacity-60' : ''}`}
       aria-label={group.name}
       {...rowToggleHandlers(() => onItemClick(group.id))}
     >

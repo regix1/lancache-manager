@@ -79,10 +79,8 @@ export const ThemeCard: React.FC<ThemeCardProps> = ({
       <div className="flex items-start justify-between mb-3">
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-2 mb-1">
-            <Tooltip content={theme.meta.name} position="top" className="block min-w-0">
-              <span className="font-semibold text-themed-primary text-sm truncate">
-                {theme.meta.name}
-              </span>
+            <Tooltip content={theme.meta.name} position="top" className="block min-w-0 truncate">
+              <span className="font-semibold text-themed-primary text-sm">{theme.meta.name}</span>
             </Tooltip>
             {theme.meta.isDark ? (
               <Moon className="w-3.5 h-3.5 text-themed-muted flex-shrink-0" />
@@ -105,7 +103,7 @@ export const ThemeCard: React.FC<ThemeCardProps> = ({
           </div>
 
           {theme.meta.basedOn && (
-            <p className="text-xs text-themed-muted mb-1">
+            <p className="text-xs text-themed-muted mb-1 break-words">
               {t('management.themes.basedOn')} {theme.meta.basedOn}
             </p>
           )}
@@ -114,7 +112,7 @@ export const ThemeCard: React.FC<ThemeCardProps> = ({
           )}
           <div className="flex items-center gap-2 text-xs text-themed-muted">
             {theme.meta.author && (
-              <span>
+              <span className="min-w-0 break-words">
                 {t('management.themes.by')} {theme.meta.author}
               </span>
             )}

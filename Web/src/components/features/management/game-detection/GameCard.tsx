@@ -150,62 +150,60 @@ const GameCard: React.FC<GameCardProps> = ({
     (isSteam && depotIdsForExpansion.length > 0) || urlsForExpansion.length > 0;
 
   return (
-    <div className={isEvicted ? 'game-card-evicted' : undefined}>
-      <ExpandableItemCard
-        id={gameUniqueId}
-        title={game.game_name}
-        isUnresolvedDepot={game.is_unresolved_depot}
-        subtitle={subtitle}
-        steamAppId={game.steam_app_id}
-        epicAppId={game.epic_app_id}
-        gameKey={detectionGameKey(game)}
-        service={game.service}
-        stats={stats}
-        datasources={game.datasources}
-        isExpanded={isExpanded}
-        isRemoving={isRemoving}
-        isAdmin={isAdmin}
-        diskActionBlocked={diskActionBlocked}
-        nginxReopenAvailable={nginxReopenGate.available}
-        nginxReopenUnavailableMessage={nginxReopenUnavailableMessage}
-        hasExpandableContent={hasExpandableContent}
-        onToggleDetails={(id) => onToggleDetails(String(id))}
-        onRemove={() => onRemove(game)}
-        removeTooltip={removeTooltip}
-        selectable={selectable}
-        selected={selected}
-        onSelectToggle={onSelectToggle}
-        selectLabel={t('management.batchSelect.selectItem', { name: game.game_name })}
-      >
-        {/* Depot IDs - Steam only */}
-        {isSteam &&
-          (() => {
-            const depotIds = isEvictedVariant ? (game.evicted_depot_ids ?? []) : game.depot_ids;
-            return depotIds.length > 0 ? (
-              <div>
-                <p className="text-xs text-themed-muted mb-1.5 font-medium">
-                  {t('management.gameDetection.depotIds')}
-                </p>
-                <div className="flex flex-wrap gap-1">
-                  {depotIds.map((depotId) => (
-                    <Badge key={depotId} variant="neutral">
-                      {depotId}
-                    </Badge>
-                  ))}
-                </div>
+    <ExpandableItemCard
+      id={gameUniqueId}
+      title={game.game_name}
+      isUnresolvedDepot={game.is_unresolved_depot}
+      subtitle={subtitle}
+      steamAppId={game.steam_app_id}
+      epicAppId={game.epic_app_id}
+      gameKey={detectionGameKey(game)}
+      service={game.service}
+      stats={stats}
+      datasources={game.datasources}
+      isExpanded={isExpanded}
+      isRemoving={isRemoving}
+      isAdmin={isAdmin}
+      diskActionBlocked={diskActionBlocked}
+      nginxReopenAvailable={nginxReopenGate.available}
+      nginxReopenUnavailableMessage={nginxReopenUnavailableMessage}
+      hasExpandableContent={hasExpandableContent}
+      onToggleDetails={(id) => onToggleDetails(String(id))}
+      onRemove={() => onRemove(game)}
+      removeTooltip={removeTooltip}
+      selectable={selectable}
+      selected={selected}
+      onSelectToggle={onSelectToggle}
+      selectLabel={t('management.batchSelect.selectItem', { name: game.game_name })}
+    >
+      {/* Depot IDs - Steam only */}
+      {isSteam &&
+        (() => {
+          const depotIds = isEvictedVariant ? (game.evicted_depot_ids ?? []) : game.depot_ids;
+          return depotIds.length > 0 ? (
+            <div>
+              <p className="text-xs text-themed-muted mb-1.5 font-medium">
+                {t('management.gameDetection.depotIds')}
+              </p>
+              <div className="flex flex-wrap gap-1">
+                {depotIds.map((depotId) => (
+                  <Badge key={depotId} variant="neutral">
+                    {depotId}
+                  </Badge>
+                ))}
               </div>
-            ) : null;
-          })()}
+            </div>
+          ) : null;
+        })()}
 
-        {/* Sample URLs */}
-        <ExpandableList
-          items={isEvictedVariant ? (game.evicted_sample_urls ?? []) : game.sample_urls}
-          maxInitial={MAX_INITIAL_URLS}
-          labelKey="management.gameDetection.sampleUrls"
-          showingLabelKey="management.gameDetection.showingUrls"
-        />
-      </ExpandableItemCard>
-    </div>
+      {/* Sample URLs */}
+      <ExpandableList
+        items={isEvictedVariant ? (game.evicted_sample_urls ?? []) : game.sample_urls}
+        maxInitial={MAX_INITIAL_URLS}
+        labelKey="management.gameDetection.sampleUrls"
+        showingLabelKey="management.gameDetection.showingUrls"
+      />
+    </ExpandableItemCard>
   );
 };
 

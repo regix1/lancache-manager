@@ -146,6 +146,13 @@
   .recent-downloads-panel.recent-downloads-panel--placeholder:has(.rdl-row-detail) {
     min-height: 60.75rem;
   }
+
+  /* An event's frame takes 28px off the card. With the least side room a segment may have, both
+     words and a count of two digits still share one row. */
+  .rdl-view-switch .segmented-control-button {
+    padding-left: 0.5rem;
+    padding-right: 0.5rem;
+  }
 }
 
 /* Beside the chart, the card keeps the row's height while the well sizes to its rows and shrinks

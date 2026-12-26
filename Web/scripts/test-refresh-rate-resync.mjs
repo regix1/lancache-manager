@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import ts from 'typescript';
+import { elementsIn } from './component-tree.mjs';
+import { failedReadButton } from './failed-read-button.mjs';
 import { createRedrawingComponent, redrawingReactUrl } from './redrawing-react.mjs';
 import {
   bindLifted,
@@ -398,7 +400,7 @@ test('an older read that fails after a newer one answered does not bring the chi
   assert.equal(guest.published().isControlledByAdmin, false);
 });
 
-test('a failed settings read shows the red chip in place of the rate, and a click reads again', () => {
+test('a failed settings read shows the red chip in place of the rate, and a click reads again', async () => {
   const source = parseSource('src/components/common/RefreshRateSelector.tsx', ts.ScriptKind.TSX);
   const selector = findSoleNode(
     source,
@@ -412,8 +414,14 @@ test('a failed settings read shows the red chip in place of the rate, and a clic
     type,
     props: { ...props, children: children.length <= 1 ? children[0] : children }
   });
-  const reload = () => undefined;
+  const reads = [];
+  const reload = () => new Promise((resolve) => reads.push(resolve));
   const view = { error: null, connectionLost: false };
+  const { FailedReadButton, expand } = failedReadButton({
+    chip: 'SectionHeaderChip',
+    Tooltip: 'Tooltip',
+    useConnectionLost: () => view.connectionLost
+  });
   const RefreshRateSelector = bindLifted(
     selector,
     {
@@ -426,9 +434,8 @@ test('a failed settings read shows the red chip in place of the rate, and a clic
         error: view.error,
         reload
       }),
-      useConnectionLost: () => view.connectionLost,
       Tooltip: 'Tooltip',
-      SectionErrorChip: 'SectionErrorChip',
+      FailedReadButton,
       EnhancedDropdown: 'EnhancedDropdown',
       Lightbulb: 'Lightbulb',
       Gauge: 'Gauge',
@@ -439,16 +446,35 @@ test('a failed settings read shows the red chip in place of the rate, and a clic
   );
 
   view.error = 'HTTP 502';
-  const failed = RefreshRateSelector({});
+  const failed = expand(RefreshRateSelector({}));
   assert.equal(failed.type, 'Tooltip');
   assert.equal(failed.props.content, 'HTTP 502');
   const retry = failed.props.children;
   assert.equal(retry.type, 'button');
-  assert.equal(retry.props.onClick, reload);
-  assert.equal(retry.props.children.type, 'SectionErrorChip');
+  const [chip] = elementsIn(retry).filter((element) => element.type === 'SectionHeaderChip');
+  assert.equal(chip?.props.variant, 'error', 'the button does not hold the red chip');
+  assert.equal(chip.props.children, 'common.failedToLoad');
+  assert.ok(!retry.props.className.includes('invisible'), 'the failure is not visible');
 
+  retry.props.onClick();
+  assert.equal(reads.length, 1, 'a click did not read again');
+  retry.props.onClick();
+  assert.equal(reads.length, 1, 'a second click while the read runs started another read');
+  reads[0]();
+  await settle();
+  retry.props.onClick();
+  assert.equal(reads.length, 2, 'a click after the read ended did not read again');
+
+  // The outage banner already names the reason; the place in the header stays so nothing moves.
+  // `invisible` is `visibility: hidden`, which also takes the button out of the tab order.
   view.connectionLost = true;
-  assert.equal(RefreshRateSelector({}), null, 'the outage banner already names the reason');
+  const underBanner = expand(RefreshRateSelector({})).props.children;
+  assert.equal(
+    underBanner.type,
+    'button',
+    'the header loses the place while the connection is lost'
+  );
+  assert.ok(underBanner.props.className.split(' ').includes('invisible'));
 
   view.error = null;
   view.connectionLost = false;

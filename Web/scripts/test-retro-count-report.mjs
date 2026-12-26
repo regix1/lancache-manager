@@ -25,12 +25,20 @@ const DOWNLOADS_TAB = 'src/components/features/downloads/DownloadsTab.tsx';
 
 const downloadsTab = parseSource(DOWNLOADS_TAB, ts.ScriptKind.TSX);
 
+const retroView = parseSource(RETRO_VIEW, ts.ScriptKind.TSX);
+const awaitingFiltersText = findSoleNode(
+  retroView,
+  'the awaitingFilters value of the table',
+  (node) => ts.isVariableDeclaration(node) && node.name.getText(retroView) === 'awaitingFilters'
+).initializer.getText(retroView);
+
 /** The count report, with the hook result and the page's setter supplied by name. */
 const runReportEffect = (serverMode, serverRetro) => {
   const reported = [];
-  bindLifted(liftHookCallback(RETRO_VIEW, 'useEffect', 'onTotalItemsChange'), {
+  bindLifted(liftHookCallback(RETRO_VIEW, 'useLayoutEffect', 'onTotalItemsChange'), {
     serverMode,
     serverRetro,
+    awaitingFilters: bindLifted(`() => (${awaitingFiltersText})`, { serverRetro })(),
     onTotalItemsChange: (total) => reported.push(total)
   })();
   return reported;
@@ -47,6 +55,7 @@ const hookResult = (overrides) => ({
   isLoading: false,
   isFetching: false,
   hasResponse: false,
+  answersFilters: true,
   error: null,
   ...overrides
 });
@@ -82,6 +91,16 @@ test('a table whose last load failed reports no count, so the page adds no empty
       hookResult({ hasResponse: true, totalItems: 0, error: new Error('down') })
     ),
     [null]
+  );
+});
+
+test('an empty table that answers an earlier filter reports no count until the new answer', () => {
+  const earlier = { hasResponse: true, answersFilters: false };
+  assert.deepEqual(runReportEffect(true, hookResult({ ...earlier, totalItems: 0 })), [null]);
+  assert.deepEqual(
+    runReportEffect(true, hookResult({ ...earlier, items: [{}], totalItems: 42 })),
+    [42],
+    'rows that stay on screen keep their count'
   );
 });
 
@@ -317,6 +336,8 @@ test('the hook stores the empty answer it was given rather than dropping it', as
     reloadPendingRef: { current: false },
     followUpWantedRef: { current: false },
     setRefreshVersion: () => undefined,
+    requestedFilters: '',
+    setAnsweredFilters: () => undefined,
     setData: (value) => calls.setData.push(value),
     setError: (value) => calls.setError.push(value),
     setIsFetching: (value) => calls.setIsFetching.push(value),

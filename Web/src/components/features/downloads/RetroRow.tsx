@@ -193,9 +193,7 @@ const RetroRow: React.FC<RetroRowProps> = memo(
               data.service
             );
     const titleFit = useFitTextSize(title);
-    const rowClasses = `${ROW_ACCENT_CLASS[tier]}${rowIndex % 2 === 1 ? ' retro-row-alt' : ''}${
-      data.isEvicted ? ' retro-row-evicted' : ''
-    }`;
+    const rowClasses = `${ROW_ACCENT_CLASS[tier]}${rowIndex % 2 === 1 ? ' retro-row-alt' : ''}`;
 
     // Full "client • depot" string for the mobile row's reveal tooltip, so the
     // appended depot suffix stays readable when the line truncates. The client half

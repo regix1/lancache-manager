@@ -5,6 +5,7 @@ import { HelpPopover } from '@components/ui/HelpPopover';
 import { RowActionsMenu } from '@components/ui/RowActionsMenu';
 import { ActionMenuItem, ActionMenuDivider } from '@components/ui/ActionMenu';
 import { ErrorBlock } from '@components/ui/ErrorBlock';
+import { HeldControl } from '@components/ui/HeldControl';
 import { HeldHeight } from '@components/ui/HeldHeight';
 import { Alert } from '@components/ui/Alert';
 import { Button } from '@components/ui/Button';
@@ -16,12 +17,12 @@ import { ConfirmationModal } from '@components/common/ConfirmationModal';
 import ApiService from '@services/api.service';
 import { assertOk } from '@services/apiError';
 import {
+  changeFailure,
   getChangeErrorMessage,
   getErrorMessage,
-  isTimeoutError,
   isUnansweredError
 } from '@utils/error';
-import { failedWith } from '@utils/failureAttempt';
+import { failedWith, type ChangeFailure } from '@utils/failureAttempt';
 import { useErrorHandler } from '@hooks/useErrorHandler';
 import { useSaveFailure } from '@hooks/useSaveFailure';
 import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
@@ -171,7 +172,8 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
     showClientNicknames: false,
     allowedTimeFormats: [...TIME_SETTING_VALUES]
   });
-  const [loadingDefaultPrefs, setLoadingDefaultPrefs] = useState(false);
+  // True until the first read ends; the rows then show bars, not the start values above.
+  const [loadingDefaultPrefs, setLoadingDefaultPrefs] = useState(true);
   const [defaultPrefsError, setDefaultPrefsError] = useState<string | null>(null);
   const [prefillConfigError, setPrefillConfigError] = useState<string | null>(null);
   const defaultPrefsRequestRef = useRef(0);
@@ -186,19 +188,14 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
   const prefillChangedRef = useRef(new Set<GameServiceId>());
   // Pushes received per service, so a save's reply applies only when no push arrived while it was open.
   const prefillPushesRef = useRef(new Map<GameServiceId, number>());
-  // Services whose stored row was read at least once.
-  const prefillLoadedRef = useRef(new Set<GameServiceId>());
 
   // Guest prefill permissions, one entry per service in PREFILL_SERVICES. The load and
   // update calls below are keyed off the same table, so a new service needs no state here.
-  const [prefillConfigs, setPrefillConfigs] = useState<Record<GameServiceId, GuestPrefillConfig>>(
-    () =>
-      prefillServiceRecord<GuestPrefillConfig>(() => ({
-        enabledByDefault: false,
-        durationHours: 2,
-        maxThreadCount: null
-      }))
-  );
+  // A service is null until its stored row was read or pushed: a save sends the whole row, so a
+  // start value here would be stored as if the admin had chosen it.
+  const [prefillConfigs, setPrefillConfigs] = useState<
+    Record<GameServiceId, GuestPrefillConfig | null>
+  >(() => prefillServiceRecord<GuestPrefillConfig | null>(() => null));
   const [loadingPrefillConfigs, setLoadingPrefillConfigs] = useState<
     Record<GameServiceId, boolean>
   >(() => prefillServiceRecord<boolean>(() => false));
@@ -232,6 +229,8 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
   const [showBulkResetConfirm, setShowBulkResetConfirm] = useState(false);
   const [showClearGuestsConfirm, setShowClearGuestsConfirm] = useState(false);
   const [bulkActionInProgress, setBulkActionInProgress] = useState<string | null>(null);
+  // Shared by the two questions above, which are never open together.
+  const [bulkActionError, setBulkActionError] = useState<ChangeFailure | null>(null);
 
   const applyDefaultPrefsChange = useCallback((patch: Partial<DefaultGuestPreferences>) => {
     for (const key of Object.keys(patch) as (keyof DefaultGuestPreferences)[])
@@ -426,7 +425,7 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
     (service: PrefillServiceConfig, data: GuestPrefillConfigChangedPayload) => {
       prefillPushesRef.current.set(service.id, (prefillPushesRef.current.get(service.id) ?? 0) + 1);
       prefillChangedRef.current.add(service.id);
-      setPrefillConfigs((prev: Record<GameServiceId, GuestPrefillConfig>) => ({
+      setPrefillConfigs((prev: Record<GameServiceId, GuestPrefillConfig | null>) => ({
         ...prev,
         [service.id]: {
           enabledByDefault: data.enabledByDefault,
@@ -510,9 +509,8 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
       await assertOk(configResponse);
       const config = (await configResponse.json()) as GuestPrefillConfigResponse;
       if (request !== prefillConfigRequestRef.current) return false;
-      prefillLoadedRef.current.add(service.id);
       if (!prefillChangedRef.current.has(service.id)) {
-        setPrefillConfigs((prev: Record<GameServiceId, GuestPrefillConfig>) => ({
+        setPrefillConfigs((prev: Record<GameServiceId, GuestPrefillConfig | null>) => ({
           ...prev,
           [service.id]: toGuestPrefillConfig(service, config)
         }));
@@ -520,15 +518,6 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
       return true;
     } catch (err) {
       if (request !== prefillConfigRequestRef.current) return false;
-      // A change made before the first read that worked sits on the panel's starting values, which
-      // Save would send. After one it sits on the stored row and stays.
-      if (!prefillLoadedRef.current.has(service.id)) {
-        setDraftPrefill((prev: Partial<Record<GameServiceId, Partial<GuestPrefillConfig>>>) => {
-          const rest = { ...prev };
-          delete rest[service.id];
-          return rest;
-        });
-      }
       setPrefillConfigError(getErrorMessage(err));
       return false;
     } finally {
@@ -582,7 +571,7 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
     const config = (await response.json()) as GuestPrefillConfigResponse;
     if (prefillPushesRef.current.get(service.id) !== pushesBefore) return;
     prefillChangedRef.current.add(service.id);
-    setPrefillConfigs((prev: Record<GameServiceId, GuestPrefillConfig>) => ({
+    setPrefillConfigs((prev: Record<GameServiceId, GuestPrefillConfig | null>) => ({
       ...prev,
       [service.id]: toGuestPrefillConfig(service, config)
     }));
@@ -660,7 +649,7 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
         const edits: Partial<GuestPrefillConfig> = { ...current };
         let serviceChanged = false;
         for (const key of Object.keys(edits) as (keyof GuestPrefillConfig)[]) {
-          if (edits[key] === savedConfig[key]) {
+          if (edits[key] === savedConfig?.[key]) {
             delete edits[key];
             serviceChanged = true;
           }
@@ -678,10 +667,11 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
   // What the controls draw: the saved values with the changes waiting for Save on top.
   const shownHost: GuestAccessSettings = { ...savedHost, ...draftHost };
   const shownPrefs: DefaultGuestPreferences = { ...defaultGuestPreferences, ...draftPrefs };
-  const shownPrefillConfig = (service: PrefillServiceConfig): GuestPrefillConfig => ({
-    ...prefillConfigs[service.id],
-    ...draftPrefill[service.id]
-  });
+  // Null while the service's row is not read.
+  const shownPrefillConfig = (service: PrefillServiceConfig): GuestPrefillConfig | null => {
+    const saved = prefillConfigs[service.id];
+    return saved === null ? null : { ...saved, ...draftPrefill[service.id] };
+  };
 
   // A change back to the saved value is no change, so it leaves the draft. While Save runs it stays,
   // as in the effects above.
@@ -719,7 +709,7 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
     setDraftPrefill((previous: Partial<Record<GameServiceId, Partial<GuestPrefillConfig>>>) => {
       const edits: Partial<GuestPrefillConfig> = { ...previous[service.id], ...change };
       for (const key of Object.keys(change) as (keyof GuestPrefillConfig)[])
-        if (!saving && edits[key] === saved[key]) delete edits[key];
+        if (!saving && edits[key] === saved?.[key]) delete edits[key];
       const rest = { ...previous };
       if (Object.keys(edits).length === 0) delete rest[service.id];
       else rest[service.id] = edits;
@@ -729,7 +719,7 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
 
   // Handler callbacks for the prefill service rows
   const handleToggleEnabled = (service: PrefillServiceConfig) => {
-    editPrefill(service, { enabledByDefault: !shownPrefillConfig(service).enabledByDefault });
+    editPrefill(service, { enabledByDefault: !shownPrefillConfig(service)?.enabledByDefault });
   };
 
   const handleDurationChange = (service: PrefillServiceConfig, hours: number) => {
@@ -842,7 +832,8 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
 
       const prefillWrites = PREFILL_SERVICES.flatMap((service: PrefillServiceConfig) => {
         const change = sentPrefill[service.id];
-        if (change === undefined) return [];
+        // Without the stored row the request would carry only the changed field.
+        if (change === undefined || prefillConfigs[service.id] === null) return [];
         return [
           attempt(t('user.guest.prefill.errors.update'), () =>
             updatePrefillConfig(service, change)
@@ -929,13 +920,9 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
       showToast('success', t('user.bulkActions.resetSuccess', { count: affectedCount }));
       setShowBulkResetConfirm(false);
     } catch (err: unknown) {
-      if (isTimeoutError(err)) {
-        notifyError(t('common.errors.changeNoAnswer'));
-      } else {
-        notifyError(t('user.bulkActions.errors.resetFailed'), err, {
-          logLabel: 'Failed to reset sessions to defaults'
-        });
-      }
+      const title = t('user.bulkActions.errors.resetFailed');
+      setBulkActionError(failedWith(changeFailure(title, err)));
+      notifyError(title, err, { silent: true, logLabel: 'Failed to reset sessions to defaults' });
     } finally {
       setBulkActionInProgress(null);
     }
@@ -949,13 +936,9 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
       onGuestsChanged();
       setShowClearGuestsConfirm(false);
     } catch (err: unknown) {
-      if (isTimeoutError(err)) {
-        notifyError(t('common.errors.changeNoAnswer'));
-      } else {
-        notifyError(t('user.bulkActions.errors.clearFailed'), err, {
-          logLabel: 'Failed to clear guest sessions'
-        });
-      }
+      const title = t('user.bulkActions.errors.clearFailed');
+      setBulkActionError(failedWith(changeFailure(title, err)));
+      notifyError(title, err, { silent: true, logLabel: 'Failed to clear guest sessions' });
     } finally {
       setBulkActionInProgress(null);
     }
@@ -1010,55 +993,61 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
         <div className="users-svc users-svc--two">
           <ServiceIcon size={20} className="users-svc__icon" />
           <span className="users-svc__name">{service.displayName}</span>
-          <ToggleSwitch
-            size="md"
-            options={onOffOptions}
-            value={config.enabledByDefault ? 'on' : 'off'}
-            onChange={() => handleToggleEnabled(service)}
-          />
+          <HeldControl ready={config !== null} className="users-svc__held-switch">
+            <ToggleSwitch
+              size="md"
+              options={onOffOptions}
+              value={config?.enabledByDefault ? 'on' : 'off'}
+              onChange={() => handleToggleEnabled(service)}
+            />
+          </HeldControl>
           <div className="users-svc__cells">
             <div className="users-svc__cell">
               <span className="users-svc__cell-label">{t('user.panes.prefs.accessLasts')}</span>
               <span className="user-settings-dropdown">
-                <EnhancedDropdown
-                  options={prefillDurationOptions}
-                  value={config.durationHours.toString()}
-                  onChange={(value: string) => handleDurationChange(service, Number(value))}
-                  size="md"
-                  className="w-full"
-                  triggerAriaLabel={t('user.panes.prefs.accessLastsFor', {
-                    service: service.displayName
-                  })}
-                />
+                <HeldControl ready={config !== null} className="w-full">
+                  <EnhancedDropdown
+                    options={prefillDurationOptions}
+                    value={config === null ? '' : config.durationHours.toString()}
+                    onChange={(value: string) => handleDurationChange(service, Number(value))}
+                    size="md"
+                    className="w-full"
+                    triggerAriaLabel={t('user.panes.prefs.accessLastsFor', {
+                      service: service.displayName
+                    })}
+                  />
+                </HeldControl>
               </span>
             </div>
             {service.supportsMaxThreads && (
               <div className="users-svc__cell">
                 <span className="users-svc__cell-label">{t('user.panes.prefs.threads')}</span>
                 <span className="user-settings-dropdown">
-                  <EnhancedDropdown
-                    options={maxThreadOptions}
-                    // '' is the "no limit" option
-                    value={
-                      config.maxThreadCount != null
-                        ? String(Math.min(config.maxThreadCount, MAX_THREAD_VALUE))
-                        : ''
-                    }
-                    onChange={(value: string) =>
-                      handleMaxThreadsChange(service, value === '' ? null : Number(value))
-                    }
-                    size="md"
-                    className="w-full"
-                    triggerAriaLabel={t('user.panes.prefs.threadsFor', {
-                      service: service.displayName
-                    })}
-                  />
+                  <HeldControl ready={config !== null} className="w-full">
+                    <EnhancedDropdown
+                      options={maxThreadOptions}
+                      // '' is the "no limit" option
+                      value={
+                        config?.maxThreadCount != null
+                          ? String(Math.min(config.maxThreadCount, MAX_THREAD_VALUE))
+                          : ''
+                      }
+                      onChange={(value: string) =>
+                        handleMaxThreadsChange(service, value === '' ? null : Number(value))
+                      }
+                      size="md"
+                      className="w-full"
+                      triggerAriaLabel={t('user.panes.prefs.threadsFor', {
+                        service: service.displayName
+                      })}
+                    />
+                  </HeldControl>
                 </span>
               </div>
             )}
           </div>
         </div>
-        {config.enabledByDefault && (
+        {config?.enabledByDefault && (
           <div className="users-svc__warning text-themed-warning flex items-center gap-2">
             <span>{t('user.panes.prefs.everyGuestCan', { service: service.displayName })}</span>
             <HelpPopover
@@ -1125,45 +1114,53 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
       )}
       <PaneSettingRow label={t('user.panes.prefs.timeFormats')}>
         <span className="user-settings-dropdown">
-          <MultiSelectDropdown
-            options={timeFormatOptions}
-            values={shownPrefs.allowedTimeFormats}
-            onChange={(formats: string[]) => editPreference('allowedTimeFormats', formats)}
-            placeholder={t('user.guest.timeFormats.placeholder')}
-            minSelections={1}
-            disabled={loadingDefaultPrefs}
-            dropdownWidth="w-80"
-            alignRight
-            className="w-full"
-          />
+          <HeldControl ready={!loadingDefaultPrefs} className="w-full">
+            <MultiSelectDropdown
+              options={timeFormatOptions}
+              values={shownPrefs.allowedTimeFormats}
+              onChange={(formats: string[]) => editPreference('allowedTimeFormats', formats)}
+              placeholder={t('user.guest.timeFormats.placeholder')}
+              minSelections={1}
+              disabled={loadingDefaultPrefs}
+              dropdownWidth="w-80"
+              alignRight
+              className="w-full"
+            />
+          </HeldControl>
         </span>
       </PaneSettingRow>
       <PaneSettingRow label={t('user.guest.preferences.sharpCorners.label')}>
-        <ToggleSwitch
-          size="md"
-          options={onOffOptions}
-          value={shownPrefs.sharpCorners ? 'on' : 'off'}
-          disabled={loadingDefaultPrefs}
-          onChange={(value: string) => editPreference('sharpCorners', value === 'on')}
-        />
+        <HeldControl ready={!loadingDefaultPrefs}>
+          <ToggleSwitch
+            size="md"
+            options={onOffOptions}
+            value={shownPrefs.sharpCorners ? 'on' : 'off'}
+            disabled={loadingDefaultPrefs}
+            onChange={(value: string) => editPreference('sharpCorners', value === 'on')}
+          />
+        </HeldControl>
       </PaneSettingRow>
       <PaneSettingRow label={t('activeSessions.preferencesModal.tooltips')}>
-        <ToggleSwitch
-          size="md"
-          options={onOffOptions}
-          value={shownPrefs.disableTooltips ? 'off' : 'on'}
-          disabled={loadingDefaultPrefs}
-          onChange={(value: string) => editPreference('disableTooltips', value !== 'on')}
-        />
+        <HeldControl ready={!loadingDefaultPrefs}>
+          <ToggleSwitch
+            size="md"
+            options={onOffOptions}
+            value={shownPrefs.disableTooltips ? 'off' : 'on'}
+            disabled={loadingDefaultPrefs}
+            onChange={(value: string) => editPreference('disableTooltips', value !== 'on')}
+          />
+        </HeldControl>
       </PaneSettingRow>
       <PaneSettingRow label={t('user.guest.preferences.datasourceLabels.label')}>
-        <ToggleSwitch
-          size="md"
-          options={onOffOptions}
-          value={shownPrefs.showDatasourceLabels ? 'on' : 'off'}
-          disabled={loadingDefaultPrefs}
-          onChange={(value: string) => editPreference('showDatasourceLabels', value === 'on')}
-        />
+        <HeldControl ready={!loadingDefaultPrefs}>
+          <ToggleSwitch
+            size="md"
+            options={onOffOptions}
+            value={shownPrefs.showDatasourceLabels ? 'on' : 'off'}
+            disabled={loadingDefaultPrefs}
+            onChange={(value: string) => editPreference('showDatasourceLabels', value === 'on')}
+          />
+        </HeldControl>
       </PaneSettingRow>
       <PaneSettingRow
         label={t('user.guest.preferences.clientNicknames.label')}
@@ -1173,13 +1170,15 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
           </HelpPopover>
         }
       >
-        <ToggleSwitch
-          size="md"
-          options={onOffOptions}
-          value={shownPrefs.showClientNicknames ? 'on' : 'off'}
-          disabled={loadingDefaultPrefs}
-          onChange={(value: string) => editPreference('showClientNicknames', value === 'on')}
-        />
+        <HeldControl ready={!loadingDefaultPrefs}>
+          <ToggleSwitch
+            size="md"
+            options={onOffOptions}
+            value={shownPrefs.showClientNicknames ? 'on' : 'off'}
+            disabled={loadingDefaultPrefs}
+            onChange={(value: string) => editPreference('showClientNicknames', value === 'on')}
+          />
+        </HeldControl>
       </PaneSettingRow>
     </>
   );
@@ -1210,6 +1209,7 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
                         disabled={mockMode}
                         onClick={() => {
                           close();
+                          setBulkActionError(null);
                           setShowBulkResetConfirm(true);
                         }}
                       >
@@ -1230,6 +1230,7 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
                     disabled={mockMode}
                     onClick={() => {
                       close();
+                      setBulkActionError(null);
                       setShowClearGuestsConfirm(true);
                     }}
                   >
@@ -1312,7 +1313,7 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
             </HelpPopover>
           }
         >
-          {/* The rows start at default values, so a failed read shows the box in their place */}
+          {/* An unread row holds only bars, which would never end after a failed read */}
           {prefillConfigError !== null ? (
             <HeldHeight loading={<div className="user-settings-group">{guestPrefillRows}</div>}>
               <ErrorBlock
@@ -1377,6 +1378,16 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
         <Alert color="warning" icon={null}>
           <p className="text-sm">{t('user.bulkActions.resetModal.summary')}</p>
         </Alert>
+        {bulkActionError !== null && (
+          <Alert
+            key={bulkActionError.attempt}
+            color="error"
+            icon={null}
+            title={bulkActionError.title}
+          >
+            {bulkActionError.text}
+          </Alert>
+        )}
       </ConfirmationModal>
 
       <ConfirmationModal
@@ -1394,6 +1405,16 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
         <Alert color="error" icon={null}>
           <p className="text-sm">{t('user.bulkActions.clearModal.summary')}</p>
         </Alert>
+        {bulkActionError !== null && (
+          <Alert
+            key={bulkActionError.attempt}
+            color="error"
+            icon={null}
+            title={bulkActionError.title}
+          >
+            {bulkActionError.text}
+          </Alert>
+        )}
       </ConfirmationModal>
     </>
   );

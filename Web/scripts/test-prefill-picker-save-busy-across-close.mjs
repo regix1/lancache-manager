@@ -3,6 +3,7 @@ import test from 'node:test';
 import React from 'react';
 import { hookStore, turn } from './component-hooks.mjs';
 import { elementsIn, featureTree, inert } from './component-tree.mjs';
+import { changeFailure } from './failure-attempt.mjs';
 import { deferred } from './login-hook-drivers.mjs';
 import { t } from './prefill-panel.mjs';
 import { ordersOf } from './transpile-module.mjs';
@@ -47,7 +48,7 @@ test('GameSelectionModal keeps Save busy across close and reopen, ignores repeat
         Button,
         ConfirmationModal,
         formatBytes: (bytes) => String(bytes),
-        getErrorMessage: (error) => error.message,
+        changeFailure,
         isTimeoutError: () => false
       });
       const render = () => {
@@ -193,7 +194,7 @@ test('GameSelectionModal ignores Clear all confirmation while isClearingAllCache
     Button,
     ConfirmationModal,
     formatBytes: (bytes) => String(bytes),
-    getErrorMessage: (error) => error.message,
+    changeFailure,
     isTimeoutError: () => false
   });
   const render = () => {

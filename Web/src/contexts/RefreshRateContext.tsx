@@ -43,8 +43,8 @@ export const RefreshRateProvider: React.FC<{ children: ReactNode }> = ({ childre
   const [defaultGuestRate, setDefaultGuestRate] = useState<string | null>(null);
   const [globalLocked, setGlobalLocked] = useState<boolean>(true);
   // The install-wide rate. An admin follows it; a user-role account follows it while its session has no
-  // rate of its own.
-  const [systemRate, setSystemRate] = useState<RefreshRate>('STANDARD');
+  // rate of its own. Null until a read or a push brought it.
+  const [systemRate, setSystemRate] = useState<RefreshRate | null>(null);
   const [error, setError] = useState<string | null>(null);
   // The rate the server last confirmed, which a failed pick puts back. Only a pick moves pickRef, so
   // a read that left the rate alone cannot keep a failed pick on screen.
@@ -476,6 +476,15 @@ export const RefreshRateProvider: React.FC<{ children: ReactNode }> = ({ childre
             notifyRefreshRateSaveFailed(i18n.t('common.refreshRate.errors.saveFailed'), failure);
           }
         }
+        // The pick dropped the answer of a first read of the install-wide rate that was still out, and
+        // only an admin's saved pick puts a rate in its place, so the rate is read again.
+        if (
+          systemRate === null &&
+          authMode === 'authenticated' &&
+          (ownRate || answer !== 'saved')
+        ) {
+          void fetchSystemRate();
+        }
       } finally {
         savingPicksRef.current = savingPicksRef.current.filter((saving) => saving.pick !== pick);
         if (
@@ -487,7 +496,7 @@ export const RefreshRateProvider: React.FC<{ children: ReactNode }> = ({ childre
         }
       }
     },
-    [isControlledByAdmin, authMode, windowKey]
+    [isControlledByAdmin, authMode, windowKey, systemRate, fetchSystemRate]
   );
 
   const getRefreshInterval = useCallback(() => {

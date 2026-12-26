@@ -17,9 +17,14 @@ import ApiService from '@services/api.service';
 import authService from '@services/auth.service';
 import { usesOidc } from '@utils/accountMode';
 import { API_BASE } from '@utils/constants';
-import { getChangeErrorMessage, isTimeoutError } from '@utils/error';
+import { changeFailure, getChangeErrorMessage, isTimeoutError } from '@utils/error';
 import { SAVE_TIMEOUT_MS } from '@utils/saveQueue';
-import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
+import {
+  failedAttempt,
+  failedWith,
+  type ChangeFailure,
+  type FailureAttempt
+} from '@utils/failureAttempt';
 import type { LoginService } from '@utils/loginService';
 import MetricsAccessRow from './MetricsAccessRow';
 import PaneHeader from '@components/common/PaneHeader';
@@ -57,6 +62,7 @@ const SignInPane: React.FC = () => {
   const [wipeOpened, setWipeOpened] = useState(false);
   const [wiping, setWiping] = useState(false);
   const [wipeKeptKey, setWipeKeptKey] = useState<string | null>(null);
+  const [wipeError, setWipeError] = useState<ChangeFailure | null>(null);
 
   if (!isMainAdmin && authenticationEnabled) {
     return null;
@@ -109,15 +115,11 @@ const SignInPane: React.FC = () => {
         stageKey?: string | null;
       }>(response));
     } catch (err: unknown) {
-      if (isTimeoutError(err)) {
-        // The accounts may be gone, and this sign-in with them, so the state is read again.
-        notifyError(t('common.errors.changeNoAnswer'));
-        void refreshAuth();
-      } else {
-        notifyError(t('user.accounts.errors.wipe'), err, {
-          logLabel: 'Failed to wipe accounts'
-        });
-      }
+      const title = t('user.accounts.errors.wipe');
+      setWipeError(failedWith(changeFailure(title, err)));
+      notifyError(title, err, { silent: true, logLabel: 'Failed to wipe accounts' });
+      // The accounts may be gone, and this sign-in with them, so the state is read again.
+      if (isTimeoutError(err)) void refreshAuth();
       setWiping(false);
       return;
     }
@@ -125,6 +127,7 @@ const SignInPane: React.FC = () => {
     // Sessions the server could not end stay signed in, so the dialog says so and the page reloads
     // once the person closes it, instead of reloading the notice away.
     if (stageKey) {
+      setWipeError(null);
       setWipeKeptKey(stageKey);
       setWiping(false);
       return;
@@ -210,6 +213,11 @@ const SignInPane: React.FC = () => {
             {t(wipeKeptKey)}
           </Alert>
         )}
+        {wipeError !== null && (
+          <Alert key={wipeError.attempt} color="error" icon={null} title={wipeError.title}>
+            {wipeError.text}
+          </Alert>
+        )}
       </ConfirmationModal>
       <PaneHeader
         title={t('user.panes.list.signIn')}
@@ -229,6 +237,7 @@ const SignInPane: React.FC = () => {
                     disabled={mockMode}
                     onClick={() => {
                       close();
+                      setWipeError(null);
                       setWipeOpened(true);
                     }}
                   >

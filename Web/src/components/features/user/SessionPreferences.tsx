@@ -3,6 +3,8 @@ import { useTranslation } from 'react-i18next';
 import { Alert } from '@components/ui/Alert';
 import { Button } from '@components/ui/Button';
 import { ErrorBlock } from '@components/ui/ErrorBlock';
+import { FailedReadButton } from '@components/ui/FailedReadButton';
+import { HeldControl } from '@components/ui/HeldControl';
 import { HeldHeight } from '@components/ui/HeldHeight';
 import { EnhancedDropdown } from '@components/ui/EnhancedDropdown';
 import { MultiSelectDropdown } from '@components/ui/MultiSelectDropdown';
@@ -83,9 +85,14 @@ const SessionPreferences: React.FC<SessionPreferencesProps> = ({
 }) => {
   const { t } = useTranslation();
   const { on, off, isConnected } = useSignalR();
-  const { prefs: defaultGuestPrefs } = useDefaultGuestPreferences();
+  const {
+    prefs: defaultGuestPrefs,
+    loading: guestPrefsLoading,
+    error: guestPrefsError,
+    reload: reloadGuestPrefs
+  } = useDefaultGuestPreferences();
   const { sessionType: viewerSessionType } = useAuth();
-  const { systemRate } = useRefreshRate();
+  const { systemRate, error: rateError, reload: reloadRate } = useRefreshRate();
   const { getSessionPreferences } = useSessionPreferences();
   const guest = session.sessionType === 'guest';
   // Seeds the rows and the confirmed values below on the first draw; later draws ignore it. A guest's
@@ -593,12 +600,19 @@ const SessionPreferences: React.FC<SessionPreferencesProps> = ({
   const drawnRate = drawnPref('refreshRate');
   const drawnLocked = drawnPref('refreshRateLocked');
   const drawnFormats = drawnPref('allowedTimeFormats');
-  // A user-role account without a rate of its own follows the install-wide rate.
+  // A user-role account without a rate of its own follows the install-wide rate, null while that is
+  // not read.
   const defaultRate = guest ? defaultGuestRefreshRate : systemRate;
+  const shownRate = drawnRate ?? defaultRate;
   const defaultFormats: string[] = defaultGuestPrefs.allowedTimeFormats;
+  const defaultFormatsRead = !guestPrefsLoading && !guestPrefsError;
+  const formatsKnown = drawnFormats != null || defaultFormatsRead;
+  // While the default is not read, a session's own formats count as other than the default, so the
+  // place of Use default is there from the start.
   const formatsOverridden =
     drawnFormats != null &&
     !(
+      defaultFormatsRead &&
       drawnFormats.length === defaultFormats.length &&
       drawnFormats.every((format: string) => defaultFormats.includes(format))
     );
@@ -645,7 +659,9 @@ const SessionPreferences: React.FC<SessionPreferencesProps> = ({
                 ? draftThreadCount
                 : (prefs[service.preferenceThreadField] ?? null)
               : null;
-            const threadDefault = guestThreadDefaults.values[service.id];
+            // Undefined while the default this session follows is not read. After a failed read the
+            // field stays empty and off, and the box above says why.
+            const threadLimit = override ?? guestThreadDefaults.values[service.id];
             return (
               <div key={service.id} className="users-svc users-svc--one">
                 <ServiceIcon size={20} className="users-svc__icon" />
@@ -667,25 +683,31 @@ const SessionPreferences: React.FC<SessionPreferencesProps> = ({
                     <div className="users-svc__cell">
                       <span className="users-svc__cell-label">{t('user.panes.prefs.threads')}</span>
                       <span className="user-settings-dropdown">
-                        <EnhancedDropdown
-                          variant="button"
-                          size="md"
-                          options={threadOptions}
-                          value={
-                            override !== null
-                              ? String(Math.min(override, MAX_THREAD_VALUE))
-                              : threadDefault !== null
-                                ? String(Math.min(threadDefault, MAX_THREAD_VALUE))
-                                : ''
-                          }
-                          onChange={(value: string): void =>
-                            editThreads(service, value === '' ? null : Number(value))
-                          }
-                          triggerAriaLabel={t('user.panes.prefs.threadsFor', {
-                            service: service.displayName
-                          })}
+                        <HeldControl
+                          ready={threadLimit !== undefined || guestThreadDefaults.error !== null}
                           className="w-full"
-                        />
+                        >
+                          <EnhancedDropdown
+                            variant="button"
+                            size="md"
+                            // '' is the "no limit" option, so an unread limit gets no options to match
+                            options={threadLimit === undefined ? [] : threadOptions}
+                            value={
+                              threadLimit == null
+                                ? ''
+                                : String(Math.min(threadLimit, MAX_THREAD_VALUE))
+                            }
+                            placeholder="—"
+                            disabled={threadLimit === undefined}
+                            onChange={(value: string): void =>
+                              editThreads(service, value === '' ? null : Number(value))
+                            }
+                            triggerAriaLabel={t('user.panes.prefs.threadsFor', {
+                              service: service.displayName
+                            })}
+                            className="w-full"
+                          />
+                        </HeldControl>
                       </span>
                       {override !== null && (
                         <Button
@@ -706,6 +728,14 @@ const SessionPreferences: React.FC<SessionPreferencesProps> = ({
       )}
 
       <PaneSection title={t('user.panes.sections.prefs')}>
+        {rowDrawn('allowedTimeFormats') && guestPrefsError && (
+          <ErrorBlock
+            title={t('user.guest.errors.loadPreferences')}
+            message={guestPrefsError}
+            retryLabel={t('common.retry')}
+            onRetry={reloadGuestPrefs}
+          />
+        )}
         {rowDrawn('selectedTheme') && (
           <PaneSettingRow label={t('activeSessions.labels.theme')}>
             {drawnTheme !== null && drawnTheme !== defaultGuestTheme && (
@@ -737,24 +767,33 @@ const SessionPreferences: React.FC<SessionPreferencesProps> = ({
         {rowDrawn('refreshRate') && (
           <PaneSettingRow label={t('user.panes.prefs.refreshRate')}>
             {drawnRate != null && drawnRate !== defaultRate && (
-              <Button
-                variant="default"
-                size="md"
-                onClick={() => editPreference('refreshRate', null)}
-              >
-                {t('actions.useDefault')}
-              </Button>
+              // Holds its place until the default can be compared, so it never adds a line later.
+              <HeldControl ready={defaultRate !== null || Boolean(rateError)}>
+                <Button
+                  variant="default"
+                  size="md"
+                  onClick={() => editPreference('refreshRate', null)}
+                >
+                  {t('actions.useDefault')}
+                </Button>
+              </HeldControl>
             )}
             <span className="user-settings-dropdown">
-              <EnhancedDropdown
-                variant="button"
-                size="md"
-                options={translatedRefreshRateOptions}
-                value={drawnRate ?? defaultRate}
-                onChange={(value: string): void => editPreference('refreshRate', value)}
-                triggerAriaLabel={t('user.panes.prefs.refreshRate')}
-                className="w-full"
-              />
+              {shownRate === null && rateError ? (
+                <FailedReadButton error={rateError} onRetry={reloadRate} className="w-full" />
+              ) : (
+                <HeldControl ready={shownRate !== null} className="w-full">
+                  <EnhancedDropdown
+                    variant="button"
+                    size="md"
+                    options={translatedRefreshRateOptions}
+                    value={shownRate ?? ''}
+                    onChange={(value: string): void => editPreference('refreshRate', value)}
+                    triggerAriaLabel={t('user.panes.prefs.refreshRate')}
+                    className="w-full"
+                  />
+                </HeldControl>
+              )}
             </span>
           </PaneSettingRow>
         )}
@@ -847,27 +886,32 @@ const SessionPreferences: React.FC<SessionPreferencesProps> = ({
         {rowDrawn('allowedTimeFormats') && (
           <PaneSettingRow label={t('user.panes.prefs.timeFormats')}>
             {formatsOverridden && (
-              <Button
-                variant="default"
-                size="md"
-                onClick={() => editPreference('allowedTimeFormats', null)}
-              >
-                {t('actions.useDefault')}
-              </Button>
+              <HeldControl ready={!guestPrefsLoading}>
+                <Button
+                  variant="default"
+                  size="md"
+                  onClick={() => editPreference('allowedTimeFormats', null)}
+                >
+                  {t('actions.useDefault')}
+                </Button>
+              </HeldControl>
             )}
             <span className="user-settings-dropdown">
-              <MultiSelectDropdown
-                options={timeFormatOptions}
-                values={drawnFormats ?? defaultFormats}
-                onChange={(formats: string[]): void =>
-                  editPreference('allowedTimeFormats', formats)
-                }
-                placeholder={t('user.guest.timeFormats.placeholder')}
-                minSelections={1}
-                dropdownWidth="w-80"
-                alignRight
-                className="w-full"
-              />
+              <HeldControl ready={drawnFormats != null || !guestPrefsLoading} className="w-full">
+                <MultiSelectDropdown
+                  options={timeFormatOptions}
+                  values={drawnFormats ?? (defaultFormatsRead ? defaultFormats : [])}
+                  onChange={(formats: string[]): void =>
+                    editPreference('allowedTimeFormats', formats)
+                  }
+                  placeholder={formatsKnown ? t('user.guest.timeFormats.placeholder') : '—'}
+                  disabled={!formatsKnown}
+                  minSelections={1}
+                  dropdownWidth="w-80"
+                  alignRight
+                  className="w-full"
+                />
+              </HeldControl>
             </span>
           </PaneSettingRow>
         )}

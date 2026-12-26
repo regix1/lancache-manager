@@ -112,6 +112,9 @@ export const DashboardDataProvider: React.FC<DashboardDataProviderProps> = ({
   // rather than flagged: a second dropdown change starts its request before the first one settles,
   // and the first settling must not report the second answered.
   const [downloadFilterFetches, setDownloadFilterFetches] = useState(0);
+  // The same count for a new time range or event. An empty answer on screen says nothing about the
+  // range just picked, so the cards ask this before they call it empty.
+  const [rangeFetches, setRangeFetches] = useState(0);
   const [gameDetectionData, setGameDetectionData] = useState<CachedDetectionResponse | null>(null);
   const [gameDetectionLookup, setGameDetectionLookup] = useState<Map<
     number,
@@ -834,6 +837,12 @@ export const DashboardDataProvider: React.FC<DashboardDataProviderProps> = ({
     };
   }, [mockMode, authLoading, hasAccess, fetchAllData]);
 
+  // Counted around the whole read for the reason the download filters are, see below.
+  const readNewRange = useCallback(() => {
+    setRangeFetches((pending) => pending + 1);
+    refreshData(true).finally(() => setRangeFetches((pending) => pending - 1));
+  }, [refreshData]);
+
   // Handle time range changes - fetch new data.
   // Gated on the range having actually changed, not on !isInitialLoad.current: that flag clears
   // only in the initial request's finally, so a range change during the first batch was dropped.
@@ -843,13 +852,9 @@ export const DashboardDataProvider: React.FC<DashboardDataProviderProps> = ({
       prevTimeRangeRef.current = timeRange;
       // Use forceRefresh to bypass debounce - time range changes should always trigger immediate fetch
       // Keep previous data visible during fetch - update in place when new data arrives.
-      fetchAllData({
-        showLoading: false,
-        forceRefresh: true,
-        trigger: `timeRangeChange:${timeRange}`
-      });
+      readNewRange();
     }
-  }, [timeRange, mockMode, hasAccess, fetchAllData]);
+  }, [timeRange, mockMode, hasAccess, readNewRange]);
 
   // Download filter changes - the totals and the recent slice are computed under them server-side,
   // so a new selection needs a new response. Forced for the same reason a range change is: the
@@ -873,13 +878,9 @@ export const DashboardDataProvider: React.FC<DashboardDataProviderProps> = ({
     if (!mockMode && hasAccess && prevEventIdsRef.current !== currentEventIdsKey) {
       prevEventIdsRef.current = currentEventIdsKey;
       // Keep previous data visible during fetch - update in place when new data arrives.
-      fetchAllData({
-        showLoading: false,
-        forceRefresh: true,
-        trigger: 'eventFilterChange'
-      });
+      readNewRange();
     }
-  }, [selectedEventIds, mockMode, hasAccess, fetchAllData]);
+  }, [selectedEventIds, mockMode, hasAccess, readNewRange]);
 
   // The server groups the hourly buckets on the clock the request names and the marker is read
   // from that same clock, so a zone change has to move both.
@@ -960,18 +961,14 @@ export const DashboardDataProvider: React.FC<DashboardDataProviderProps> = ({
         if (datesChanged) {
           setLastCustomDates({ start: customStartDate, end: customEndDate });
           // Keep previous values visible during fetch - update in place when new data arrives.
-          fetchAllData({
-            showLoading: false,
-            forceRefresh: true,
-            trigger: 'customDateChange'
-          });
+          readNewRange();
         }
       }
     } else if (timeRange !== 'custom') {
       setLastCustomDates({ start: null, end: null });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [customStartDate, customEndDate, timeRange, mockMode, hasAccess, fetchAllData]);
+  }, [customStartDate, customEndDate, timeRange, mockMode, hasAccess, readNewRange]);
 
   // Background prefetch was REMOVED - caching 6 batch responses simultaneously
   // OOM-crashed the browser tab. The backend IMemoryCache (60s for non-live,
@@ -1033,6 +1030,7 @@ export const DashboardDataProvider: React.FC<DashboardDataProviderProps> = ({
       failedSectionKeys: connectionLost
         ? failedSectionKeys.filter((key) => unconfirmedSectionKeys.includes(key))
         : failedSectionKeys,
+      rangeFetching: rangeFetches > 0,
       batchRetrying,
       retryBatch,
       refreshData,
@@ -1063,6 +1061,7 @@ export const DashboardDataProvider: React.FC<DashboardDataProviderProps> = ({
       failedSectionKeys,
       connectionLost,
       unconfirmedSectionKeys,
+      rangeFetches,
       batchRetrying,
       retryBatch,
       refreshData,

@@ -5088,15 +5088,10 @@
       "downloading": "Downloading",
       "reconnecting": "Reconnecting...",
       "reconnectingMessage": "Prefill in progress. Reconnecting to get current status...",
-      "elapsed": "elapsed",
-      "preparingOperation": "Preparing prefill operation...",
-      "gameXofN": "Game {{current}} of {{total}}",
-      "etaCurrentGame": "{{time}} left on this game",
       "etaLessThanSecond": "< 1s",
       "etaSeconds": "{{seconds}}s",
       "etaMinutesSeconds": "{{minutes}}m {{seconds}}s",
       "etaHoursMinutes": "{{hours}}h {{minutes}}m",
-      "failedCount": "({{count}} failed)",
       "canceling": "Canceling..."
     },
     "duration": {

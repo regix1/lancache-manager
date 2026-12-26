@@ -26,3 +26,8 @@ export const failedAttempt =
   (text: string) =>
   (current: FailureAttempt | null): FailureAttempt =>
     failedWith({ text })(current);
+
+/** A change that failed, drawn in the dialog that asked for it: `changeFailure` with its count. */
+export interface ChangeFailure extends FailureAttempt {
+  title?: string;
+}

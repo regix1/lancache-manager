@@ -17,18 +17,22 @@ export const getScheduleIntervalOptions = (t: TFunction): DropdownOption[] => [
   { value: 'custom', label: t('management.schedules.intervals.custom') }
 ];
 
-// The page header chooses the global style; its rows can follow that choice or override it.
+// The page header chooses the global style; its rows can follow that choice or override it. A row
+// passes `null` while that choice is not read, and its option then names no style.
 export const getNotificationStyleOptions = (
   t: TFunction,
-  defaultMode?: NotificationDisplayMode
+  defaultMode?: NotificationDisplayMode | null
 ): DropdownOption[] => [
-  ...(defaultMode
+  ...(defaultMode !== undefined
     ? [
         {
           value: 'default',
-          label: t('management.schedules.notificationStyleDefault', {
-            style: t(`management.schedules.notificationStyle.${defaultMode}`)
-          }),
+          label:
+            defaultMode === null
+              ? t('common.timezoneSelector.defaultLabel')
+              : t('management.schedules.notificationStyleDefault', {
+                  style: t(`management.schedules.notificationStyle.${defaultMode}`)
+                }),
           description: t('management.schedules.notificationStyleDefaultDescription')
         }
       ]

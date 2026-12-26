@@ -271,10 +271,10 @@ export const ActionMenuItem: React.FC<ActionMenuItemProps> = ({
       }}
       disabled={disabled}
       aria-pressed={selected}
-      className={`w-full px-3 py-2 text-left text-sm whitespace-nowrap ${selected ? 'ed-option-selected text-[var(--theme-selected-text)]' : ''} flex items-center gap-2 transition-colors duration-150 disabled:opacity-50 disabled:cursor-not-allowed`}
+      className={`w-full px-3 py-2 text-left text-sm [&>svg]:flex-shrink-0 ${selected ? 'ed-option-selected text-[var(--theme-selected-text)]' : ''} flex items-center gap-2 transition-colors duration-150 disabled:opacity-50 disabled:cursor-not-allowed`}
     >
       {icon}
-      {children}
+      <span className="min-w-0 truncate">{children}</span>
       {selected && <Check className="w-4 h-4 ml-auto flex-shrink-0" aria-hidden="true" />}
     </button>
   );
@@ -305,10 +305,10 @@ export const ActionMenuDangerItem: React.FC<ActionMenuDangerItemProps> = ({
         onClick();
       }}
       disabled={disabled}
-      className="w-full px-3 py-2 text-left text-sm whitespace-nowrap flex items-center gap-2 transition-colors duration-150 text-themed-error bg-transparent hover:bg-[var(--theme-error-bg)] disabled:opacity-50 disabled:cursor-not-allowed"
+      className="w-full px-3 py-2 text-left text-sm [&>svg]:flex-shrink-0 flex items-center gap-2 transition-colors duration-150 text-themed-error bg-transparent hover:bg-[var(--theme-error-bg)] disabled:opacity-50 disabled:cursor-not-allowed"
     >
       {icon}
-      {children}
+      <span className="min-w-0 truncate">{children}</span>
     </button>
   );
 };

@@ -131,11 +131,7 @@ export const DatasourceListItem: React.FC<DatasourceListItemProps> = ({
         </div>
 
         {/* Path display */}
-        <div
-          className={`flex items-center gap-2 mt-2 transition duration-300 ${
-            isExpanded ? 'opacity-100' : 'opacity-70'
-          }`}
-        >
+        <div className="flex items-center gap-2 mt-2">
           <Tooltip content={path} position="top" className="flex min-w-0 max-w-full">
             <code
               className={`min-w-0 text-xs px-2 py-1 rounded truncate transition duration-300 max-w-full ${

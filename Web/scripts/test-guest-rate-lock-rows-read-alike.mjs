@@ -7,7 +7,7 @@ import { elementsIn, featureTree, inert } from './component-tree.mjs';
 import { compileToUrl, compileTree, make, moduleUrl } from './transpile-module.mjs';
 import { USERS, sessionRow } from './users-page.mjs';
 
-const { getChangeErrorMessage, isTimeoutError, isUnansweredError } = await import(
+const { changeFailure, getChangeErrorMessage, isTimeoutError, isUnansweredError } = await import(
   await compileTree('../src/utils/error.ts', {
     '@/i18n': moduleUrl('export default { t: (key) => key };')
   })
@@ -204,6 +204,7 @@ const rateSwitchRows = async (locale, pick) => {
         loadError: null
       })
     },
+    changeFailure,
     getChangeErrorMessage,
     getErrorMessage: (error) => error.message,
     isAbortError: () => false,

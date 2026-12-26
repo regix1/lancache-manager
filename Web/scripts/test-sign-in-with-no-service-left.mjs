@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { answers, GUEST, openTab } from './tab-page.mjs';
+import { answers, GUEST, openTab, SIGNED_OUT } from './tab-page.mjs';
 import { browserTest, server, stripNulls } from './transpile-module.mjs';
 
 /**
@@ -10,14 +10,6 @@ import { browserTest, server, stripNulls } from './transpile-module.mjs';
  * Runs only with PLAYWRIGHT_PATH set.
  */
 
-const SIGNED_OUT = {
-  isAuthenticated: false,
-  sessionType: null,
-  sessionId: null,
-  accountId: null,
-  isMainAdmin: false,
-  expiresAt: null
-};
 const GITHUB = { id: 'github', kind: 'github', displayName: 'GitHub', environmentFields: [] };
 const OWNER = { username: 'owner', password: 'Correct-horse-7' };
 const KEY = 'installation-key';

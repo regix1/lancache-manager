@@ -77,15 +77,12 @@ const cardScope = {
   FormattedTimestamp,
   Card: content,
   Button: content,
-  Tooltip: content,
   Alert: content,
   CollapsibleRegion: content,
   ProgressBar: () => null,
   Badge: content,
   VARIANT_BY_STATUS,
   ChevronDown: () => null,
-  Download: () => null,
-  LoadingSpinner: () => null,
   isPrefillRunActive,
   getPrefillProgressStateKey,
   getPrefillRunReasonKey,
@@ -93,9 +90,7 @@ const cardScope = {
   formatBytes: String,
   formatSpeed: String,
   formatPercent: String,
-  formatCount: String,
-  formatTimeRemaining: String,
-  formatEtaShort: String
+  formatCount: String
 };
 const PrefillProgressCard = bindLifted(cardSource, cardScope, { jsx: ts.JsxEmit.React });
 const startedAt = '2026-09-13T23:42:13Z';
@@ -161,15 +156,7 @@ test('run dates cross midnight with the selected zone without changing the recor
   assert.equal(render('server-24h', 'canceled'), server);
 });
 
-test('a card says reconnecting once, and the older card says a cached or finished game once', () => {
-  const markup = (props) =>
-    renderToStaticMarkup(
-      React.createElement(
-        ClockContext.Provider,
-        { value: { ...clockFromTimeSetting('utc'), refreshKey: 0 } },
-        React.createElement(PrefillProgressCard, props)
-      )
-    );
+test('a card says reconnecting once', () => {
   const recovering = {
     runId: 'run',
     sessionId: 'session',
@@ -190,28 +177,17 @@ test('a card says reconnecting once, and the older card says a cached or finishe
     recovering: true,
     cancelRequested: false
   };
-  const card = markup({ run: recovering, progress: getPrefillRunProgress(recovering) });
+  const card = renderToStaticMarkup(
+    React.createElement(
+      ClockContext.Provider,
+      { value: { ...clockFromTimeSetting('utc'), refreshKey: 0 } },
+      React.createElement(PrefillProgressCard, {
+        run: recovering,
+        progress: getPrefillRunProgress(recovering)
+      })
+    )
+  );
   assert.equal(card.match(/prefill\.progress\.reconnecting/g).length, 1);
-
-  const older = (state) =>
-    markup({
-      onCancel: () => undefined,
-      progress: {
-        state,
-        currentAppId: '440',
-        currentAppName: 'Portal',
-        percentComplete: 100,
-        bytesDownloaded: 0,
-        totalBytes: 0,
-        bytesPerSecond: 0,
-        elapsedSeconds: 0
-      }
-    });
-  assert.doesNotMatch(older('already_cached'), /[uU]pToDate/);
-  assert.equal(older('reconnecting').match(/prefill\.progress\.reconnecting/g).length, 1);
-  const finished = older('app_completed');
-  assert.equal(finished.match(/prefill\.progress\.loadingNextGame/g).length, 1);
-  assert.doesNotMatch(finished, /prefill\.progress\.complete\b/);
 });
 
 test('on a multi-game run the percent beside the bytes is that game, and the bar keeps the run', () => {

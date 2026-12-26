@@ -27,6 +27,10 @@ const createGuestPrefsModule = () => {
     useRef: forward('useRef'),
     useMemo: forward('useMemo'),
     ApiService: { getFetchOptions: () => ({}) },
+    assertOk: async (response) => {
+      if (!response.ok) throw new Error('read refused');
+    },
+    getErrorMessage: (error) => error.message,
     useAuth: () => ({ hasSession: true, isLoading: false }),
     useSignalR: () => ({ isConnected: true, connectionId: 'conn-1' }),
     useReconnectRefetch: () => undefined,

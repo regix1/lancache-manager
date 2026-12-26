@@ -761,6 +761,16 @@ export const adminName = 'uitest-admin';
 /** The fields of `/api/auth/status` that make the page's reader a guest. */
 export const GUEST = { sessionType: 'guest', accountId: null, isMainAdmin: false };
 
+/** The fields of `/api/auth/status` that make the page's reader a visitor who is signed out. */
+export const SIGNED_OUT = {
+  isAuthenticated: false,
+  sessionType: null,
+  sessionId: null,
+  accountId: null,
+  isMainAdmin: false,
+  expiresAt: null
+};
+
 /** The Management page's section ids, in the order its navigation lists them. */
 export const sectionIds = [
   'settings',
@@ -1379,10 +1389,18 @@ export const shownText = (card) => {
  * does not draw an ellipsis, skipping boxes collapsed to 1 px or less for screen readers. With
  * `frame` (a selector), a box it matches counts as clipping too, so text drawn past its side is
  * reported although nothing hides it. With `whole`, a text that ends in an ellipsis is reported
- * too. Only the text inside the element `within` (a selector) names is read. `sideways` says
- * whether the page is wider than the window.
+ * too. With `everySide`, a text drawn past the left side, the top or the bottom of a box `frame`
+ * matches is reported too. A text whose own element has no box, as the words of the shared Button,
+ * is passed over unless `boxless` is set. Only the text inside the element `within` (a selector)
+ * names is read. `sideways` says whether the page is wider than the window.
  */
-export const readCutText = ({ frame = null, within = 'body', whole = false } = {}) => {
+export const readCutText = ({
+  frame = null,
+  within = 'body',
+  whole = false,
+  everySide = false,
+  boxless = false
+} = {}) => {
   const document = globalThis.document;
   const cut = [];
   const walker = document.createTreeWalker(
@@ -1392,7 +1410,11 @@ export const readCutText = ({ frame = null, within = 'body', whole = false } = {
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     if (!node.textContent.trim()) continue;
     const holder = node.parentElement;
-    if (!holder.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
+    let painted = holder;
+    while (boxless && globalThis.getComputedStyle(painted).display === 'contents') {
+      painted = painted.parentElement;
+    }
+    if (!painted.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
     const range = document.createRange();
     range.selectNodeContents(node);
     const text = range.getBoundingClientRect();
@@ -1410,6 +1432,16 @@ export const readCutText = ({ frame = null, within = 'body', whole = false } = {
         }
         cut.push(
           `${holder.tagName}.${(holder.getAttribute('class') ?? '').slice(0, 44)} ends ${right.toFixed(1)} cut at ${rect.right.toFixed(1)} by .${(box.getAttribute('class') ?? '').split(' ')[0]} [${style.overflowX}] "${node.textContent.slice(0, 30)}"`
+        );
+        break;
+      }
+      const past =
+        everySide && frame !== null && box.matches(frame)
+          ? Math.max(rect.left - text.left, rect.top - text.top, text.bottom - rect.bottom)
+          : 0;
+      if (past > 1) {
+        cut.push(
+          `"${node.textContent.slice(0, 30)}" is drawn ${past.toFixed(1)} px past the left side, the top or the bottom of its box`
         );
         break;
       }

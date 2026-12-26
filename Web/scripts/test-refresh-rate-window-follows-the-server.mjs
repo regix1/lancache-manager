@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import React from 'react';
 import { elementsIn, featureTree, inert } from './component-tree.mjs';
+import { failedReadButton } from './failed-read-button.mjs';
 import {
   ACCOUNT,
   ADMIN,
@@ -79,20 +80,21 @@ test('a user-role or guest window whose own preferences cannot be read shows the
     const EnhancedDropdown = inert('EnhancedDropdown');
     const SectionErrorChip = inert('SectionErrorChip');
     const Lock = inert('Lock');
-    const { Root: Selector } = await featureTree(
+    const { FailedReadButton, expand } = failedReadButton({ chip: SectionErrorChip, Tooltip });
+    const { Root } = await featureTree(
       'src/components/common/RefreshRateSelector.tsx',
       'RefreshRateSelector',
       {
         React,
         useTranslation: () => ({ t: (key) => key }),
         useRefreshRate: () => client.value(),
-        useConnectionLost: () => false,
         Tooltip,
         EnhancedDropdown,
-        SectionErrorChip,
+        FailedReadButton,
         Lock
       }
     );
+    const Selector = (props) => expand(Root(props));
     const drawn = () => {
       const tree = Selector({});
       if (elementsIn(tree).filter((element) => element.type === SectionErrorChip).length > 0)

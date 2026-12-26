@@ -100,7 +100,10 @@ export const SessionPreferencesProvider: React.FC<{ children: React.ReactNode }>
   const loadedIds = useRef<Set<string>>(new Set());
   const failedIds = useRef<Set<string>>(new Set());
   const preferencesRef = useRef<Record<string, UserPreferences>>({});
-  const initialLoadDone = useRef(false);
+  /** The session whose first load was started; another session's id starts its own. */
+  const initialLoadDone = useRef<string | null>(null);
+  /** The current session once the server sent its row, by a read or a push. */
+  const [answeredSessionId, setAnsweredSessionId] = useState<string | null>(null);
   const pendingDefaultClocks = useRef<
     Map<string, { clock: ClockPreferences; previousClock: ClockPreferences }[]>
   >(new Map());
@@ -277,6 +280,7 @@ export const SessionPreferencesProvider: React.FC<{ children: React.ReactNode }>
           const updated = { ...preferencesRef.current, [sessionId]: settledPrefs };
           preferencesRef.current = updated;
           setPreferences(updated);
+          if (sessionId === currentSessionIdRef.current) setAnsweredSessionId(sessionId);
           setLoadErrors((current) => {
             const next = { ...current };
             delete next[sessionId];
@@ -320,11 +324,11 @@ export const SessionPreferencesProvider: React.FC<{ children: React.ReactNode }>
     if (!hasSession) return;
 
     const sessionId = getCurrentSessionId();
-    if (sessionId && !initialLoadDone.current) {
+    if (sessionId && initialLoadDone.current !== sessionId) {
       // Atomic reset and load - no intermediate state changes
       failedIds.current.clear();
       loadedIds.current.clear();
-      initialLoadDone.current = true;
+      initialLoadDone.current = sessionId;
       loadSessionPreferences(sessionId);
     }
   }, [getCurrentSessionId, loadSessionPreferences, authLoading, hasSession]);
@@ -370,7 +374,7 @@ export const SessionPreferencesProvider: React.FC<{ children: React.ReactNode }>
   // Reset when session is lost
   useEffect(() => {
     if (!hasSession) {
-      initialLoadDone.current = false;
+      initialLoadDone.current = null;
       pendingDefaultClocks.current.clear();
       pushedPreferences.current.clear();
       pushedThemes.current.clear();
@@ -426,6 +430,7 @@ export const SessionPreferencesProvider: React.FC<{ children: React.ReactNode }>
       });
       // Also claimed for a repeated row, so a read still on the wire cannot bring the error back.
       nextLoadGeneration(sessionId);
+      if (isCurrentSession) setAnsweredSessionId(sessionId);
 
       if (existing && JSON.stringify(existing) === JSON.stringify(settledPrefs)) return;
 
@@ -529,7 +534,7 @@ export const SessionPreferencesProvider: React.FC<{ children: React.ReactNode }>
       setPreferences({});
       loadedIds.current.clear();
       failedIds.current.clear();
-      initialLoadDone.current = false;
+      initialLoadDone.current = null;
 
       // Reload current session's preferences immediately
       const sessionId = getCurrentSessionId();
@@ -787,10 +792,15 @@ export const SessionPreferencesProvider: React.FC<{ children: React.ReactNode }>
     return sessionId ? (loadErrors[sessionId] ?? null) : null;
   }, [loadErrors, getCurrentSessionId]);
 
+  // Not `currentPreferences === null`: a pick can lay a row of start values there before any read, and
+  // a reset takes the row away while it is read again.
+  const unread = authSessionId !== null && answeredSessionId !== authSessionId;
+
   const contextValue = useMemo(
     () => ({
       getSessionPreferences,
       currentPreferences,
+      unread,
       error,
       resyncPreferences,
       isLoaded,
@@ -802,6 +812,7 @@ export const SessionPreferencesProvider: React.FC<{ children: React.ReactNode }>
     [
       getSessionPreferences,
       currentPreferences,
+      unread,
       error,
       resyncPreferences,
       isLoaded,

@@ -1,4 +1,11 @@
-import React, { useState, useEffect, useSyncExternalStore, useCallback, useMemo } from 'react';
+import React, {
+  useState,
+  useEffect,
+  useLayoutEffect,
+  useSyncExternalStore,
+  useCallback,
+  useMemo
+} from 'react';
 import { useSessionPreferences } from './useSessionPreferences';
 import { setGlobalTimezonePreference } from '@utils/timezonePreference';
 import { setGlobalUtcPreference } from '@utils/utcTimezonePreference';
@@ -34,8 +41,9 @@ export const TimezoneProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const useUtcTimezone = pendingUseUtc ?? actualUseUtc;
   const use24HourFormat = pendingUse24Hour ?? actualUse24Hour;
 
-  // Initialize from SessionPreferencesContext when preferences are loaded
-  useEffect(() => {
+  // Initialize from SessionPreferencesContext when preferences are loaded. Before the paint, so the
+  // header's clock never shows the start values in the frame its loading bar goes.
+  useLayoutEffect(() => {
     if (currentPreferences) {
       setActualUseLocal(currentPreferences.useLocalTimezone);
       setActualUseUtc(currentPreferences.useUtcTimezone);

@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import ApiService from '@services/api.service';
+import { assertOk } from '@services/apiError';
 import { useAuth } from '@contexts/useAuth';
 import { useSignalR } from '@contexts/SignalRContext/useSignalR';
 import { TIME_SETTING_VALUES } from '@contexts/TimezoneContext.types';
@@ -8,6 +9,7 @@ import type {
   AllowedTimeFormatsChangedEvent,
   DefaultGuestPreferencesChangedEvent
 } from '@contexts/SignalRContext/types';
+import { getErrorMessage } from '@utils/error';
 import { useErrorHandler } from './useErrorHandler';
 import { useReconnectRefetch } from './useReconnectRefetch';
 
@@ -101,7 +103,7 @@ const fetchPreferences = async (): Promise<void> => {
     '/api/system/default-guest-preferences',
     ApiService.getFetchOptions()
   );
-  if (!response.ok) return;
+  await assertOk(response);
   const stored = await response.json();
   const previous = cachedPrefs;
   const next: DefaultGuestPreferences = {
@@ -143,13 +145,16 @@ export const useDefaultGuestPreferences = () => {
   const { notifyError } = useErrorHandler();
   const [prefs, setPrefs] = useState<DefaultGuestPreferences>(cachedPrefs);
   const [loading, setLoading] = useState(!loaded);
+  // Why the last read failed, only while no read has answered: until then `prefs` holds start values.
+  const [error, setError] = useState<string | null>(null);
 
   const loadPreferences = useCallback(
     async (read: Promise<void>) => {
       try {
         await read;
       } catch (err) {
-        // Background load: cachedPrefs already holds a sane default, so this fails quietly.
+        if (!loaded) setError(getErrorMessage(err));
+        // Background load: a screen that shows these defaults draws `error` itself, so no notice.
         notifyError('Failed to load default guest preferences', err, {
           silent: true,
           logLabel: 'useDefaultGuestPreferences loadPreferences'
@@ -178,7 +183,10 @@ export const useDefaultGuestPreferences = () => {
   // first would decide what the other one read.
   useEffect(() => {
     // Subscribe to global updates
-    const listener = () => setPrefs({ ...cachedPrefs });
+    const listener = () => {
+      setPrefs({ ...cachedPrefs });
+      if (loaded) setError(null);
+    };
     listeners.add(listener);
     if (loaded) {
       listener();
@@ -197,5 +205,7 @@ export const useDefaultGuestPreferences = () => {
     };
   }, [loadPreferences, authLoading, hasSession]);
 
-  return { prefs, loading };
+  const reload = (): Promise<void> => loadPreferences(inFlight ?? readPreferences(connectionId));
+
+  return { prefs, loading, error, reload };
 };

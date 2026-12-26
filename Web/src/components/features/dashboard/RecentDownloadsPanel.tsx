@@ -118,7 +118,6 @@ interface DownloadRowProps {
   hitColumnDetail?: React.ReactNode;
   /** The second line is the detailed view's; the simple view and the Active tab draw a shorter one. */
   detailed?: boolean;
-  isEvicted?: boolean;
   /** Opens the row's downloads; a row without it is not a control. */
   onOpen?: () => void;
 }
@@ -139,7 +138,6 @@ const DownloadRow: React.FC<DownloadRowProps> = ({
   detailsWhen,
   hitColumnDetail,
   detailed = false,
-  isEvicted = false,
   onOpen
 }) => {
   const { t } = useTranslation();
@@ -151,7 +149,7 @@ const DownloadRow: React.FC<DownloadRowProps> = ({
   const linePlan = hasColumnFacts ? plan : '';
   return (
     <div
-      className={`rdl-row${onOpen ? ' rdl-row-clickable' : ''}${isEvicted ? ' evicted-row' : ''}`}
+      className={`rdl-row${onOpen ? ' rdl-row-clickable' : ''}`}
       onClick={onOpen}
       role={onOpen ? 'button' : undefined}
       tabIndex={onOpen ? 0 : undefined}
@@ -440,7 +438,11 @@ const RecentDownloadItem: React.FC<RecentDownloadItemProps> = ({
                 .map((event) => <EventBadge key={event.id} event={event} size="sm" />)}
           </>
         ) : (
-          <BadgesRow service={display.service} showDatasource={false} />
+          <BadgesRow
+            service={display.service}
+            showDatasource={false}
+            isEvicted={display.isEvicted}
+          />
         )
       }
       counts={
@@ -466,7 +468,6 @@ const RecentDownloadItem: React.FC<RecentDownloadItemProps> = ({
           : undefined
       }
       detailed={detailed}
-      isEvicted={display.isEvicted}
       onOpen={handleClick}
     />
   );
@@ -522,7 +523,7 @@ const RecentDownloadsPanel: React.FC<RecentDownloadsPanelProps> = ({
   } = useDownloads();
   const loadError = failed ? error : null;
   // A batch whose every section failed has one box at the top of the Dashboard instead.
-  const { batchFailed, batchRetrying, retryBatch } = useStats();
+  const { batchFailed, rangeFetching, batchRetrying, retryBatch } = useStats();
   // Set while the answer to the current selection is still on its way. The rows below narrow
   // themselves the moment a dropdown moves; the totals cannot, so they need a way to say so.
   const downloadFilterFetching = useContext(DownloadFilterFetchContext);
@@ -1003,8 +1004,9 @@ const RecentDownloadsPanel: React.FC<RecentDownloadsPanelProps> = ({
                 ) : displayedLivePreviews.length === 0 ? (
                   // A selection whose rows are all older than the slice held here empties the list
                   // as soon as it is made, and the answer that refills it is a round trip away.
-                  // Saying nothing was recorded would be wrong for that stretch.
-                  downloadFilterFetching ? (
+                  // Saying nothing was recorded would be wrong for that stretch, and so it would
+                  // while a new range is read.
+                  downloadFilterFetching || rangeFetching ? (
                     <div className="flex flex-1 items-center justify-center gap-2 py-4 px-3 text-sm text-themed-muted">
                       <LoadingSpinner size="sm" inline />
                       <span>{t('dashboard.downloadsPanel.emptyStates.loading')}</span>

@@ -19,9 +19,14 @@ import { useMockMode } from '@contexts/useMockMode';
 import { DisabledActionGate } from '@components/features/management/DisabledActionGate';
 import ApiService from '@services/api.service';
 import { ApiError, assertOk, assertOkOrGone } from '@services/apiError';
-import { getErrorMessage, isTimeoutError, isUnansweredError } from '@utils/error';
+import { changeFailure, getErrorMessage, isTimeoutError, isUnansweredError } from '@utils/error';
 import { SAVE_TIMEOUT_MS } from '@utils/saveQueue';
-import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
+import {
+  failedAttempt,
+  failedWith,
+  type ChangeFailure,
+  type FailureAttempt
+} from '@utils/failureAttempt';
 import { useErrorHandler, useNotifySuccess } from '@/hooks/useErrorHandler';
 import { Alert } from '@components/ui/Alert';
 import { ErrorBlock } from '@components/ui/ErrorBlock';
@@ -46,6 +51,7 @@ import { ThemeSlider } from './ThemeSlider';
 import CreateThemeModal from '@components/modals/theme/CreateThemeModal';
 import EditThemeModal from '@components/modals/theme/EditThemeModal';
 import { ConfirmationModal } from '@components/common/ConfirmationModal';
+import { useHeldValue } from '@hooks/useHeldValue';
 import { useManagerLoading } from '@hooks/useManagerLoading';
 import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
 import { useThemePreview } from '@hooks/useThemePreview';
@@ -150,6 +156,9 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
   // finish, so the next press asks for all of them again.
   const [cleanupThemesPending, setCleanupThemesPending] = useState<Theme[] | null>(null);
   const [deleting, setDeleting] = useState(false);
+  // Shared by both delete dialogs, which are never open together.
+  const [deleteError, setDeleteError] = useState<ChangeFailure | null>(null);
+  const shownThemeDeletion = useHeldValue(themePendingDeletion);
   const [editingTheme, setEditingTheme] = useState<Theme | null>(null);
   const [themeManagementExpanded, setThemeManagementExpanded] = useState(true);
   const [customizeExpanded, setCustomizeExpanded] = useState(false);
@@ -761,6 +770,7 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
   };
 
   const handleDelete = (themeId: string) => {
+    setDeleteError(null);
     setThemePendingDeletion(themes.find((theme) => theme.meta.id === themeId) ?? null);
   };
 
@@ -826,14 +836,11 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
       setThemePendingDeletion(null);
     } catch (error) {
       // The dialog holds the old version, so the next delete starts from the list read below
-      if (isChangedMeanwhile(error)) setThemePendingDeletion(null);
-      if (isTimeoutError(error)) {
-        notifyError(t('common.errors.changeNoAnswer'));
-      } else {
-        notifyError(t('management.themes.notifications.deleteFailed'), error, {
-          logLabel: 'Error deleting theme:'
-        });
-      }
+      const changedMeanwhile = isChangedMeanwhile(error);
+      const title = t('management.themes.notifications.deleteFailed');
+      if (changedMeanwhile) setThemePendingDeletion(null);
+      else setDeleteError(failedWith(changeFailure(title, error)));
+      notifyError(title, error, { silent: !changedMeanwhile, logLabel: 'Error deleting theme:' });
     } finally {
       setDeleting(false);
     }
@@ -841,6 +848,7 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
   };
 
   const cleanupThemes = async () => {
+    setDeleteError(null);
     setCleanupThemesPending(customThemes);
   };
 
@@ -879,14 +887,14 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
         return;
       }
     } catch (error) {
-      if (isChangedMeanwhile(error)) setCleanupThemesPending(null);
-      if (isTimeoutError(error)) {
-        notifyError(t('common.errors.changeNoAnswer'));
-      } else {
-        notifyError(t('management.themes.notifications.cleanupFailed'), error, {
-          logLabel: 'Error cleaning up themes'
-        });
-      }
+      const changedMeanwhile = isChangedMeanwhile(error);
+      const title = t('management.themes.notifications.cleanupFailed');
+      if (changedMeanwhile) setCleanupThemesPending(null);
+      else setDeleteError(failedWith(changeFailure(title, error)));
+      notifyError(title, error, {
+        silent: !changedMeanwhile,
+        logLabel: 'Error cleaning up themes'
+      });
     } finally {
       setDeleting(false);
     }
@@ -1135,6 +1143,12 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
         )}
       </SectionActionsMenu>
     </SectionHeaderActions>
+  );
+
+  const deleteErrorBox = deleteError !== null && (
+    <Alert key={deleteError.attempt} color="error" icon={null} title={deleteError.title}>
+      {deleteError.text}
+    </Alert>
   );
 
   return (
@@ -1557,13 +1571,14 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
         <p className="text-themed-secondary">
           <Trans
             i18nKey="modals.theme.delete.message"
-            values={{ name: themePendingDeletion?.meta.name ?? '' }}
+            values={{ name: shownThemeDeletion?.meta.name ?? '' }}
             components={{ strong: <strong /> }}
           />
         </p>
         <Alert color="warning" icon={null}>
           <p className="text-sm">{t('modals.theme.delete.warning')}</p>
         </Alert>
+        {deleteErrorBox}
       </ConfirmationModal>
 
       <ConfirmationModal
@@ -1584,6 +1599,7 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
         <Alert color="warning" icon={null}>
           <p className="text-sm">{t('modals.theme.delete.warning')}</p>
         </Alert>
+        {deleteErrorBox}
       </ConfirmationModal>
     </>
   );

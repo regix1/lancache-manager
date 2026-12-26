@@ -207,7 +207,7 @@ const GroupRow: React.FC<GroupRowProps> = ({
         isExpanded
           ? 'bg-[var(--theme-bg-secondary)] border-[var(--theme-primary)]'
           : 'hover:bg-[var(--theme-bg-tertiary)] border-transparent'
-      }${isEvicted ? ' opacity-60' : ''}`}
+      }`}
     >
       <button
         type="button"
@@ -530,7 +530,7 @@ const GroupRow: React.FC<GroupRowProps> = ({
                                       return (
                                         <div
                                           key={download.id}
-                                          className={`text-xs px-2.5 py-2 hover:bg-[var(--theme-bg-tertiary)] transition-colors${download.isEvicted ? ' opacity-60' : ''}`}
+                                          className="text-xs px-2.5 py-2 hover:bg-[var(--theme-bg-tertiary)] transition-colors"
                                         >
                                           {/* Mobile: Stacked layout */}
                                           <div className="sm:hidden">

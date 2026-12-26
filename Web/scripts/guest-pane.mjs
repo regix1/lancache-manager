@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import React from 'react';
 import { hookStore, saveFailure } from './component-hooks.mjs';
 import { inert as stub, withStubs } from './component-tree.mjs';
-import { failedWith } from './failure-attempt.mjs';
+import { changeFailure, failedWith } from './failure-attempt.mjs';
 import { shippedUtils } from './lifted-handlers.mjs';
 import { compileTree, declaredValue, englishI18n, make, moduleUrl } from './transpile-module.mjs';
 
@@ -85,6 +85,7 @@ export const guestPane = (hooks, t, bindings) => {
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       return response;
     },
+    changeFailure,
     getChangeErrorMessage,
     getErrorMessage,
     isTimeoutError,

@@ -829,8 +829,12 @@ const AddressPicker: React.FC<AddressPickerProps> = ({
             variant="default"
             onClick={() => void handleLookupHostname()}
             loading={lookup.status === 'looking'}
+            className="max-w-full"
           >
-            {t('modals.clientGroup.actions.lookUpHostname', { hostname: lookupCandidate })}
+            {/* A host name has up to 253 letters and no space, so it breaks inside the button. */}
+            <span className="min-w-0 whitespace-normal break-words">
+              {t('modals.clientGroup.actions.lookUpHostname', { hostname: lookupCandidate })}
+            </span>
           </Button>
         </div>
       )}

@@ -113,7 +113,7 @@ const LogEntryRow = memo(
     return (
       <div className="group flex items-start gap-2 sm:gap-3 px-4 sm:px-3 py-2 sm:py-2.5">
         {/* Timestamp - hidden on mobile, shown on sm+ */}
-        <span className="hidden sm:block text-[11px] font-mono flex-shrink-0 tabular-nums pt-1.5 opacity-50 group-hover:opacity-80 transition-opacity text-[var(--theme-text-muted)] tracking-[0.02em]">
+        <span className="hidden sm:block text-[11px] font-mono flex-shrink-0 tabular-nums pt-1.5 text-[var(--theme-text-muted)] tracking-[0.02em]">
           {formatTimestamp(entry.timestamp, { ...clock, style: 'timeSeconds' })}
         </span>
 
@@ -132,7 +132,7 @@ const LogEntryRow = memo(
             {entry.message}
           </p>
           {entry.details && (
-            <p className="text-[11px] sm:text-xs mt-0.5 opacity-60 text-[var(--theme-text-muted)]">
+            <p className="text-[11px] sm:text-xs mt-0.5 text-[var(--theme-text-muted)]">
               {entry.details}
             </p>
           )}

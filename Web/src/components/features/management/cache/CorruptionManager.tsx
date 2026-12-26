@@ -1427,7 +1427,7 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
           {selectedServices.length}
         </SectionHeaderChip>
       )}
-      <SectionActionsMenu label={t('management.actions.menuLabel')}>
+      <SectionActionsMenu label={t('management.actions.menuLabel')} width="w-64">
         {(close) => (
           <>
             <DiskObjectActionGate

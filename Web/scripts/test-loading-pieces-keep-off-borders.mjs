@@ -8,6 +8,7 @@ import {
   game,
   LOADING_HEIGHTS,
   makeBaseStub,
+  schedulesAnswers,
   SLACK_PX,
   snapshot,
   source
@@ -388,6 +389,89 @@ const states = [
     hold: () => false,
     wrap: (route) => steamHubRoute(route, { GetMySessions: [runningSession()] }),
     shown: '.prefill-progress-card'
+  },
+  {
+    name: 'Prefill settings before they are read',
+    tab: 'prefill',
+    stored: PREFILL_PAGE,
+    stub: prefillStub(),
+    hold: under('/api/system/prefill-defaults'),
+    wrap: steamHubRoute,
+    shown: '.cmd-center .skeleton-shimmer',
+    scope: '.cmd-center'
+  },
+  {
+    name: 'Grafana rates before they are read',
+    tab: 'management',
+    stored: { ...LIVE, 'management-active-section': 'integrations' },
+    stub: base(),
+    hold: under('/api/metrics/'),
+    shown: 'main div[role="button"][aria-expanded]',
+    act: async (page) => {
+      await openUntil(page, page.getByText('Data Refresh Rate', { exact: true }));
+      await page
+        .locator('main .skeleton-shimmer')
+        .locator('visible=true')
+        .first()
+        .waitFor({ state: 'visible' });
+    }
+  },
+  {
+    name: 'Disk Cache card while its check for rsync is out',
+    tab: 'management',
+    stored: {
+      ...LIVE,
+      'management-active-section': 'storage',
+      'management-disk-cache-expanded': 'true'
+    },
+    stub: makeStub(),
+    hold: under('/api/system/rsync/available'),
+    shown: '.mgmt-segment-row .skeleton-shimmer',
+    scope: '.mgmt-segment-row'
+  },
+  {
+    name: 'Guest access settings before they are read',
+    tab: 'users',
+    stub: answers(),
+    hold: (url, request) =>
+      apiGet(url, request) &&
+      /guest\/([a-z]+-)?prefill\/config$|\/default-guest-preferences$/.test(url.pathname),
+    shown: '.split-view ul.list-rows--items > li',
+    act: async (page) => {
+      await page.getByRole('button', { name: 'Guest access' }).first().click();
+      await page.locator('.users-svc .skeleton-shimmer').first().waitFor({ state: 'visible' });
+    },
+    scope: '.split-view-detail'
+  },
+  {
+    name: 'Default notification style before it is read',
+    tab: 'management',
+    stored: { ...LIVE, 'management-active-section': 'schedules' },
+    stub: schedulesAnswers('dark-default'),
+    hold: under('/api/system/schedules/notification-display-mode'),
+    shown: '.schedule-default-style-control .skeleton-shimmer',
+    scope: '.schedule-default-style-control'
+  },
+  {
+    name: 'Display Preferences before they are read',
+    tab: 'management',
+    stored: { ...LIVE, 'management-active-section': 'settings' },
+    stub: answers(),
+    hold: under('/api/user-preferences'),
+    shown: 'main div[role="button"][aria-expanded]',
+    act: async (page) => {
+      await openUntil(page, page.getByText('Sharp Corners', { exact: true }));
+      await page.locator('main .skeleton-shimmer').first().waitFor({ state: 'visible' });
+    }
+  },
+  {
+    name: 'The header clock before its setting is read',
+    tab: 'dashboard',
+    stored: LIVE,
+    stub: base(),
+    hold: under('/api/user-preferences'),
+    shown: 'header .skeleton-shimmer',
+    scope: 'header'
   },
   {
     name: 'Prefill Steam sign-in dialog while it waits for approval',

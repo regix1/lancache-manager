@@ -92,7 +92,7 @@ const BandwidthTrend: React.FC<BandwidthTrendProps> = memo(({ badge }) => {
   const { sparklines, loading, failed } = useSparklines();
   // The sparklines hook carries no reason or Retry; both live with the rest of the batch.
   // A batch whose every section failed (`batchFailed`) has one box at the top of the Dashboard.
-  const { error, batchFailed, batchRetrying, retryBatch } = useStats();
+  const { error, batchFailed, rangeFetching, batchRetrying, retryBatch } = useStats();
   const loadError = failed ? error : null;
   const [chartTab, setChartTab] = useState<ChartTab>('bandwidth');
   const [zoomed, setZoomed] = useState(false);
@@ -458,7 +458,7 @@ const BandwidthTrend: React.FC<BandwidthTrendProps> = memo(({ badge }) => {
         <EventCompareChart tabControl={tabControl} />
       ) : (
         <div className="well-surface dash-line-chart-well">
-          {loading && !hasSeries ? (
+          {(loading || (rangeFetching && loadError === null)) && !hasSeries ? (
             <div className="dash-line-chart-placeholder">
               <LoadingSpinner size="sm" inline />
               <span>{t('common.loading')}</span>

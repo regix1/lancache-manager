@@ -10,6 +10,7 @@ import Badge from '@components/ui/Badge';
 import { CacheInfoTooltip, Tooltip } from '@components/ui/Tooltip';
 import { EnhancedDropdown, type DropdownOption } from '@components/ui/EnhancedDropdown';
 import { SegmentedControl } from '@components/ui/SegmentedControl';
+import { HeldHeight } from '@components/ui/HeldHeight';
 import { EmptyState } from '@components/ui/ManagerCard';
 import { ErrorBlock } from '@components/ui/ErrorBlock';
 import { ArrowDown, ArrowUp, Users } from 'lucide-react';
@@ -122,7 +123,8 @@ const getClientKey = (client: ClientStat): string =>
 
 const ClientsTab: React.FC = () => {
   const { t } = useTranslation();
-  const { clientStats, loading, failedSections, error, batchRetrying, retryBatch } = useStats();
+  const { clientStats, loading, failedSections, error, rangeFetching, batchRetrying, retryBatch } =
+    useStats();
   const loadError = failedSections.clients ? error : null;
   const [sortBy, setSortBy] = useState<SortOption>('totalData');
   const [sortDirection, setSortDirection] = useState<SortDirection>('desc');
@@ -197,6 +199,46 @@ const ClientsTab: React.FC = () => {
 
     return sorted;
   }, [clientStats, sortBy, sortDirection]);
+  const awaitingRange = rangeFetching && sortedClients.length === 0 && loadError === null;
+
+  const loadingRows = (
+    <div className="well-surface clients-well" aria-hidden="true">
+      {Array.from({ length: 8 }, (_, i) => (
+        <div key={i} className="clients-grid">
+          <div className="clients-cell clients-cell--client">
+            <div className="clients-skeleton-line skeleton-shimmer clients-skeleton-line--title" />
+          </div>
+          <div
+            className="clients-cell clients-cell--num"
+            data-label={t('clients.table.totalDownloads')}
+          >
+            <div className="clients-skeleton-line skeleton-shimmer clients-skeleton-line--value" />
+          </div>
+          <div className="clients-cell clients-cell--num" data-label={t('clients.table.totalData')}>
+            <div className="clients-skeleton-line skeleton-shimmer clients-skeleton-line--value" />
+          </div>
+          <div className="clients-cell clients-cell--num" data-label={t('clients.table.cacheHits')}>
+            <div className="clients-skeleton-line skeleton-shimmer clients-skeleton-line--value" />
+          </div>
+          <div
+            className="clients-cell clients-cell--num"
+            data-label={t('clients.table.cacheMisses')}
+          >
+            <div className="clients-skeleton-line skeleton-shimmer clients-skeleton-line--value" />
+          </div>
+          <div className="clients-cell clients-cell--num" data-label={t('clients.table.hitRate')}>
+            <div className="clients-skeleton-line skeleton-shimmer clients-skeleton-line--value" />
+          </div>
+          <div
+            className="clients-cell clients-cell--num clients-cell--lg"
+            data-label={t('clients.table.lastActivity')}
+          >
+            <div className="clients-skeleton-line skeleton-shimmer clients-skeleton-line--value" />
+          </div>
+        </div>
+      ))}
+    </div>
+  );
 
   return (
     <div className="space-y-6">
@@ -239,52 +281,8 @@ const ClientsTab: React.FC = () => {
           />
         )}
 
-        {loading ? (
-          <div className="well-surface clients-well" aria-hidden="true">
-            {Array.from({ length: 8 }, (_, i) => (
-              <div key={i} className="clients-grid">
-                <div className="clients-cell clients-cell--client">
-                  <div className="clients-skeleton-line skeleton-shimmer clients-skeleton-line--title" />
-                </div>
-                <div
-                  className="clients-cell clients-cell--num"
-                  data-label={t('clients.table.totalDownloads')}
-                >
-                  <div className="clients-skeleton-line skeleton-shimmer clients-skeleton-line--value" />
-                </div>
-                <div
-                  className="clients-cell clients-cell--num"
-                  data-label={t('clients.table.totalData')}
-                >
-                  <div className="clients-skeleton-line skeleton-shimmer clients-skeleton-line--value" />
-                </div>
-                <div
-                  className="clients-cell clients-cell--num"
-                  data-label={t('clients.table.cacheHits')}
-                >
-                  <div className="clients-skeleton-line skeleton-shimmer clients-skeleton-line--value" />
-                </div>
-                <div
-                  className="clients-cell clients-cell--num"
-                  data-label={t('clients.table.cacheMisses')}
-                >
-                  <div className="clients-skeleton-line skeleton-shimmer clients-skeleton-line--value" />
-                </div>
-                <div
-                  className="clients-cell clients-cell--num"
-                  data-label={t('clients.table.hitRate')}
-                >
-                  <div className="clients-skeleton-line skeleton-shimmer clients-skeleton-line--value" />
-                </div>
-                <div
-                  className="clients-cell clients-cell--num clients-cell--lg"
-                  data-label={t('clients.table.lastActivity')}
-                >
-                  <div className="clients-skeleton-line skeleton-shimmer clients-skeleton-line--value" />
-                </div>
-              </div>
-            ))}
-          </div>
+        {loading || awaitingRange ? (
+          loadingRows
         ) : sortedClients.length > 0 ? (
           <div className="well-surface clients-well">
             <div className="clients-grid clients-grid--header">
@@ -305,9 +303,12 @@ const ClientsTab: React.FC = () => {
             ))}
           </div>
         ) : loadError !== null ? null : (
-          <div className="well-surface dash-well p-3">
-            <EmptyState variant="panel" icon={Users} title={t('clients.empty')} />
-          </div>
+          <HeldHeight loading={loadingRows}>
+            {/* On a phone the rows are taller than the screen, so the text stands at the top. */}
+            <div className="well-surface dash-well p-3 flex-1 flex flex-col max-md:block">
+              <EmptyState variant="panel" icon={Users} title={t('clients.empty')} />
+            </div>
+          </HeldHeight>
         )}
       </Card>
     </div>

@@ -14,12 +14,10 @@
   }
 }
 
+/* No end value: the fade ends at the element's own strength, so a control that is off stays dim. */
 @keyframes fadeIn {
   from {
     opacity: 0;
-  }
-  to {
-    opacity: 1;
   }
 }
 
@@ -137,24 +135,6 @@
   animation: notificationProgressIndeterminate 1.4s linear infinite;
 }
 
-/* Progress fills that are keyed by an item id REMOUNT when the item changes; without an
-   enter animation the new bar paints at the previous bar's width and then jumps. Growing
-   the width from 0 to its target on mount reads as "a new item is starting" instead of a
-   snap-back. `backwards` applies the 0 start before the first frame paints. Pair with a
-   --progress-width custom property set on the element. */
-@keyframes progressBarEnter {
-  from {
-    width: 0;
-  }
-  to {
-    width: var(--progress-width);
-  }
-}
-
-.animate-progress-bar-enter {
-  animation: progressBarEnter 0.45s ease-out backwards;
-}
-
 /* Section and placeholder entrances inside a page. Every fade in the app runs the same 150 ms, so
    no part of a page lags behind the rest; pages themselves swap without a fade. */
 .animate-fade-in {
@@ -186,10 +166,6 @@
   .animate-fade-in,
   .animate-fadeIn,
   .animate-fade-in-fast {
-    animation: none;
-  }
-
-  .animate-progress-bar-enter {
     animation: none;
   }
 }

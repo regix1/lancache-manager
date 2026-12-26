@@ -42,12 +42,13 @@ import ApiService, {
 } from '@services/api.service';
 import type { PrefillSessionStatus } from '@/types/operations';
 import { GAME_SERVICES, type GameServiceId } from '@/types/gameService';
-import { getErrorMessage, isTimeoutError } from '@utils/error';
-import { failedWith, type FailureAttempt } from '@utils/failureAttempt';
+import { changeFailure, getErrorMessage, isTimeoutError } from '@utils/error';
+import { failedWith, type ChangeFailure } from '@utils/failureAttempt';
 import { translateStageKeyMessage } from '@utils/stageKeyMessage';
 import { formatBytes } from '@utils/formatters';
 import { shownGameName } from '@utils/shownGameName';
 import { FormattedTimestamp } from '@components/common/FormattedDateTime';
+import { useHeldValue } from '@hooks/useHeldValue';
 import { usePaginatedList } from '@hooks/usePaginatedList';
 import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
 import { useSignalR } from '@contexts/SignalRContext/useSignalR';
@@ -858,6 +859,11 @@ const PrefillSessionsSection: React.FC<PrefillSessionsSectionProps> = ({
   const [totalCount, setTotalCount] = useState(0);
   const [statusFilter, setStatusFilter] = useState<PrefillSessionStatus | ''>('');
   const [platformFilter, setPlatformFilter] = useState<string>('all');
+  // The filters the list on hand was read with; null before a read and in mock mode.
+  const [answeredFilters, setAnsweredFilters] = useState<{
+    status: PrefillSessionStatus | '';
+    platform: string;
+  } | null>(null);
 
   // Cache routing target injected into prefill daemon containers; null until the sessions
   // response has loaded once (the backend reports null values until the first container starts).
@@ -883,12 +889,15 @@ const PrefillSessionsSection: React.FC<PrefillSessionsSectionProps> = ({
 
   // Modal states
   const [terminateAllConfirm, setTerminateAllConfirm] = useState(false);
+  const [terminateAllError, setTerminateAllError] = useState<ChangeFailure | null>(null);
   const [banConfirm, setBanConfirm] = useState<{
     sessionId: string;
     reason: string;
-    error?: FailureAttempt & { title?: string };
+    error?: ChangeFailure;
   } | null>(null);
   const [liftBanConfirm, setLiftBanConfirm] = useState<BannedPrefillUserDto | null>(null);
+  const [liftBanError, setLiftBanError] = useState<ChangeFailure | null>(null);
+  const shownLiftBan = useHeldValue(liftBanConfirm);
 
   // Prefill history states
   const [expandedHistory, setExpandedHistory] = useState<Set<string>>(new Set());
@@ -953,6 +962,7 @@ const PrefillSessionsSection: React.FC<PrefillSessionsSectionProps> = ({
     // real machine's sessions, bans and cache route.
     if (mockMode) {
       setSessions([]);
+      setAnsweredFilters(null);
       setActiveSessions([]);
       setTotalCount(0);
       // Nothing real was read, so leaving mock mode shows the loading rows until the list lands.
@@ -984,6 +994,7 @@ const PrefillSessionsSection: React.FC<PrefillSessionsSectionProps> = ({
       }
       setSessionsError(null);
       setSessions(sessionsRes.sessions);
+      setAnsweredFilters({ status: statusFilter, platform: platformFilter });
       setTotalCount(sessionsRes.totalCount);
       // A row pushed during the read is newer than the answer, and a session created during the
       // read is missing from it; a row the answer leaves out that nothing pushed has ended.
@@ -1302,8 +1313,9 @@ const PrefillSessionsSection: React.FC<PrefillSessionsSectionProps> = ({
       onSuccess(t('management.prefillSessions.terminatedCount', { count: result.count }));
       setTerminateAllConfirm(false);
     } catch (error: unknown) {
-      if (isTimeoutError(error)) onError(t('common.errors.changeNoAnswer'));
-      else onError(t('management.prefillSessions.errors.terminateAll'), error);
+      setTerminateAllError(
+        failedWith(changeFailure(t('management.prefillSessions.errors.terminateAll'), error))
+      );
     } finally {
       await loadSessions();
       setTerminatingAll(false);
@@ -1321,13 +1333,8 @@ const PrefillSessionsSection: React.FC<PrefillSessionsSectionProps> = ({
       onSuccess(t('management.prefillSessions.actions.banUser'));
       setBanConfirm(null);
     } catch (error: unknown) {
-      const failure = isTimeoutError(error)
-        ? { text: t('common.errors.changeNoAnswer') }
-        : {
-            title: t('management.prefillSessions.errors.banUser'),
-            text: getErrorMessage(error)
-          };
-      setBanConfirm((open) => open && { ...open, error: failedWith(failure)(open.error ?? null) });
+      const fail = failedWith(changeFailure(t('management.prefillSessions.errors.banUser'), error));
+      setBanConfirm((open) => open && { ...open, error: fail(open.error ?? null) });
     } finally {
       await Promise.all([loadSessions(), loadBans()]);
       setBanningSession(null);
@@ -1341,8 +1348,9 @@ const PrefillSessionsSection: React.FC<PrefillSessionsSectionProps> = ({
       onSuccess(t('management.prefillSessions.actions.liftBan'));
       setLiftBanConfirm(null);
     } catch (error) {
-      if (isTimeoutError(error)) onError(t('common.errors.changeNoAnswer'));
-      else onError(t('management.prefillSessions.errors.liftBan'), error);
+      setLiftBanError(
+        failedWith(changeFailure(t('management.prefillSessions.errors.liftBan'), error))
+      );
     } finally {
       // The dialog does not stay locked on the ban-list read.
       void loadBans();
@@ -1528,6 +1536,7 @@ const PrefillSessionsSection: React.FC<PrefillSessionsSectionProps> = ({
                             icon={<StopCircle className="w-3.5 h-3.5" />}
                             disabled={terminatingAll}
                             onClick={() => {
+                              setTerminateAllError(null);
                               setTerminateAllConfirm(true);
                               close();
                             }}
@@ -1607,7 +1616,11 @@ const PrefillSessionsSection: React.FC<PrefillSessionsSectionProps> = ({
                   <EmptyState
                     icon={Server}
                     title={t('management.prefillSessions.persistentSessions.noContainers')}
-                    subtitle={t('management.prefillSessions.persistentSessions.noContainersDesc')}
+                    subtitle={
+                      isAdmin
+                        ? t('management.prefillSessions.persistentSessions.noContainersDesc')
+                        : undefined
+                    }
                   />
                 )}
               </HeldHeight>
@@ -1714,7 +1727,12 @@ const PrefillSessionsSection: React.FC<PrefillSessionsSectionProps> = ({
                 dropdownWidth="140px"
               />
             </div>
-            {loadingSessions && !hasLoadedSessions && !sessionsError ? (
+            {!sessionsError &&
+            ((loadingSessions && !hasLoadedSessions) ||
+              (sessions.length === 0 &&
+                !mockMode &&
+                (answeredFilters?.status !== statusFilter ||
+                  answeredFilters.platform !== platformFilter))) ? (
               historyLoading
             ) : sessions.length === 0 ? (
               <HeldHeight loading={historyLoading}>
@@ -1810,7 +1828,11 @@ const PrefillSessionsSection: React.FC<PrefillSessionsSectionProps> = ({
                   <EmptyState
                     icon={Shield}
                     title={t('management.prefillSessions.bannedUsers.noBannedUsers')}
-                    subtitle={t('management.prefillSessions.bannedUsers.noBannedUsersDesc')}
+                    subtitle={
+                      isAdmin && !mockMode
+                        ? t('management.prefillSessions.bannedUsers.noBannedUsersDesc')
+                        : undefined
+                    }
                   />
                 )}
               </HeldHeight>
@@ -1825,7 +1847,10 @@ const PrefillSessionsSection: React.FC<PrefillSessionsSectionProps> = ({
                       key={ban.id}
                       ban={ban}
                       isAdmin={isAdmin}
-                      onLiftBan={() => setLiftBanConfirm(ban)}
+                      onLiftBan={() => {
+                        setLiftBanError(null);
+                        setLiftBanConfirm(ban);
+                      }}
                       isLifting={liftingBan === ban.id}
                     />
                   ))}
@@ -1853,6 +1878,16 @@ const PrefillSessionsSection: React.FC<PrefillSessionsSectionProps> = ({
         <Alert color="warning" icon={null}>
           <p className="text-sm">{t('management.prefillSessions.modals.terminateAll.warning')}</p>
         </Alert>
+        {terminateAllError !== null && (
+          <Alert
+            key={terminateAllError.attempt}
+            color="error"
+            icon={null}
+            title={terminateAllError.title}
+          >
+            {terminateAllError.text}
+          </Alert>
+        )}
       </ConfirmationModal>
 
       {/* Ban Confirmation Modal */}
@@ -1883,7 +1918,12 @@ const PrefillSessionsSection: React.FC<PrefillSessionsSectionProps> = ({
           />
         </div>
         {banConfirm?.error && (
-          <Alert key={banConfirm.error.attempt} color="error" title={banConfirm.error.title}>
+          <Alert
+            key={banConfirm.error.attempt}
+            color="error"
+            icon={null}
+            title={banConfirm.error.title}
+          >
             {banConfirm.error.text}
           </Alert>
         )}
@@ -1911,23 +1951,28 @@ const PrefillSessionsSection: React.FC<PrefillSessionsSectionProps> = ({
         <p className="text-themed-secondary">
           {t('management.prefillSessions.modals.liftBan.message')}
         </p>
-        {liftBanConfirm && (
+        {shownLiftBan && (
           <div className="p-3 rounded-lg bg-themed-tertiary">
             <div className="text-sm">
               <span className="font-mono text-themed-primary">
-                {liftBanConfirm.username === undefined
+                {shownLiftBan.username === undefined
                   ? t('management.prefillSessions.bannedUsers.unknown')
-                  : liftBanConfirm.username}
+                  : shownLiftBan.username}
               </span>
-              {liftBanConfirm.banReason && (
+              {shownLiftBan.banReason && (
                 <div className="mt-2 text-themed-muted">
                   {t('management.prefillSessions.bannedUsers.reason', {
-                    reason: liftBanConfirm.banReason
+                    reason: shownLiftBan.banReason
                   })}
                 </div>
               )}
             </div>
           </div>
+        )}
+        {liftBanError !== null && (
+          <Alert key={liftBanError.attempt} color="error" icon={null} title={liftBanError.title}>
+            {liftBanError.text}
+          </Alert>
         )}
       </ConfirmationModal>
     </TabPanel>

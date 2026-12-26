@@ -42,7 +42,10 @@ export const LoginServiceButtons: React.FC<LoginServiceButtonsProps> = ({
             disabled={disabled}
             onClick={() => onStart(service)}
           >
-            {t('accessSetup.signInSso', { name: service.displayName })}
+            {/* The server takes a name of up to 80 letters, more than one line of a phone holds. */}
+            <span className="min-w-0 whitespace-normal break-words">
+              {t('accessSetup.signInSso', { name: service.displayName })}
+            </span>
           </Button>
         );
       })}

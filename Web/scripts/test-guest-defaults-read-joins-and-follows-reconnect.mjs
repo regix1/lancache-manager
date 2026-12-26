@@ -45,6 +45,10 @@ const harness = () => {
       useRef: dispatch('useRef'),
       useMemo: dispatch('useMemo'),
       ApiService: { getFetchOptions: () => ({}) },
+      assertOk: async (response) => {
+        if (!response.ok) throw new Error('read refused');
+      },
+      getErrorMessage: (error) => error.message,
       useAuth: () => ({ hasSession: true, isLoading: false }),
       useSignalR: () => ({ isConnected: true, connectionId: env.connectionId }),
       useReconnectRefetch: (_isConnected, callback) => {

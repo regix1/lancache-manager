@@ -113,11 +113,6 @@
     box-shadow: none;
   }
 
-  /* Progress Card - Progress bar widths (dynamic) */
-  .prefill-progress-bar {
-    width: var(--progress-width);
-  }
-
   /* Loading State - Service-specific icon variants */
   .prefill-loading-icon--steam {
     background-color: var(--theme-steam-subtle);
@@ -205,6 +200,11 @@
 
   .cmd-tile:disabled {
     cursor: not-allowed;
+  }
+
+  /* The group is dimmed as a whole here, so its tiles do not dim a second time. */
+  .cmd-disabled .cmd-tile:disabled {
+    opacity: 1;
   }
 
   /* Destructive command tile */

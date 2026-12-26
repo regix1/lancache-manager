@@ -619,6 +619,7 @@ const DownloadsTab: React.FC = () => {
     service: settings.selectedService,
     client: serverClientFilter,
     search: debouncedSearchQuery,
+    typedSearch: settings.searchQuery,
     hideLocalhost: settings.hideLocalhost,
     hideMetadata: settings.hideMetadata,
     hideSmallFiles: settings.hideSmallFiles,
@@ -647,6 +648,11 @@ const DownloadsTab: React.FC = () => {
   // Neither an answer nor a failure yet. `isLoading` cannot say this: it is false on the first
   // commit, before the fetch has started.
   const awaitingFirstPage = !serverPage.hasResponse && !serverPage.error;
+
+  // The empty list on hand answers an earlier range, filter or search, or nothing yet, so it says
+  // nothing about the ones picked now. Rows that are there stay, faded, until the new answer.
+  const awaitingFilters =
+    serverPage.items.length === 0 && !serverPage.answersFilters && !serverPage.error;
 
   // The page asked for is past the end of a list that has rows. The clamp below then asks for the
   // last page, so nothing on screen may call the list empty before that answer.
@@ -1137,14 +1143,15 @@ const DownloadsTab: React.FC = () => {
   }, [currentPage]);
 
   // The rule the retro table already fades on: dim the rows while a fetch the reader asked for is
-  // running, and leave a background refresh alone. Written straight to the DOM rather than through
-  // state so the pagination bar above the rows does not repaint with every page turn.
+  // running, and leave a background refresh alone. A list with no rows does not fade, because its
+  // loading rows would fade out with it. Written straight to the DOM rather than through state so
+  // the pagination bar above the rows does not repaint with every page turn.
   useEffect(() => {
     nonRetroContentRef.current?.classList.toggle(
       'page-fading',
-      serverPage.isFetching && !serverPage.isLoading
+      serverPage.isFetching && !serverPage.isLoading && serverPage.items.length > 0
     );
-  }, [serverPage.isFetching, serverPage.isLoading]);
+  }, [serverPage.isFetching, serverPage.isLoading, serverPage.items.length]);
 
   // Every view keeps its previous rows on screen and fades while the next page is fetched, so the
   // page turns immediately and no artificial delay is paid before the request starts.
@@ -1983,6 +1990,7 @@ const DownloadsTab: React.FC = () => {
                   filterService={settings.selectedService}
                   filterClient={serverClientFilter}
                   filterSearch={debouncedSearchQuery}
+                  typedSearch={settings.searchQuery}
                   filterHideLocalhost={settings.hideLocalhost}
                   filterHideMetadata={settings.hideMetadata}
                   filterHideSmallFiles={settings.hideSmallFiles}
@@ -2006,11 +2014,11 @@ const DownloadsTab: React.FC = () => {
           >
             {settings.viewMode !== 'retro' &&
               !groupReadFailed &&
-              (awaitingFirstPage || pastLastPage) && (
+              (awaitingFilters || pastLastPage) && (
                 <DownloadsListSkeleton view={settings.viewMode} cardSize={settings.cardSize} />
               )}
 
-            {serverPage.hasResponse &&
+            {!awaitingFilters &&
               serverPage.items.length === 0 &&
               serverPage.totalItems === 0 &&
               !serverPage.error &&

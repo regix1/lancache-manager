@@ -289,7 +289,8 @@
     grid-template-columns: 1.875rem minmax(0, 1fr);
   }
 
-  .users-svc > button {
+  .users-svc > button,
+  .users-svc > .users-svc__held-switch {
     grid-column: 1 / -1;
     justify-self: start;
   }

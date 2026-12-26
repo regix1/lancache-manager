@@ -111,7 +111,7 @@ const IpDownloadGroup: React.FC<IpDownloadGroupProps> = ({
                     return (
                       <div
                         key={download.id}
-                        className={`drawer-session-row px-4 py-3 transition-colors${download.isEvicted ? ' opacity-60' : ''}`}
+                        className="drawer-session-row px-4 py-3 transition-colors"
                       >
                         <div className="sm:hidden">
                           <div className="flex items-center justify-between gap-3">

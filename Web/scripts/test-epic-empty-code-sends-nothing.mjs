@@ -5,7 +5,7 @@ import { elementsIn } from './component-tree.mjs';
 import { openCodeStep } from './integration-sign-in-page.mjs';
 import { containerAtCodeStep, pageAtCodeStep, persistent } from './login-hook-drivers.mjs';
 import { drawSignInDialog } from './steam-auth-modal.mjs';
-import { settle, MemoryStorage, translator, withBrowser } from './transpile-module.mjs';
+import { browserTest, settle, MemoryStorage, translator } from './transpile-module.mjs';
 
 /**
  * Enter in an empty Epic code box sends nothing and reports no failed sign-in, in every place that asks for the code:
@@ -49,9 +49,10 @@ for (const [name, open] of [
   });
 }
 
-test('Epic on Integrations and in the setup wizard: Enter in an empty code box sends nothing and reports no failure', async () => {
-  const failed = translator('en')('common.errors.signInFailed', { platform: 'Epic Games' });
-  await withBrowser(async (browser) => {
+browserTest(
+  'Epic on Integrations and in the setup wizard: Enter in an empty code box sends nothing and reports no failure',
+  async (browser) => {
+    const failed = translator('en')('common.errors.signInFailed', { platform: 'Epic Games' });
     for (const place of ['integrations', 'wizard']) {
       const opened = await openCodeStep(browser, 1440, { platform: 'Epic', place });
       const { context, page, server, box } = opened;
@@ -65,5 +66,5 @@ test('Epic on Integrations and in the setup wizard: Enter in an empty code box s
         await context.close();
       }
     }
-  });
-});
+  }
+);

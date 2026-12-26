@@ -1,6 +1,10 @@
+import assert from 'node:assert/strict';
+import { openTab } from './tab-page.mjs';
+import { settle } from './transpile-module.mjs';
+
 // WCAG color math for the browser tests that read drawn colors: computed CSS colors arrive as
 // `rgb()` or `rgba()` strings, see-through fills are blended down to the first solid one, and two
-// solid colors give the WCAG 2 contrast ratio.
+// solid colors give the WCAG 2 contrast ratio. `checkContrast` reads every text of a part of the app.
 
 /** The `{ r, g, b, a }` of a computed `rgb(...)` or `rgba(...)` color string. */
 export const rgbOf = (value) => {
@@ -122,6 +126,130 @@ export const strongestPixel = async (page, { x, y, width, height }, ring) => {
   // Rounding keeps order, so the highest rounded ratio is the rounded highest ratio.
   const ratio = Math.max(1, ...inner.map((rgb) => contrastRatio(color(rgb), color(card))));
   return { ratio, card: `rgb(${card.join(', ')})` };
+};
+
+const THEMES = ['dark-default', 'light-default'];
+const WIDTHS = [1440, 390];
+/** Screen pixels for each CSS pixel, so that a letter's stroke is wide enough to show its color. */
+const SCALE = 3;
+/** The band around a text that shows only the ground the text stands on. */
+const RING_PX = 2;
+/** What `checkContrast` never reads: a text only a screen reader gets, and a control switched off. */
+const NOT_READ = '.sr-only, [inert], :disabled, [aria-disabled="true"]';
+
+/**
+ * Runs in the page: scrolls to the text number `at` drawn inside `scope` and returns it with the box
+ * of its part that shows; `null` past the last one. A hidden text and one in an element that `skip`
+ * (a selector) matches have no box. With `boxless`, a text whose own element has no box, as the
+ * words of the shared Button, is read too.
+ */
+const textAt = (scope, { at, skip, boxless }) => {
+  const document = globalThis.document;
+  const walker = document.createTreeWalker(scope, globalThis.NodeFilter.SHOW_TEXT);
+  let node = walker.nextNode();
+  for (let count = 0; node; node = walker.nextNode()) {
+    if (!node.textContent.trim()) continue;
+    if (count === at) break;
+    count += 1;
+  }
+  if (!node) return null;
+  let holder = node.parentElement;
+  while (boxless && globalThis.getComputedStyle(holder).display === 'contents') {
+    holder = holder.parentElement;
+  }
+  const text = node.textContent.trim();
+  if (
+    !holder.checkVisibility({ opacityProperty: true, visibilityProperty: true }) ||
+    holder.closest(skip)
+  )
+    return { text, box: null };
+  holder.scrollIntoView({ block: 'center', inline: 'nearest' });
+  const range = document.createRange();
+  range.selectNodeContents(node);
+  let { left, top, right, bottom } = range.getBoundingClientRect();
+  for (let around = holder; around; around = around.parentElement) {
+    if (globalThis.getComputedStyle(around).overflowX === 'visible') continue;
+    const edge = around.getBoundingClientRect();
+    left = Math.max(left, edge.left);
+    top = Math.max(top, edge.top);
+    right = Math.min(right, edge.right);
+    bottom = Math.min(bottom, edge.bottom);
+  }
+  const box = { x: left, y: top, width: right - left, height: bottom - top };
+  return { text, box: box.width > 1 && box.height > 1 ? box : null };
+};
+
+/**
+ * Every text drawn in the elements `scopes` finds, with its contrast to the ground around it, apart
+ * from the texts in elements `skip` (a selector) matches; `boxless` as in `textAt`.
+ */
+const readContrasts = async (page, scopes, { skip, boxless }) => {
+  await page.mouse.move(0, 0);
+  await page.evaluate(settle);
+  const read = [];
+  for (const scope of await scopes.filter({ visible: true }).all()) {
+    for (let at = 0; ; at += 1) {
+      const found = await scope.evaluate(textAt, { at, skip, boxless });
+      if (!found) break;
+      if (!found.box) continue;
+      const { ratio } = await strongestPixel(page, found.box, RING_PX);
+      read.push({ text: found.text, ratio });
+    }
+  }
+  return read;
+};
+
+/**
+ * Opens `target(theme)` (`openTab`'s options) in each of `themes` (by default the dark and the light
+ * one) on a wide window and on a phone, brings the texts on the screen with `open`, and reads the
+ * elements `scope(page)` finds. Fails with every text that stands out from its background by less
+ * than `MIN_CONTRAST`, and when one of `texts` is not among those read. A text in an element that
+ * `skip` (a selector) matches is not read, and the words of the shared Button only with `boxless`.
+ */
+export const checkContrast = async (
+  browser,
+  { target, open, scope, texts, themes = THEMES, skip, boxless = false }
+) => {
+  const weak = [];
+  for (const theme of themes) {
+    for (const width of WIDTHS) {
+      const at = `${theme}, ${width} px`;
+      const { stored, ...options } = target(theme);
+      const { context, page } = await openTab(browser, {
+        width,
+        deviceScaleFactor: SCALE,
+        language: 'en',
+        stored: { lancache_selected_theme: theme, ...stored },
+        ...options
+      });
+      try {
+        await open?.(page);
+        await scope(page).filter({ visible: true }).first().waitFor();
+        const shown = await page.evaluate(() => ({
+          width: globalThis.innerWidth,
+          theme: globalThis.document.documentElement.dataset.themeId
+        }));
+        assert.deepEqual(shown, { width, theme }, at);
+        const read = await readContrasts(page, scope(page), {
+          skip: skip ? `${NOT_READ}, ${skip}` : NOT_READ,
+          boxless
+        });
+        const drawn = read.map((entry) => entry.text);
+        for (const text of texts) {
+          const among = `among ${drawn.join(' | ')}`;
+          assert.ok(drawn.includes(text), `${at}: "${text}" is on the screen, ${among}`);
+        }
+        weak.push(
+          ...read
+            .filter(({ ratio }) => ratio < MIN_CONTRAST)
+            .map(({ text, ratio }) => `${at}: "${text}" reads at ${ratio} to 1`)
+        );
+      } finally {
+        await context.close();
+      }
+    }
+  }
+  assert.deepEqual(weak, [], weak.join('\n'));
 };
 
 /** Hue (0-360), saturation (0-100), and brightness (0-100) of a computed `rgb(...)` color string. */

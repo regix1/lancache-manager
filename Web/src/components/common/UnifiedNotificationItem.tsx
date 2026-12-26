@@ -484,7 +484,7 @@ export const UnifiedNotificationItem = React.memo(function UnifiedNotificationIt
               </Badge>
             )}
             {isWaitingCard && (
-              <span className="notification-card__icon font-mono text-[11px] leading-none font-semibold tracking-[0.08em] uppercase">
+              <span className="text-themed-waiting font-mono text-[11px] leading-none font-semibold tracking-[0.08em] uppercase">
                 {t('status.words.queued')}
               </span>
             )}

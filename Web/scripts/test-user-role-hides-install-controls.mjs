@@ -122,6 +122,7 @@ test('the prefill Utilities menu, which holds only Clear Cache DB, is drawn for 
       MultiSelectDropdown: inert('MultiSelectDropdown'),
       SegmentedControl: inert('SegmentedControl'),
       HelpPopover: inert('HelpPopover'),
+      HeldControl: inert('HeldControl'),
       SectionActionsMenu,
       ActionMenuDangerItem: inert('ActionMenuDangerItem'),
       LoadingSpinner: inert('LoadingSpinner'),

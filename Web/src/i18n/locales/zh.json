@@ -5083,15 +5083,10 @@
       "downloading": "下载中",
       "reconnecting": "重新连接中...",
       "reconnectingMessage": "预填充进行中。正在重新连接以获取当前状态...",
-      "elapsed": "已用时",
-      "preparingOperation": "正在准备预填充操作...",
-      "gameXofN": "第 {{current}} 个游戏，共 {{total}} 个",
-      "etaCurrentGame": "本游戏剩余 {{time}}",
       "etaLessThanSecond": "< 1秒",
       "etaSeconds": "{{seconds}}秒",
       "etaMinutesSeconds": "{{minutes}}分 {{seconds}}秒",
       "etaHoursMinutes": "{{hours}}小时 {{minutes}}分",
-      "failedCount": "（{{count}} 个失败）",
       "canceling": "正在取消..."
     },
     "duration": {

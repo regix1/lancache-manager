@@ -6,7 +6,6 @@ import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
 import { getErrorMessage } from '@utils/error';
 import {
   PREFILL_SERVICES,
-  prefillServiceRecord,
   type GuestPrefillConfigChangedPayload,
   type PrefillServiceConfig
 } from '@components/features/prefill/hooks/prefillServiceConfig';
@@ -15,7 +14,8 @@ import { type GuestPrefillConfigResponse, toGuestPrefillConfig } from './guestPr
 
 /** The install-wide guest thread limits a guest pane shows beside its own, and their read. */
 export interface GuestThreadDefaults {
-  values: Record<GameServiceId, number | null>;
+  /** A service's limit, `null` for no limit; a service whose limit is not read yet has no entry. */
+  values: Partial<Record<GameServiceId, number | null>>;
   error: string | null;
   retrying: boolean;
   retry: () => Promise<void>;
@@ -30,9 +30,7 @@ export interface GuestThreadDefaults {
  */
 export const useGuestThreadDefaults = (guestSessionId: string | null): GuestThreadDefaults => {
   const { on, off, isConnected } = useSignalR();
-  const [values, setValues] = useState<Record<GameServiceId, number | null>>(() =>
-    prefillServiceRecord<number | null>(() => null)
-  );
+  const [values, setValues] = useState<GuestThreadDefaults['values']>({});
   const [error, setError] = useState<string | null>(null);
   // A Retry's read can be replaced by a reconnect read, so the Retry stays busy until the newest
   // read settles.
@@ -67,7 +65,7 @@ export const useGuestThreadDefaults = (guestSessionId: string | null): GuestThre
         (item: { id: GameServiceId; maxThreadCount: number | null }) =>
           !pushedServicesRef.current.has(item.id)
       );
-      setValues((previous: Record<GameServiceId, number | null>) => {
+      setValues((previous: GuestThreadDefaults['values']) => {
         const next = { ...previous };
         for (const item of fresh) next[item.id] = item.maxThreadCount;
         return next;
@@ -101,7 +99,7 @@ export const useGuestThreadDefaults = (guestSessionId: string | null): GuestThre
                 if (!(service.configEventThreadField in event)) return;
                 const threadCount = event[service.configEventThreadField] ?? null;
                 pushedServicesRef.current.add(service.id);
-                setValues((previous: Record<GameServiceId, number | null>) => ({
+                setValues((previous: GuestThreadDefaults['values']) => ({
                   ...previous,
                   [service.id]: threadCount
                 }));

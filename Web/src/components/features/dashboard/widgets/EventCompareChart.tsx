@@ -13,6 +13,7 @@ import {
 } from 'chart.js';
 import { GitCompare } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { useAuth } from '@contexts/useAuth';
 import { useEvents } from '@contexts/useEvents';
 import { useMockMode } from '@contexts/useMockMode';
 import { useSignalR } from '@contexts/SignalRContext/useSignalR';
@@ -83,8 +84,10 @@ const EVENT_COMPARE_EVENTS: readonly SignalREventName[] = [
 const EventCompareChart: React.FC<{ tabControl: React.ReactNode }> = memo(({ tabControl }) => {
   const { t } = useTranslation();
   const themeRevision = useThemeRevision();
-  const { events } = useEvents();
+  const { events, loading: eventsLoading, error: eventsError, refreshEvents } = useEvents();
+  const { isAdmin, sessionType } = useAuth();
   const { mockMode } = useMockMode();
+  const canCreateEvents = isAdmin && sessionType !== 'user' && !mockMode;
   const { getTimeRangeInHours } = useTimeFilter();
   const { on, off, isConnected } = useSignalR();
   const scheduleReload = useTimeoutCallback(REFRESH_DEBOUNCE_MS);
@@ -347,16 +350,25 @@ const EventCompareChart: React.FC<{ tabControl: React.ReactNode }> = memo(({ tab
       </div>
 
       <div className="well-surface dash-line-chart-well">
-        {events.length === 0 ? (
+        {events.length === 0 && eventsError !== null ? (
+          <div className="dash-line-chart-placeholder">
+            <ErrorBlock
+              title={t('events.errors.fetchFailed')}
+              message={eventsError}
+              retryLabel={t('common.retry')}
+              onRetry={refreshEvents}
+            />
+          </div>
+        ) : events.length === 0 && !eventsLoading ? (
           <div className="dash-line-chart-placeholder">
             <EmptyState
               icon={GitCompare}
-              subtitle={t('widgets.eventCompare.noEventsDesc')}
+              subtitle={canCreateEvents ? t('widgets.eventCompare.noEventsDesc') : undefined}
               title={t('widgets.eventCompare.noEventsTitle')}
               variant="panel"
             />
           </div>
-        ) : loading && !hasSeries && loadError === null ? (
+        ) : events.length === 0 || (loading && !hasSeries && loadError === null) ? (
           <div className="dash-line-chart-placeholder">
             <LoadingSpinner size="sm" inline />
             <span>{t('common.loading')}</span>

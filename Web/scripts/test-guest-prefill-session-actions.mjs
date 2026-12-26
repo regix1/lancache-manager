@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
 import { hookStore, turns } from './component-hooks.mjs';
 import { elementsIn, withStubs } from './component-tree.mjs';
-import { failedWith } from './failure-attempt.mjs';
+import { changeFailure, failedWith } from './failure-attempt.mjs';
 import {
   bindLifted,
   collectNodes,
@@ -41,8 +41,8 @@ const pushOrder = {
 const path = 'src/components/features/management/sections/PrefillSessionsSection.tsx';
 const source = parseSource(path, ts.ScriptKind.TSX);
 
-// The title each action shows when its request fails, with the reason under it: a ban in its dialog,
-// the other two in a popup.
+// The title each action shows when its request fails, with the reason under it: in the dialog that
+// asked for it, and for the one session ended without a dialog in a popup.
 const FAILURE_TITLES = {
   handleTerminateSession: 'management.prefillSessions.errors.terminateSession',
   handleTerminateAll: 'management.prefillSessions.errors.terminateAll',
@@ -80,8 +80,12 @@ for (const action of ['handleTerminateSession', 'handleTerminateAll', 'handleBan
           const { error } = value({ sessionId: 'guest-steam', reason: '' });
           return events.push(['error', error.title, error.text]);
         },
+        setTerminateAllError: (update) => {
+          const { title, text } = update(null);
+          events.push(['error', title, text]);
+        },
+        changeFailure,
         failedWith,
-        getErrorMessage: (error) => error.message,
         banConfirm: { sessionId: 'guest-steam', reason: '' },
         ApiError: Error,
         ApiService: {
@@ -90,7 +94,10 @@ for (const action of ['handleTerminateSession', 'handleTerminateAll', 'handleBan
           banPrefillUserBySession: request
         },
         onSuccess: (message) => events.push(['success', message]),
-        onError: (message, error) => events.push(['error', message, error.message]),
+        onError: (message, error) => {
+          assert.equal(action, 'handleTerminateSession', 'a popup repeats what the dialog says');
+          events.push(['error', message, error.message]);
+        },
         isTimeoutError: () => false,
         t: (key) => key,
         loadSessions: async () => {
@@ -212,6 +219,7 @@ const loadSessionsWith = ({
     setLoadingSessions: (value) => state.loading.push(value),
     setSessionsError: (value) => sessionErrors.push(value),
     setSessions: (value) => state.sessions.push(value),
+    setAnsweredFilters: () => undefined,
     setTotalCount: (value) => state.totals.push(value),
     setActiveSessions,
     setCacheRoute: () => undefined,
@@ -871,6 +879,7 @@ const openBanDialog = async () => {
       GAME_SERVICES: [],
       isTimeoutError: (error) => error.name === 'TimeoutError',
       getErrorMessage: (error) => error.message,
+      changeFailure,
       failedWith,
       ApiService: {
         getPrefillSessions: async () => ({ sessions: [], totalCount: 0 }),

@@ -10,6 +10,7 @@
     background-color: var(--theme-input-bg);
     border-color: var(--theme-input-border);
     color: var(--theme-text-primary);
+    text-overflow: ellipsis;
   }
 
   .themed-input::placeholder {
@@ -392,6 +393,26 @@
       width: 100%;
       height: 44px;
       transform: translateY(-50%);
+    }
+
+    /* A switch whose words do not all fit beside each other on a narrow phone takes a second row
+       instead of running past its frame. The 8px between the rows keeps the 44px hit areas of two
+       36px segments off each other. */
+    .line-trend-controls > .segmented-control-container,
+    .rdl-view-switch > .segmented-control-container,
+    .downloads-settings-panel .segmented-control-container {
+      flex-wrap: wrap;
+      row-gap: 0.5rem;
+      height: auto;
+    }
+
+    .line-trend-controls > .segmented-control-container.h-10 > .segmented-control-button,
+    .rdl-view-switch > .segmented-control-container.h-10 > .segmented-control-button {
+      min-height: 2.25rem;
+    }
+
+    .downloads-settings-panel .segmented-control-container.h-8 > .segmented-control-button {
+      min-height: 1.5rem;
     }
   }
 

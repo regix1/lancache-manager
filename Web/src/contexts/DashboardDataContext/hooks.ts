@@ -40,6 +40,7 @@ export const useStats = (): {
   dataStale: boolean;
   failedSections: { cache: boolean; clients: boolean; services: boolean; dashboard: boolean };
   batchFailed: boolean;
+  rangeFetching: boolean;
   batchRetrying: boolean;
   retryBatch: () => Promise<void>;
   refreshStats: (forceRefresh?: boolean) => Promise<void>;
@@ -72,6 +73,7 @@ export const useStats = (): {
     dataStale: context.dataStale && !batchFailed,
     failedSections,
     batchFailed,
+    rangeFetching: context.rangeFetching,
     batchRetrying: context.batchRetrying,
     retryBatch: context.retryBatch,
     refreshStats: context.refreshData,

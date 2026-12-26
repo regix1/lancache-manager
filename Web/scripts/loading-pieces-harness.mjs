@@ -293,6 +293,39 @@ export const loadedBatch = () => ({
   }
 });
 
+/** The filled app of `loadedBatch` while `events` run. */
+export const whileRunning = (events) => ({
+  ...loadedBatch(),
+  '/api/events': events,
+  '/api/events/active': events
+});
+
+/** The memory page's figures. */
+export const memoryStats = {
+  totalSystemMemoryMB: 16384,
+  totalSystemMemoryGB: 16,
+  workingSetMB: 512,
+  workingSetGB: 0.5,
+  managedMB: 256,
+  managedGB: 0.25,
+  unmanagedMB: 256,
+  unmanagedGB: 0.25,
+  totalAllocatedMB: 1024,
+  totalAllocatedGB: 1,
+  heapSizeMB: 300,
+  heapSizeGB: 0.29,
+  committedMB: 600,
+  committedGB: 0.59,
+  fragmentedMB: 10,
+  fragmentedGB: 0.01,
+  threadCount: 40,
+  handleCount: 900,
+  gen0Collections: 10,
+  gen1Collections: 5,
+  gen2Collections: 1,
+  timestamp: '2026-12-07T12:00:00Z'
+};
+
 /** Opens `state` and leaves it loading; null when the app never showed it. */
 export const reach = async (browser, state, width) => {
   const held = heldServer(state.stub, {

@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { SectionErrorChip, SectionHeaderChip } from '@components/ui/SectionHeaderActions';
 import { Button } from '@components/ui/Button';
 import { ErrorBlock } from '@components/ui/ErrorBlock';
+import { HeldControl } from '@components/ui/HeldControl';
 import { HeldHeight } from '@components/ui/HeldHeight';
 import { HelpPopover, HelpSection, HelpNote, HelpDefinition } from '@components/ui/HelpPopover';
 import { EnhancedDropdown, type DropdownOption } from '@components/ui/EnhancedDropdown';
@@ -472,21 +473,23 @@ const GrafanaEndpoints: React.FC = () => {
                 label={t('management.grafana.dataRefreshRate')}
                 className="block"
               >
-                <EnhancedDropdown
-                  variant="button"
-                  className={`w-full ${POLLING_DROPDOWN_WIDTH}`}
-                  options={dataRefreshOptions}
-                  value={dataRefreshRate}
-                  onChange={handleDataRefreshChange}
-                  disabled={mockMode}
-                  placeholder={t('management.grafana.placeholders.selectRate')}
-                  dropdownWidth="w-56"
-                  alignRight={true}
-                  dropdownTitle={t('management.grafana.dataRefreshRate')}
-                  footerNote={t('management.grafana.dataRefreshFooter')}
-                  footerIcon={Lightbulb}
-                  cleanStyle={true}
-                />
+                <HeldControl ready={loaded} className="flex-1">
+                  <EnhancedDropdown
+                    variant="button"
+                    className={`w-full ${POLLING_DROPDOWN_WIDTH}`}
+                    options={dataRefreshOptions}
+                    value={dataRefreshRate}
+                    onChange={handleDataRefreshChange}
+                    disabled={mockMode}
+                    placeholder={t('management.grafana.placeholders.selectRate')}
+                    dropdownWidth="w-56"
+                    alignRight={true}
+                    dropdownTitle={t('management.grafana.dataRefreshRate')}
+                    footerNote={t('management.grafana.dataRefreshFooter')}
+                    footerIcon={Lightbulb}
+                    cleanStyle={true}
+                  />
+                </HeldControl>
               </DisabledActionGate>
             </div>
           </div>
@@ -542,21 +545,23 @@ const GrafanaEndpoints: React.FC = () => {
                 label={t('management.grafana.topGames')}
                 className="block"
               >
-                <EnhancedDropdown
-                  variant="button"
-                  className={`w-full ${POLLING_DROPDOWN_WIDTH}`}
-                  options={topGameOptions}
-                  value={topGames}
-                  onChange={handleTopGamesChange}
-                  disabled={mockMode}
-                  placeholder={t('management.grafana.placeholders.selectGameCount')}
-                  dropdownWidth="w-56"
-                  alignRight={true}
-                  dropdownTitle={t('management.grafana.topGames')}
-                  footerNote={t('management.grafana.topGamesFooter')}
-                  footerIcon={Lightbulb}
-                  cleanStyle={true}
-                />
+                <HeldControl ready={loaded} className="flex-1">
+                  <EnhancedDropdown
+                    variant="button"
+                    className={`w-full ${POLLING_DROPDOWN_WIDTH}`}
+                    options={topGameOptions}
+                    value={topGames}
+                    onChange={handleTopGamesChange}
+                    disabled={mockMode}
+                    placeholder={t('management.grafana.placeholders.selectGameCount')}
+                    dropdownWidth="w-56"
+                    alignRight={true}
+                    dropdownTitle={t('management.grafana.topGames')}
+                    footerNote={t('management.grafana.topGamesFooter')}
+                    footerIcon={Lightbulb}
+                    cleanStyle={true}
+                  />
+                </HeldControl>
               </DisabledActionGate>
             </div>
           </div>
@@ -564,7 +569,7 @@ const GrafanaEndpoints: React.FC = () => {
       </div>
 
       {/* Stale data warning - shown when scrape is faster than refresh */}
-      {parseInt(scrapeInterval) < parseInt(dataRefreshRate) && (
+      {loaded && parseInt(scrapeInterval) < parseInt(dataRefreshRate) && (
         <p className="text-xs mt-2 px-3 flex items-center gap-1.5 text-themed-warning">
           <Lightbulb className="w-3 h-3 flex-shrink-0 icon-warning" />
           {t('management.grafana.staleDataWarning')}
@@ -630,7 +635,7 @@ const GrafanaEndpoints: React.FC = () => {
             <p className="text-sm font-medium text-themed-primary mb-2">
               {t('management.grafana.queryExamples')}
             </p>
-            <div className="space-y-2">
+            <div className="space-y-2 break-words">
               <div className="bg-themed-secondary p-2 rounded">
                 <p className="text-[10px] text-themed-muted mb-1">
                   # {t('management.grafana.queries.hitRate')}

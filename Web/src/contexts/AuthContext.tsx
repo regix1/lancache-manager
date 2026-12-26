@@ -30,7 +30,6 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
   const [accountMode, setAccountMode] = useState<AccountMode>('apiKeyPassword');
   const [authenticationSetupRequired, setAuthenticationSetupRequired] = useState(false);
   const [signInModeFromEnvironment, setSignInModeFromEnvironment] = useState(false);
-  const [oidcDisplayName, setOidcDisplayName] = useState<string | null>(null);
   const [oidcPending, setOidcPending] = useState(false);
   const [ownerOidcEnabled, setOwnerOidcEnabled] = useState(false);
   const [ownerPasswordEnabled, setOwnerPasswordEnabled] = useState(false);
@@ -123,8 +122,6 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
       setAccountMode(data.accountMode ?? 'apiKeyPassword');
       setAuthenticationSetupRequired(data.authenticationSetupRequired === true);
       setSignInModeFromEnvironment(data.signInModeFromEnvironment === true);
-      // A login set up from the environment can carry a blank name (`SignInEnvironment.cs`).
-      setOidcDisplayName(data.oidcDisplayName?.trim() ? data.oidcDisplayName : null);
       setOidcPending(data.oidcPending === true);
       setOwnerOidcEnabled(data.ownerOidcEnabled === true);
       setOwnerPasswordEnabled(data.ownerPasswordEnabled === true);
@@ -486,7 +483,6 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
         accountMode,
         authenticationSetupRequired,
         signInModeFromEnvironment,
-        oidcDisplayName,
         oidcPending,
         ownerOidcEnabled,
         ownerPasswordEnabled,

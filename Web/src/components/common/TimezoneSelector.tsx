@@ -2,6 +2,8 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Clock } from 'lucide-react';
 import { EnhancedDropdown } from '@components/ui/EnhancedDropdown';
+import { FailedReadButton } from '@components/ui/FailedReadButton';
+import { HeldControl } from '@components/ui/HeldControl';
 import {
   getTimeFormatOptions,
   timezoneSelectorKeys
@@ -26,7 +28,7 @@ interface TimezoneSelectorProps {
 
 const TimezoneSelector: React.FC<TimezoneSelectorProps> = ({ iconOnly = false }) => {
   const { t } = useTranslation();
-  const { currentPreferences } = useSessionPreferences();
+  const { currentPreferences, unread, error, resyncPreferences } = useSessionPreferences();
   const {
     useLocalTimezone,
     useUtcTimezone,
@@ -35,7 +37,11 @@ const TimezoneSelector: React.FC<TimezoneSelectorProps> = ({ iconOnly = false })
     dropPendingTimeSetting
   } = useTimezone();
   const { authMode } = useAuth();
-  const { prefs: guestDefaults, loading: loadingDefaults } = useDefaultGuestPreferences();
+  const {
+    prefs: guestDefaults,
+    loading: loadingDefaults,
+    error: guestDefaultsError
+  } = useDefaultGuestPreferences();
   const { notifyError } = useErrorHandler();
   const [tick, setTick] = useState(0);
   const hasAutoSwitched = useRef(false);
@@ -142,36 +148,44 @@ const TimezoneSelector: React.FC<TimezoneSelectorProps> = ({ iconOnly = false })
 
   const options = getTimeFormatOptions(t, timezoneSelectorKeys);
 
-  const adminDefault = isGuest ? getAdminDefault() : null;
+  // Until the guest defaults are read, no clock is marked as the default.
+  const adminDefault =
+    isGuest && !loadingDefaults && !guestDefaultsError ? getAdminDefault() : null;
   const effectiveAllowedFormats = getEffectiveAllowedFormats();
 
+  if (unread && error !== null) {
+    return <FailedReadButton error={error} onRetry={resyncPreferences} iconOnly={iconOnly} />;
+  }
+
   return (
-    <EnhancedDropdown
-      options={options.map((opt) => {
-        const isAllowed =
-          effectiveAllowedFormats.length === 0 || effectiveAllowedFormats.includes(opt.value);
-        return {
-          ...opt,
-          label:
-            opt.value === adminDefault
-              ? `${opt.label} (${t('common.timezoneSelector.defaultLabel')})`
-              : opt.label,
-          // A grayed row that still describes its clock face reads as broken. The row the reader
-          // cannot pick says why instead.
-          description: isAllowed ? opt.description : t('common.timezoneSelector.notAllowed'),
-          disabled: !isAllowed
-        };
-      })}
-      value={getCurrentValue()}
-      onChange={handleTimeSettingChange}
-      customTriggerLabel={currentTime}
-      iconOnly={iconOnly}
-      triggerIcon={Clock}
-      triggerAriaLabel={t('common.timezoneSelector.title')}
-      dropdownWidth="w-72"
-      alignRight={true}
-      maxHeight="400px"
-    />
+    <HeldControl ready={!unread}>
+      <EnhancedDropdown
+        options={options.map((opt) => {
+          const isAllowed =
+            effectiveAllowedFormats.length === 0 || effectiveAllowedFormats.includes(opt.value);
+          return {
+            ...opt,
+            label:
+              opt.value === adminDefault
+                ? `${opt.label} (${t('common.timezoneSelector.defaultLabel')})`
+                : opt.label,
+            // A grayed row that still describes its clock face reads as broken. The row the reader
+            // cannot pick says why instead.
+            description: isAllowed ? opt.description : t('common.timezoneSelector.notAllowed'),
+            disabled: !isAllowed
+          };
+        })}
+        value={getCurrentValue()}
+        onChange={handleTimeSettingChange}
+        customTriggerLabel={currentTime}
+        iconOnly={iconOnly}
+        triggerIcon={Clock}
+        triggerAriaLabel={t('common.timezoneSelector.title')}
+        dropdownWidth="w-72"
+        alignRight={true}
+        maxHeight="400px"
+      />
+    </HeldControl>
   );
 };
 

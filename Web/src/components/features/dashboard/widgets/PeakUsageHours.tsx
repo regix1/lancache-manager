@@ -2,9 +2,10 @@ import React, { useMemo, memo, useState } from 'react';
 import { Clock } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { formatBytes, formatCount } from '@utils/formatters';
-import { type HourlyActivityItem, type HourlyActivityResponse } from '../../../../types';
+import { type HourlyActivityItem } from '../../../../types';
 import { Tooltip } from '@components/ui/Tooltip';
 import { HelpPopover, HelpSection, HelpNote, HelpDefinition } from '@components/ui/HelpPopover';
+import { useTimeFilter } from '@contexts/useTimeFilter';
 import { useTimezone } from '@contexts/useTimezone';
 import { useHourlyActivity, useStats } from '@contexts/DashboardDataContext/hooks';
 import {
@@ -40,22 +41,18 @@ interface PeakUsageHoursProps {
  * read on the reader's clock, because a calendar day begins at a different moment in another zone.
  */
 function todayOverlapsPeriod(
-  hourlyActivity: HourlyActivityResponse | null,
+  periodStart: number | undefined,
+  periodEnd: number | undefined,
   viewerZone: string
 ): boolean {
-  if (!hourlyActivity) return true; // Assume yes while loading
-
-  if (!hourlyActivity.periodStart && !hourlyActivity.periodEnd) return true;
+  if (!periodStart && !periodEnd) return true;
 
   const now = Math.floor(Date.now() / 1000);
   const today = getDayBoundsInTimezone(new Date(), viewerZone);
   const todayStart = Math.floor(today.start.getTime() / 1000);
   const todayEnd = Math.floor(today.end.getTime() / 1000);
 
-  const periodStart = hourlyActivity.periodStart ?? 0;
-  const periodEnd = hourlyActivity.periodEnd ?? now;
-
-  return todayStart <= periodEnd && todayEnd >= periodStart;
+  return todayStart <= (periodEnd ?? now) && todayEnd >= (periodStart ?? 0);
 }
 
 function PeakUsageHourAxis({
@@ -84,20 +81,6 @@ function PeakUsageHourAxis({
   );
 }
 
-function PeakUsageAxisSkeleton({ position }: { position?: 'first' | 'second' }) {
-  return (
-    <div className={`peak-usage-hour-axis${position ? ` peak-usage-hour-axis--${position}` : ''}`}>
-      {Array.from({ length: PEAK_USAGE_ROW_HOURS }, (_, column) =>
-        isPeakUsageAxisColumn(column) ? (
-          <div key={column} className="peak-usage-skeleton-axis-tick skeleton-shimmer" />
-        ) : (
-          <span key={column} />
-        )
-      )}
-    </div>
-  );
-}
-
 /**
  * Widget showing download activity by hour of day
  * Displays a heatmap-style visualization with clear Peak and Now indicators
@@ -113,17 +96,35 @@ const PeakUsageHours: React.FC<PeakUsageHoursProps> = memo(({ glassmorphism = fa
   const [metric, setMetric] = useState<PeakUsageMetric>('bytes');
 
   // Consume hourly activity data from batched context
-  const { hourlyActivity: displayData, loading, error, failed } = useHourlyActivity();
+  const { hourlyActivity, loading, error, failed } = useHourlyActivity();
   const loadError = failed ? error : null;
   // A batch whose every section failed has one box at the top of the Dashboard instead.
-  const { batchFailed, batchRetrying, retryBatch } = useStats();
+  const { batchFailed, rangeFetching, batchRetrying, retryBatch } = useStats();
+  // Buckets carry an hour number even when nothing was recorded, so a length check never fires.
+  // Bytes count too: a range can hold only the tail of a download that began before it, which
+  // arrives as served bytes with no download count.
+  const hasHourlyActivity =
+    hourlyActivity !== null &&
+    hourlyActivity.hours.some((h) => h.downloads > 0 || h.bytesServed > 0);
+  // An empty answer belongs to the range before the one being read, so it counts as not read.
+  const displayData = rangeFetching && !hasHourlyActivity ? null : hourlyActivity;
 
   const viewerZone = getEffectiveTimezone();
+
+  // Before the read answers, the chosen range already says which hours the answer will cover, so
+  // the waiting card draws the marks and readings the loaded one will have.
+  const { getTimeRangeParams } = useTimeFilter();
+  const chosenRange = getTimeRangeParams();
+  const periodStart = displayData ? displayData.periodStart : chosenRange.startTime;
+  const periodEnd = displayData ? displayData.periodEnd : chosenRange.endTime;
+  const isFiltered = displayData
+    ? displayData.period === 'filtered'
+    : chosenRange.startTime !== undefined;
 
   // Both are recomputed every render rather than memoized: in a memo keyed on the response they
   // freeze on the day the page loaded, and a page left open past midnight marks the wrong hour.
   const currentHour = getCurrentHour();
-  const isTodayInRange = todayOverlapsPeriod(displayData, viewerZone);
+  const isTodayInRange = todayOverlapsPeriod(periodStart, periodEnd, viewerZone);
 
   // Determine if we should show averages (multi-day period)
   const daysInPeriod = displayData?.daysInPeriod ?? 1;
@@ -150,9 +151,7 @@ const PeakUsageHours: React.FC<PeakUsageHoursProps> = memo(({ glassmorphism = fa
 
   // Which hours of the day the range reached, or null when every cell on the grid was measured.
   const measuredWindow = useMemo((): { seconds: number; hours: Set<number> } | null => {
-    if (!displayData || displayData.period !== 'filtered') return null;
-    const { periodStart, periodEnd } = displayData;
-    if (periodStart == null || periodEnd == null) return null;
+    if (!isFiltered || periodStart == null || periodEnd == null) return null;
     // 86_400 seconds is a full turn of the clock, so every hour of the day is inside the range.
     const seconds = periodEnd - periodStart;
     if (seconds >= 86_400) return null;
@@ -164,12 +163,9 @@ const PeakUsageHours: React.FC<PeakUsageHoursProps> = memo(({ glassmorphism = fa
     // The step above lands on the range's last hour only when the range ends on an hour boundary.
     hours.add(getTimeInTimezone(new Date((periodEnd - 1) * 1000), viewerZone).hour);
     return { seconds, hours };
-  }, [displayData, viewerZone]);
+  }, [isFiltered, periodStart, periodEnd, viewerZone]);
 
-  // Buckets carry an hour number even when nothing was recorded, so a length check never fires.
-  // Bytes count too: a range can hold only the tail of a download that began before it, which
-  // arrives as served bytes with no download count.
-  const hasHourlyActivity = hourlyData.some((h) => h.downloads > 0 || h.bytesServed > 0);
+  const hasFigures = displayData !== null && hasHourlyActivity;
   const totalDownloads = displayData?.totalDownloads ?? 0;
 
   // Calculate total bytes served across all hours
@@ -182,7 +178,7 @@ const PeakUsageHours: React.FC<PeakUsageHoursProps> = memo(({ glassmorphism = fa
   // A range of 3_600 seconds measured a single hour however it straddles the clock, so crowning it
   // would rank that hour against 23 cells nothing was measured in.
   const hasBusiestHour =
-    metricTotal > 0 && (measuredWindow === null || measuredWindow.seconds > 3_600);
+    (!hasFigures || metricTotal > 0) && (measuredWindow === null || measuredWindow.seconds > 3_600);
 
   const marksCurrentHour =
     isTodayInRange && (measuredWindow === null || measuredWindow.hours.has(currentHour));
@@ -235,134 +231,26 @@ const PeakUsageHours: React.FC<PeakUsageHoursProps> = memo(({ glassmorphism = fa
     }
   };
 
-  const skeleton = (
-    <div className="peak-usage-skeleton">
-      {/* Period totals bar */}
-      <div className="peak-usage-skeleton-bar skeleton-shimmer" />
-
-      {/* Two stat cards */}
-      <div className="peak-usage-skeleton-cards">
-        <div className="peak-usage-skeleton-card">
-          <div className="peak-usage-skeleton-card-label skeleton-shimmer" />
-          <div className="peak-usage-skeleton-card-value skeleton-shimmer" />
-        </div>
-        <div className="peak-usage-skeleton-card">
-          <div className="peak-usage-skeleton-card-label skeleton-shimmer" />
-          <div className="peak-usage-skeleton-card-value skeleton-shimmer" />
-        </div>
-      </div>
-
-      {/* Heatmap grid */}
-      <div
-        className={`peak-usage-heatmap-block${use24HourFormat ? ' peak-usage-heatmap-block--24hour' : ''}`}
-      >
-        {use24HourFormat ? (
-          <PeakUsageAxisSkeleton position="first" />
-        ) : (
-          <div className="peak-usage-skeleton-row-label peak-usage-skeleton-row-label--am skeleton-shimmer" />
-        )}
-        <div className="peak-usage-heatmap peak-usage-heatmap--am">
-          {Array.from({ length: PEAK_USAGE_ROW_HOURS }).map((_, i) => (
-            <div key={`am-${i}`} className="peak-usage-skeleton-cell skeleton-shimmer" />
-          ))}
-        </div>
-        {use24HourFormat ? null : (
-          <div className="peak-usage-skeleton-row-label peak-usage-skeleton-row-label--pm skeleton-shimmer" />
-        )}
-        <div className="peak-usage-heatmap peak-usage-heatmap--pm">
-          {Array.from({ length: PEAK_USAGE_ROW_HOURS }).map((_, i) => (
-            <div key={`pm-${i}`} className="peak-usage-skeleton-cell skeleton-shimmer" />
-          ))}
-        </div>
-        <PeakUsageAxisSkeleton position={use24HourFormat ? 'second' : undefined} />
-      </div>
-
-      {/* Legend */}
-      <div className="peak-usage-skeleton-legend">
-        <div className="peak-usage-skeleton-legend-item skeleton-shimmer" />
-        <div className="peak-usage-skeleton-legend-item skeleton-shimmer" />
-        <div className="peak-usage-skeleton-legend-item skeleton-shimmer" />
-      </div>
-    </div>
-  );
-
-  // Loading state — skeleton only on initial load (no prior data); SWR refetch keeps existing chart
-  if (loading && !displayData) {
-    return (
-      <WidgetPanel glass={glassmorphism}>
-        <div className="flex items-center gap-2 mb-3">
-          <h3 className="dash-panel-title">{t('widgets.peakUsageHours.title')}</h3>
-        </div>
-        {skeleton}
-        {badge ? <div className="dash-range-footer">{badge}</div> : null}
-      </WidgetPanel>
-    );
-  }
-
-  // Error state with nothing to draw — the whole fetch failed, or only this section's query did
-  if (loadError !== null && (!displayData || !hasHourlyActivity)) {
-    return (
-      <WidgetPanel glass={glassmorphism}>
-        <div className="flex items-center gap-2 mb-3">
-          <h3 className="dash-panel-title">{t('widgets.peakUsageHours.title')}</h3>
-        </div>
-        <HeldHeight loading={skeleton}>
-          {batchFailed ? (
-            <div className="well-surface dash-well mb-4 p-3 flex-1 flex flex-col">
-              <EmptyState
-                variant="panel"
-                icon={Clock}
-                title={t('widgets.peakUsageHours.loadFailed')}
-              />
-            </div>
-          ) : (
-            <ErrorBlock
-              title={t('widgets.peakUsageHours.loadFailed')}
-              message={loadError}
-              retryLabel={t('common.retry')}
-              onRetry={retryBatch}
-              retrying={batchRetrying}
-            />
-          )}
-        </HeldHeight>
-        {badge ? <div className="dash-range-footer">{badge}</div> : null}
-      </WidgetPanel>
-    );
-  }
-
-  // Empty state — nothing recorded, and equally totals that arrived without their hourly buckets
-  if (!displayData || !hasHourlyActivity) {
-    return (
-      <WidgetPanel glass={glassmorphism}>
-        <div className="flex items-center gap-2 mb-3">
-          <h3 className="dash-panel-title">{t('widgets.peakUsageHours.title')}</h3>
-        </div>
-        <HeldHeight loading={skeleton}>
-          <div className="well-surface dash-well mb-4 p-3 flex-1 flex flex-col">
-            <EmptyState
-              variant="panel"
-              icon={Clock}
-              title={t('widgets.peakUsageHours.noDataTitle')}
-              subtitle={t('widgets.peakUsageHours.noDataAvailable')}
-            />
-          </div>
-        </HeldHeight>
-        {badge ? <div className="dash-range-footer">{badge}</div> : null}
-      </WidgetPanel>
-    );
-  }
-
   // The response carries a peak hour, but it is always the one that served the most bytes, so it
   // cannot answer for the downloads view. Both are read off the same buckets the grid draws, and
-  // keeping the first of any tie matches what the server does for the bytes case.
-  const peakHour = hourlyData.reduce(
-    (busiest, hour) =>
-      hourlyMetricValue(hour, metric) > hourlyMetricValue(busiest, metric) ? hour : busiest,
-    hourlyData[0]
-  ).hour;
-  const peakTimeOfDay = getTimeOfDayLabel(peakHour);
+  // keeping the first of any tie matches what the server does for the bytes case. Null while there
+  // are no figures to read it from.
+  const peakHour = hasFigures
+    ? hourlyData.reduce((busiest, hour) =>
+        hourlyMetricValue(hour, metric) > hourlyMetricValue(busiest, metric) ? hour : busiest
+      ).hour
+    : null;
+  // Stands for one figure that is not read yet, as high as the text it stands for.
+  const valueBar = (
+    <span>
+      <span className="text-skeleton skeleton-shimmer w-16" />
+    </span>
+  );
 
   const renderHourCell = (hour: number) => {
+    if (!hasFigures) {
+      return <div key={hour} className="w-full h-6 rounded skeleton-shimmer" />;
+    }
     const hourData = hourlyByHour.get(hour);
     if (!hourData || (measuredWindow !== null && !measuredWindow.hours.has(hour))) {
       // An idle fill would read as an hour that was watched and stayed quiet.
@@ -434,91 +322,47 @@ const PeakUsageHours: React.FC<PeakUsageHoursProps> = memo(({ glassmorphism = fa
     );
   };
 
-  return (
-    <WidgetPanel glass={glassmorphism}>
-      {/* Header */}
-      {/* The heading gets a row to itself; the period line and the metric picker share the row
-          under it, so the title is never squeezed against a control. */}
-      <div className="mb-4">
-        <div className="flex items-center gap-2 min-w-0">
-          <h3 className="dash-panel-title">{t('widgets.peakUsageHours.title')}</h3>
-          {loading && <LoadingSpinner size="xs" inline />}
-          <HelpPopover width={320} aria-label={t('common.help')}>
-            <HelpSection title={t('widgets.peakUsageHours.help.aboutTitle')}>
-              {t('widgets.peakUsageHours.description')}
-            </HelpSection>
-            <HelpSection title={t('widgets.peakUsageHours.help.termsTitle')} variant="subtle">
-              <HelpDefinition
-                items={[
-                  {
-                    term: t('widgets.peakUsageHours.dataPeriod.term'),
-                    description: isMultiDayPeriod
-                      ? t('widgets.peakUsageHours.dataPeriod.multiDay', { days: daysInPeriod })
-                      : t('widgets.peakUsageHours.dataPeriod.singleDay')
-                  },
-                  ...(hasBusiestHour
-                    ? [
-                        {
-                          term: t('widgets.peakUsageHours.peakHour.term'),
-                          description: isMultiDayPeriod
-                            ? t('widgets.peakUsageHours.peakHour.multiDay')
-                            : t('widgets.peakUsageHours.peakHour.singleDay')
-                        }
-                      ]
-                    : []),
-                  ...(marksCurrentHour
-                    ? [
-                        {
-                          term: t('widgets.peakUsageHours.currentHour.term'),
-                          description: isMultiDayPeriod
-                            ? t('widgets.peakUsageHours.currentHour.multiDay')
-                            : t('widgets.peakUsageHours.currentHour.singleDay')
-                        }
-                      ]
-                    : [])
-                ]}
-              />
-            </HelpSection>
-            <HelpNote type="info">
-              {metric === 'bytes'
-                ? t('widgets.peakUsageHours.heatmapNoteBytes')
-                : t('widgets.peakUsageHours.heatmapNoteDownloads')}
-            </HelpNote>
-          </HelpPopover>
-        </div>
-        {/* The period line and the picker share this row; on phones the line takes the row's whole
-            width and the picker wraps under it, so the line is never squeezed. It renders even with
-            nothing to say about the period, because the picker still has to land somewhere. */}
-        <div className="peak-usage-period-row flex items-center justify-between gap-2 mt-2">
-          <div className="peak-usage-summary flex items-center gap-2 text-xs text-themed-muted min-w-0">
-            {isMultiDayPeriod && (
-              <span>{t('widgets.peakUsageHours.days', { count: daysInPeriod })}</span>
-            )}
-            {isMultiDayPeriod && hasBusiestHour && <span>·</span>}
-            {hasBusiestHour && (
-              <>
-                <span>{t('widgets.peakUsageHours.mostActive')}</span>
-                <span className="font-medium text-themed-warning">{peakTimeOfDay}</span>
-              </>
-            )}
-          </div>
-          <EnhancedDropdown
-            options={[
-              { value: 'bytes', label: t('widgets.peakUsageHours.metric.bytes') },
-              { value: 'downloads', label: t('widgets.peakUsageHours.metric.downloads') }
-            ]}
-            value={metric}
-            onChange={(next: string) => setMetric(next as PeakUsageMetric)}
-            size="sm"
-            variant="button"
-            alignRight
-            triggerAriaLabel={t('widgets.peakUsageHours.metric.label')}
-            className="peak-usage-metric-select"
-          />
-        </div>
+  // The card's two parts under its title. Without figures they are the same with bars in the
+  // figures' places: drawn so while the first read is out, and hidden behind a failure or an empty
+  // text, whose card then has the loaded height too.
+  // The period line and the picker share this row; on phones the line takes the row's whole width
+  // and the picker wraps under it, so the line is never squeezed. It renders even with nothing to
+  // say about the period, because the picker still has to land somewhere.
+  const periodRow = (
+    <div className="peak-usage-period-row flex items-center justify-between gap-2 mt-2">
+      <div className="peak-usage-summary flex items-center gap-2 text-xs text-themed-muted min-w-0">
+        {isMultiDayPeriod && (
+          <span>{t('widgets.peakUsageHours.days', { count: daysInPeriod })}</span>
+        )}
+        {isMultiDayPeriod && hasBusiestHour && <span>·</span>}
+        {hasBusiestHour &&
+          (peakHour === null ? (
+            valueBar
+          ) : (
+            <>
+              <span>{t('widgets.peakUsageHours.mostActive')}</span>
+              <span className="font-medium text-themed-warning">{getTimeOfDayLabel(peakHour)}</span>
+            </>
+          ))}
       </div>
-
-      {loadError !== null && !batchFailed && (
+      <EnhancedDropdown
+        options={[
+          { value: 'bytes', label: t('widgets.peakUsageHours.metric.bytes') },
+          { value: 'downloads', label: t('widgets.peakUsageHours.metric.downloads') }
+        ]}
+        value={metric}
+        onChange={(next: string) => setMetric(next as PeakUsageMetric)}
+        size="sm"
+        variant="button"
+        alignRight
+        triggerAriaLabel={t('widgets.peakUsageHours.metric.label')}
+        className="peak-usage-metric-select"
+      />
+    </div>
+  );
+  const chart = (
+    <>
+      {hasFigures && loadError !== null && !batchFailed && (
         <ErrorBlock
           className="mb-3"
           title={t('widgets.peakUsageHours.loadFailed')}
@@ -602,7 +446,9 @@ const PeakUsageHours: React.FC<PeakUsageHoursProps> = memo(({ glassmorphism = fa
       <div className="dash-readout dash-readout--footer">
         {hasBusiestHour && (
           <div className="dash-readout-item">
-            <div className="dash-readout-value is-warning">{formatHour(peakHour)}</div>
+            <div className="dash-readout-value is-warning">
+              {peakHour === null ? valueBar : formatHour(peakHour)}
+            </div>
             <div className="caps-label caps-label--wide dash-readout-label">
               {t('widgets.peakUsageHours.busiestHour')}
             </div>
@@ -617,18 +463,127 @@ const PeakUsageHours: React.FC<PeakUsageHoursProps> = memo(({ glassmorphism = fa
           </div>
         )}
         <div className="dash-readout-item">
-          <div className="dash-readout-value">{formatCount(totalDownloads)}</div>
+          <div className="dash-readout-value">
+            {hasFigures ? formatCount(totalDownloads) : valueBar}
+          </div>
           <div className="caps-label caps-label--wide dash-readout-label">
             {t('widgets.peakUsageHours.downloads')}
           </div>
         </div>
         <div className="dash-readout-item">
-          <div className="dash-readout-value">{formatBytes(totalBytesServed)}</div>
+          <div className="dash-readout-value">
+            {hasFigures ? formatBytes(totalBytesServed) : valueBar}
+          </div>
           <div className="caps-label caps-label--wide dash-readout-label">
             {t('widgets.peakUsageHours.dataServed')}
           </div>
         </div>
       </div>
+    </>
+  );
+
+  // The first read or a new range's is out, or the figures are here. Otherwise the read failed, or
+  // it found nothing recorded in the range; equally totals that arrived without hourly buckets.
+  const drawsChart =
+    hasFigures || ((loading || (rangeFetching && loadError === null)) && !displayData);
+
+  return (
+    <WidgetPanel glass={glassmorphism}>
+      {/* The heading gets a row to itself; the period line and the metric picker share the row
+          under it, so the title is never squeezed against a control. */}
+      <div className={drawsChart ? 'mb-4' : undefined}>
+        <div className="flex items-center gap-2 min-w-0">
+          <h3 className="dash-panel-title">{t('widgets.peakUsageHours.title')}</h3>
+          {loading && hasFigures && <LoadingSpinner size="xs" inline />}
+          <HelpPopover width={320} aria-label={t('common.help')}>
+            <HelpSection title={t('widgets.peakUsageHours.help.aboutTitle')}>
+              {t('widgets.peakUsageHours.description')}
+            </HelpSection>
+            <HelpSection title={t('widgets.peakUsageHours.help.termsTitle')} variant="subtle">
+              <HelpDefinition
+                items={[
+                  ...(hasFigures
+                    ? [
+                        {
+                          term: t('widgets.peakUsageHours.dataPeriod.term'),
+                          description: isMultiDayPeriod
+                            ? t('widgets.peakUsageHours.dataPeriod.multiDay', {
+                                days: daysInPeriod
+                              })
+                            : t('widgets.peakUsageHours.dataPeriod.singleDay')
+                        }
+                      ]
+                    : []),
+                  ...(hasBusiestHour
+                    ? [
+                        {
+                          term: t('widgets.peakUsageHours.peakHour.term'),
+                          description: isMultiDayPeriod
+                            ? t('widgets.peakUsageHours.peakHour.multiDay')
+                            : t('widgets.peakUsageHours.peakHour.singleDay')
+                        }
+                      ]
+                    : []),
+                  ...(marksCurrentHour
+                    ? [
+                        {
+                          term: t('widgets.peakUsageHours.currentHour.term'),
+                          description: isMultiDayPeriod
+                            ? t('widgets.peakUsageHours.currentHour.multiDay')
+                            : t('widgets.peakUsageHours.currentHour.singleDay')
+                        }
+                      ]
+                    : [])
+                ]}
+              />
+            </HelpSection>
+            <HelpNote type="info">
+              {metric === 'bytes'
+                ? t('widgets.peakUsageHours.heatmapNoteBytes')
+                : t('widgets.peakUsageHours.heatmapNoteDownloads')}
+            </HelpNote>
+          </HelpPopover>
+        </div>
+        {drawsChart && periodRow}
+      </div>
+
+      {drawsChart ? (
+        chart
+      ) : (
+        <HeldHeight
+          loading={
+            <div className="flex flex-col h-full">
+              <div className="mb-4">{periodRow}</div>
+              {chart}
+            </div>
+          }
+        >
+          {loadError !== null && !batchFailed ? (
+            <ErrorBlock
+              title={t('widgets.peakUsageHours.loadFailed')}
+              message={loadError}
+              retryLabel={t('common.retry')}
+              onRetry={retryBatch}
+              retrying={batchRetrying}
+            />
+          ) : (
+            <div className="well-surface dash-well mt-3 mb-4 p-3 flex-1 flex flex-col">
+              <EmptyState
+                variant="panel"
+                icon={Clock}
+                title={
+                  loadError !== null
+                    ? t('widgets.peakUsageHours.loadFailed')
+                    : t('widgets.peakUsageHours.noDataTitle')
+                }
+                subtitle={
+                  loadError !== null ? undefined : t('widgets.peakUsageHours.noDataAvailable')
+                }
+              />
+            </div>
+          )}
+        </HeldHeight>
+      )}
       {badge ? <div className="dash-range-footer dash-range-footer--seamless">{badge}</div> : null}
     </WidgetPanel>
   );

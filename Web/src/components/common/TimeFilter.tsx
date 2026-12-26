@@ -452,7 +452,7 @@ const TimeFilter: React.FC<TimeFilterProps> = ({ iconOnly = false }) => {
                               e.stopPropagation();
                               clearEventFilter();
                             }}
-                            className="text-xs px-1.5 py-0.5 rounded hover:opacity-80 transition-opacity text-[var(--theme-primary)] bg-[var(--theme-primary-muted)]"
+                            className="text-xs px-1.5 py-0.5 rounded hover:opacity-80 transition-opacity text-themed-primary bg-[var(--theme-primary-muted)]"
                           >
                             {t('common.clear')}
                           </button>

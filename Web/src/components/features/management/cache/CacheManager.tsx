@@ -18,6 +18,7 @@ import { DiskObjectActionGate } from '@components/features/management/DiskObject
 import { Alert } from '@components/ui/Alert';
 import Badge from '@components/ui/Badge';
 import { ErrorBlock } from '@components/ui/ErrorBlock';
+import { HeldControl } from '@components/ui/HeldControl';
 import { HeldHeight } from '@components/ui/HeldHeight';
 import { Button } from '@components/ui/Button';
 import { Tooltip } from '@components/ui/Tooltip';
@@ -65,8 +66,8 @@ const CacheManager: React.FC<CacheManagerProps> = ({
   const { config, updateConfig, refreshConfig } = useConfig();
   const scanGate = useCacheScanBlocked();
 
-  // Rsync availability check
-  const [rsyncAvailable, setRsyncAvailable] = useState(false);
+  // Rsync availability check; null until one answers
+  const [rsyncAvailable, setRsyncAvailable] = useState<boolean | null>(null);
   // Part of the card's load, so a failure shows in the card like the size read's, not as a page
   // notice that pushes the page on every visit.
   const [rsyncCheckError, setRsyncCheckError] = useState<string | null>(null);
@@ -511,7 +512,9 @@ const CacheManager: React.FC<CacheManagerProps> = ({
                     {t('management.cache.deleteModes.removeAll')}
                   </Button>
                 </Tooltip>
-                {rsyncAvailable && (
+                {/* The button's place is held while the first check is out, so the row does not wrap
+                    when its answer brings the button. */}
+                {(rsyncAvailable || (rsyncAvailable === null && rsyncCheckError === null)) && (
                   <Tooltip
                     content={
                       cacheReadOnly ? t('management.cache.alerts.readOnly.title') : undefined
@@ -519,23 +522,25 @@ const CacheManager: React.FC<CacheManagerProps> = ({
                     position="top"
                     className="flex-1 basis-0"
                   >
-                    <Button
-                      size="sm"
-                      className="w-full"
-                      variant={deleteMode === 'rsync' ? 'filled' : 'default'}
-                      color={deleteMode === 'rsync' ? 'primary' : undefined}
-                      onClick={() => handleDeleteModeChange('rsync')}
-                      awaitPermissions
-                      loading={deleteModeLoading}
-                      disabled={
-                        mockMode ||
-                        isAnyRemovalRunning ||
-                        authMode !== 'authenticated' ||
-                        cacheReadOnly
-                      }
-                    >
-                      {t('management.cache.deleteModes.rsync')}
-                    </Button>
+                    <HeldControl ready={rsyncAvailable !== null}>
+                      <Button
+                        size="sm"
+                        className="w-full"
+                        variant={deleteMode === 'rsync' ? 'filled' : 'default'}
+                        color={deleteMode === 'rsync' ? 'primary' : undefined}
+                        onClick={() => handleDeleteModeChange('rsync')}
+                        awaitPermissions
+                        loading={deleteModeLoading}
+                        disabled={
+                          mockMode ||
+                          isAnyRemovalRunning ||
+                          authMode !== 'authenticated' ||
+                          cacheReadOnly
+                        }
+                      >
+                        {t('management.cache.deleteModes.rsync')}
+                      </Button>
+                    </HeldControl>
                   </Tooltip>
                 )}
               </div>

@@ -696,6 +696,27 @@
   }
 }
 
+/* A panel this narrow (a 320px phone) has no room for a name beside its figures, so the name takes
+   line one and the figures line two, on Compare as well. */
+@container (max-width: 270px) {
+  .legend-row,
+  .analytics-compare-label {
+    flex-wrap: wrap;
+    row-gap: 0;
+  }
+
+  .legend-row .legend-label,
+  .analytics-compare-label .legend-name {
+    flex: 1 0 100%;
+  }
+
+  .legend-row .legend-figures,
+  .analytics-compare-label .legend-figures {
+    width: 100%;
+    justify-content: space-between;
+  }
+}
+
 @container (max-width: 480px) {
   /* A panel too narrow for the donut and its list side by side (phones, and the half-width
      columns of a 1024-1179px window) stacks the donut over its list at natural height up to the

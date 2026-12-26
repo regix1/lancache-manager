@@ -75,7 +75,7 @@ test('notification card draws shared status words in English and Chinese', () =>
       translations
     );
     const queuedLabel = elements(queuedCard).find(
-      (node) => node.type === 'span' && node.props?.className?.includes('notification-card__icon')
+      (node) => node.type === 'span' && node.props?.className?.includes('text-themed-waiting')
     );
     assert.equal(textOf(queuedLabel), SHARED_WORDS[lang].queued, `${lang}: queued card label`);
 

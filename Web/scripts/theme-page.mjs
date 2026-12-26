@@ -6,7 +6,9 @@ import {
   ApiError,
   assertOk,
   assertOkOrGone,
+  changeFailure,
   failedAttempt,
+  failedWith,
   isUnansweredError
 } from './failure-attempt.mjs';
 import { deferred } from './login-hook-drivers.mjs';
@@ -135,6 +137,9 @@ export const themeManagerOn = (hooks, bindings) =>
       useSignalR: () => ({ on: () => undefined, off: () => undefined, isConnected: true }),
       useReconnectRefetch: () => undefined,
       useAccordionGroupItem: () => undefined,
+      useHeldValue: make('src/hooks/useHeldValue.ts', 'useHeldValue', hooks),
+      changeFailure,
+      failedWith,
       getErrorMessage: (error) => (error instanceof Error ? error.message : String(error)),
       isTimeoutError,
       isUnansweredError,
@@ -314,7 +319,9 @@ export const mountManager = ({
       addNotification: (notice) => notified.push(notice.message)
     }),
     useErrorHandler: () => ({
-      notifyError: (message) => notified.push(message)
+      notifyError: (message, _error, options) => {
+        if (!options?.silent) notified.push(message);
+      }
     }),
     useSessionPreferences: () => ({
       currentPreferences: { selectedTheme: serverSelected },

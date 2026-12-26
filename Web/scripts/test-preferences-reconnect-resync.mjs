@@ -191,6 +191,7 @@ const mountPreferences = ({
     setLoadErrors: (next) => {
       loadErrors = typeof next === 'function' ? next(loadErrors) : next;
     },
+    setAnsweredSessionId: () => undefined,
     console: { warn: (text) => complaints.push(text), error: (text) => complaints.push(text) }
   };
 

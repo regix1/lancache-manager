@@ -407,8 +407,15 @@ test('a user-initiated page change still sets isFetching true', async () => {
   retro.unmount();
 });
 
-test('the container never gains page-fading during a background refresh', async () => {
+test('a page change fades the rows on screen, and a background refresh never does', async (t) => {
+  control.hold = true;
   const retro = mountRetro();
+  t.after(() => {
+    retro.unmount();
+    control.hold = false;
+  });
+  // A table with no rows never fades, so only one with a row can show what starts the fade.
+  control.pending.shift().resolve(response([{ id: 'kept-row' }]));
   await delay(0);
   assert.equal(retro.getResult().isFetching, false, 'the mount fetch has to settle first');
 
@@ -423,22 +430,32 @@ test('the container never gains page-fading during a background refresh', async 
     { fadeContainerRef }
   );
 
-  hub.emit('DownloadsRefresh');
-  bindLifted(
-    liftHookCallback(RETRO_VIEW_PATH, 'useEffect', 'setPageFading(serverRetro.isFetching'),
-    {
+  const runFadeEffect = () =>
+    bindLifted(liftHookCallback(RETRO_VIEW_PATH, 'useEffect', 'setPageFading('), {
       serverMode: true,
       serverRetro: retro.getResult(),
       setPageFading
-    }
-  )();
+    })();
 
+  hub.emit('DownloadsRefresh');
+  assert.equal(calls.length, 2, 'the background refresh is running');
+  assert.equal(retro.getResult().items.length, 1, 'the row stays on screen meanwhile');
+  runFadeEffect();
   assert.deepEqual(
     toggles,
     [{ className: 'page-fading', fading: false }],
     'a background refresh must never toggle the container into page-fading'
   );
-  retro.unmount();
+
+  control.pending.shift().resolve(response([{ id: 'kept-row' }]));
+  await delay(0);
+  retro.setProps({ page: 2 });
+  runFadeEffect();
+  assert.deepEqual(
+    toggles.at(-1),
+    { className: 'page-fading', fading: true },
+    'a page change fades the rows it is about to replace'
+  );
 });
 
 test('a background refresh folds behind a page fetch and clears its fade after it settles', async () => {

@@ -151,7 +151,7 @@
      open trigger reached by keyboard went bare. */
   button[data-variant='menu'].is-open {
     background-color: var(--theme-primary-subtle);
-    color: var(--theme-primary);
+    color: var(--theme-text-accent);
   }
 
   /* Neutral actions share the dropdown fill, without a decorative inset ring.

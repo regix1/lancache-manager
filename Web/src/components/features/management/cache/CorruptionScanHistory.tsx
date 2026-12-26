@@ -7,8 +7,10 @@ import { ApiError } from '@services/apiError';
 import { type AuthMode } from '@services/auth.service';
 import { useErrorHandler, useNotifySuccess } from '@/hooks/useErrorHandler';
 import { useFormattedDateTime } from '@/hooks/useFormattedDateTime';
+import { useHeldValue } from '@hooks/useHeldValue';
 import { formatServiceLabel } from '@utils/serviceDisplayName';
-import { getErrorMessage, isTimeoutError } from '@utils/error';
+import { changeFailure, getErrorMessage, isTimeoutError } from '@utils/error';
+import { failedWith, type ChangeFailure } from '@utils/failureAttempt';
 import { formatCount } from '@utils/formatters';
 import { AccordionSection } from '@components/ui/AccordionSection';
 import { HelpPopover, HelpSection } from '@components/ui/HelpPopover';
@@ -187,7 +189,9 @@ const CorruptionScanHistory: React.FC<CorruptionScanHistoryProps> = ({
   const detailRequestSeqRef = useRef(0);
 
   const [pendingDelete, setPendingDelete] = useState<CorruptionScanHistoryEntry | null>(null);
+  const shownDelete = useHeldValue(pendingDelete);
   const [deletingScanId, setDeletingScanId] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<ChangeFailure | null>(null);
   // Scans whose delete got no answer, by scan id; a later list without one shows the server deleted it.
   const unansweredDeletesRef = useRef(new Map<string, CorruptionScanHistoryEntry>());
 
@@ -256,9 +260,11 @@ const CorruptionScanHistory: React.FC<CorruptionScanHistoryProps> = ({
   useEffect(() => {
     if (entries === null) return;
     for (const entry of [...unansweredDeletesRef.current.values()]) {
-      if (!entries.some((candidate) => candidate.scanId === entry.scanId)) forgetScan(entry);
+      if (entries.some((candidate) => candidate.scanId === entry.scanId)) continue;
+      forgetScan(entry);
+      notifySuccess(t('management.corruption.history.deleteSuccess'));
     }
-  }, [entries, forgetScan]);
+  }, [entries, forgetScan, notifySuccess, t]);
 
   const grouped = useMemo(() => {
     const byMethod = (method: CorruptionDetectionMethod) =>
@@ -374,9 +380,10 @@ const CorruptionScanHistory: React.FC<CorruptionScanHistoryProps> = ({
     } catch (error: unknown) {
       // A delete that ran out of time is not a refusal: the server takes no request token, so it
       // may still remove the row. The list is read again to show what the server kept.
+      const title = t('management.corruption.history.deleteError');
       if (isTimeoutError(error)) {
         unansweredDeletesRef.current.set(entry.scanId, entry);
-        notifyError(t('common.errors.changeNoAnswer'));
+        setDeleteError(failedWith(changeFailure(title, error)));
         void startHistoryLoad();
         return;
       }
@@ -385,8 +392,10 @@ const CorruptionScanHistory: React.FC<CorruptionScanHistoryProps> = ({
         finishDelete(entry);
         return;
       }
-      // Keep the confirmation open with the row intact so the user can retry.
-      notifyError(t('management.corruption.history.deleteError'), error, {
+      // The confirmation stays open and says why, with the row intact, so the user can retry.
+      setDeleteError(failedWith(changeFailure(title, error)));
+      notifyError(title, error, {
+        silent: true,
         logLabel: '[CorruptionScanHistory] Failed to delete saved scan'
       });
     } finally {
@@ -408,7 +417,10 @@ const CorruptionScanHistory: React.FC<CorruptionScanHistoryProps> = ({
               deleteDisabled={deleteDisabled}
               deleting={deletingScanId === entry.scanId}
               onView={() => openView(entry)}
-              onDelete={() => setPendingDelete(entry)}
+              onDelete={() => {
+                setDeleteError(null);
+                setPendingDelete(entry);
+              }}
             />
           ))}
         </div>
@@ -591,19 +603,22 @@ const CorruptionScanHistory: React.FC<CorruptionScanHistoryProps> = ({
         loading={deletingScanId !== null}
         confirmDisabled={deleteBlocked}
       >
-        {pendingDelete && (
+        {shownDelete && (
           <div className="space-y-3 text-themed-secondary">
             <p>
               {t('management.corruption.history.deleteConfirmBody', {
-                method: t(methodLabelKey(pendingDelete.detectionMethod))
+                method: t(methodLabelKey(shownDelete.detectionMethod))
               })}
             </p>
-            <HistoryEntrySummary entry={pendingDelete} />
+            <HistoryEntrySummary entry={shownDelete} />
             <p>{t('management.corruption.history.deleteScope')}</p>
-            {pendingDelete.isCurrent && (
-              <p>{t('management.corruption.history.deleteCurrentNote')}</p>
-            )}
+            {shownDelete.isCurrent && <p>{t('management.corruption.history.deleteCurrentNote')}</p>}
           </div>
+        )}
+        {deleteError !== null && (
+          <Alert key={deleteError.attempt} color="error" icon={null} title={deleteError.title}>
+            {deleteError.text}
+          </Alert>
         )}
       </ConfirmationModal>
     </>

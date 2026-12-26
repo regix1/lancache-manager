@@ -392,7 +392,7 @@ const DateTimePicker: React.FC<DateTimePickerProps> = ({
           <div className="text-center">
             <span className="text-sm text-[var(--theme-text-secondary)]">
               {t('common.dateTimePicker.selectedLabel')}
-            </span>
+            </span>{' '}
             <span className="text-[var(--theme-text-primary)] font-medium">
               {selectedDate ? `${formatDate()} ${formatTime()}` : t('common.dateTimePicker.none')}
             </span>

@@ -162,6 +162,8 @@ interface DashboardDataContextType {
   dataStale: boolean;
   /** Sections whose sub-query returned null, so a widget can tell a failed load from an empty one. */
   failedSectionKeys: (keyof DashboardBatchResponse)[];
+  /** True while a new time range or event is unanswered: empty figures are not that range's yet. */
+  rangeFetching: boolean;
   /** True from a press on Retry until the read that settles the dashboard ends, well or not. */
   batchRetrying: boolean;
 

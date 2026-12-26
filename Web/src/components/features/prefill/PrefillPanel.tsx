@@ -48,7 +48,13 @@ import {
   type DatabaseResetTableId
 } from '@contexts/SignalRContext/types';
 import { API_BASE } from '@utils/constants';
-import { getChangeErrorMessage, getErrorMessage, isTimeoutError } from '@utils/error';
+import {
+  changeFailure,
+  getChangeErrorMessage,
+  getErrorMessage,
+  isTimeoutError
+} from '@utils/error';
+import { failedWith, type ChangeFailure } from '@utils/failureAttempt';
 import { parseUtcDate } from '@utils/timezone';
 import { LONG_CHANGE_TIMEOUT_MS, saveInTurn, unfinishedSave } from '@utils/saveQueue';
 import { shownGameName } from '@utils/shownGameName';
@@ -224,6 +230,9 @@ function ServicePrefillPanel({
   );
   const [isUsingGamesCache, setIsUsingGamesCache] = useState(false);
   const [isClearingAllCache, setIsClearingAllCache] = useState(false);
+  const [clearCacheError, setClearCacheError] = useState<ChangeFailure | null>(null);
+  const showGameSelectionRef = useRef(showGameSelection);
+  showGameSelectionRef.current = showGameSelection;
   const cachedAppIdsRef = useRef(cachedAppIds);
   cachedAppIdsRef.current = cachedAppIds;
   const cacheAppsRef = useRef(cacheApps);
@@ -236,6 +245,9 @@ function ServicePrefillPanel({
   const [maxConcurrency, setMaxConcurrency] = useState<string>('auto');
   const [maxThreadLimit, setMaxThreadLimit] = useState<number | null>(null);
   const [autoMaxConcurrency, setAutoMaxConcurrency] = useState<number | null>(null);
+  // Every answer brings the Auto budget, so while it is null the settings are start values that
+  // nobody saved.
+  const settingsRead = autoMaxConcurrency !== null;
   const [mode, setMode] = useState<string>('full');
   const [languages, setLanguages] = useState<string[]>(['en']);
   // The languages the server holds, joined, as the last defaults read gave them. The marks and the
@@ -1087,6 +1099,7 @@ function ServicePrefillPanel({
     try {
       await ApiService.clearAllPrefillCache(serviceId);
       if (gamesKeyRef.current !== key) return;
+      setClearCacheError(null);
       gamesRequestRef.current?.abort();
       gamesCacheRef.current = null;
       setCachedAppIds([]);
@@ -1109,11 +1122,16 @@ function ServicePrefillPanel({
         ? reloadGamesOnce()
         : refreshGames());
     } catch (err) {
+      // The open picker asked for this, so it shows the reason; a popup answers from anywhere else.
+      const inPicker = gamesKeyRef.current === key && showGameSelectionRef.current;
+      const title = t('prefill.errors.clearAllFromCacheFailed');
+      if (inPicker) setClearCacheError(failedWith(changeFailure(title, err)));
       if (isTimeoutError(err)) {
-        notifyError(t('common.errors.changeNoAnswer'));
+        notifyError(t('common.errors.changeNoAnswer'), undefined, { silent: inPicker });
       } else {
-        notifyError(t('prefill.errors.clearAllFromCacheFailed'), err, {
-          logLabel: 'Failed to clear the prefill cache'
+        notifyError(title, err, {
+          logLabel: 'Failed to clear the prefill cache',
+          silent: inPicker
         });
       }
     } finally {
@@ -1211,6 +1229,7 @@ function ServicePrefillPanel({
               // Battle.net/Riot have a fixed public catalog - no "library" to load
               addLog('progress', t('prefill.log.loadingGameLibrary'));
             }
+            setClearCacheError(null);
             setShowGameSelection(true);
             await loadGames();
             break;
@@ -1638,7 +1657,8 @@ function ServicePrefillPanel({
   // readiness-keyed refetch below self-heals it, and re-running on reconnect recovers after a
   // long outage where the bounded retries had already given up.
   useEffect(() => {
-    if (!isReadyForCommands || !isSessionActive || selectedAppIds.length === 0) return;
+    if (!settingsRead || !isReadyForCommands || !isSessionActive || selectedAppIds.length === 0)
+      return;
 
     // Invalidate any estimate still in flight for a previous selection right now (not 400ms
     // later when the debounced fetch claims its own id) so a slow prior response cannot commit
@@ -1693,6 +1713,7 @@ function ServicePrefillPanel({
       estimateRequestIdRef.current += 1;
     };
   }, [
+    settingsRead,
     selectedAppIds,
     selectedOS,
     languagesKey,
@@ -1753,16 +1774,16 @@ function ServicePrefillPanel({
   const confirmMessage = pendingConfirmCommand
     ? getConfirmationMessage(pendingConfirmCommand)
     : null;
-  // The size held in state answers for the languages it was asked for. While a pick settles, and in
-  // the draw that brings other stored languages, it reads as being calculated.
+  // The size held in state answers for the languages it was asked for. While a pick settles, in the
+  // draw that brings other stored languages, and before the settings are read, it reads as being
+  // calculated.
   const isSizeForOtherLanguages =
     languagesSettling ||
     (isSessionActive &&
       estimateInputsRef.current !== null &&
       estimateInputsRef.current.languagesKey !== languagesKey);
-  const shownSize: EstimatedSize = isSizeForOtherLanguages
-    ? { bytes: 0, loading: true }
-    : estimatedSize;
+  const shownSize: EstimatedSize =
+    !settingsRead || isSizeForOtherLanguages ? { bytes: 0, loading: true } : estimatedSize;
   const sizeUnread = isSizeUnread(shownSize.bytes, shownSize.apps);
 
   // A finished run whose card was dismissed draws nothing (PrefillProgressCard), so it is left
@@ -1872,6 +1893,7 @@ function ServicePrefillPanel({
         onRescan={reloadGamesOnce}
         onClearAllCache={isAdmin && sessionType !== 'user' ? handleClearAllFromCache : undefined}
         isClearingAllCache={isClearingAllCache}
+        clearCacheError={clearCacheError}
       />
 
       {/* Large Prefill Confirmation Dialog */}
@@ -1911,7 +1933,7 @@ function ServicePrefillPanel({
                     className={
                       sizeUnread
                         ? 'text-sm text-themed-muted'
-                        : 'text-sm font-semibold text-[var(--theme-primary)]'
+                        : 'text-sm font-semibold text-[var(--theme-text-accent)]'
                     }
                   >
                     {sizeUnread

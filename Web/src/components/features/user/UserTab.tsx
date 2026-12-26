@@ -585,7 +585,7 @@ const UserTab: React.FC = () => {
 
   const emptyStates: Record<
     ListFilter,
-    { icon: React.ElementType; title: string; subtitle: string }
+    { icon: React.ElementType; title: string; subtitle?: string }
   > = {
     signedIn: {
       icon: Users,
@@ -595,7 +595,11 @@ const UserTab: React.FC = () => {
     accounts: {
       icon: UserCog,
       title: t('user.accounts.empty.title'),
-      subtitle: t('user.panes.list.empty.accountsHint')
+      // Only for a reader who has the Create account button under the list.
+      subtitle:
+        authenticationEnabled && sessionType !== 'user'
+          ? t('user.panes.list.empty.accountsHint')
+          : undefined
     },
     guests: {
       icon: UserRound,

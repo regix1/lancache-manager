@@ -1,7 +1,7 @@
 import { noAutofill } from '@utils/autofill';
 import { formatBytes } from '@utils/formatters';
-import { getErrorMessage, isTimeoutError } from '@utils/error';
-import { failedWith, type FailureAttempt } from '@utils/failureAttempt';
+import { changeFailure, isTimeoutError } from '@utils/error';
+import { failedWith, type ChangeFailure } from '@utils/failureAttempt';
 import { shownGameName } from '@utils/shownGameName';
 import {
   useState,
@@ -66,6 +66,8 @@ interface GameSelectionModalProps {
   /** Drops every cached tag at once, for when the cache was emptied outside the app. */
   onClearAllCache?: () => Promise<void>;
   isClearingAllCache?: boolean;
+  /** Why the last try to drop every cached tag failed. */
+  clearCacheError?: ChangeFailure | null;
 }
 
 export function GameSelectionModal({
@@ -87,7 +89,8 @@ export function GameSelectionModal({
   isUsingCache = false,
   onRescan,
   onClearAllCache,
-  isClearingAllCache = false
+  isClearingAllCache = false,
+  clearCacheError = null
 }: GameSelectionModalProps) {
   const { t } = useTranslation();
   // The platform can list a game it has no name for. Named here, so search, sort and the row agree.
@@ -104,7 +107,7 @@ export function GameSelectionModal({
   const [search, setSearch] = useState('');
   const [localSelected, setLocalSelected] = useState<Set<string>>(new Set());
   const [isSaving, setIsSaving] = useState(false);
-  const [saveError, setSaveError] = useState<(FailureAttempt & { title?: string }) | null>(null);
+  const [saveError, setSaveError] = useState<ChangeFailure | null>(null);
   const [isRescanning, setIsRescanning] = useState(false);
   const [hideCached, setHideCached] = useState(false);
 
@@ -379,6 +382,9 @@ export function GameSelectionModal({
 
   // Under an error box with a Retry, the busy button alone says that a read is out.
   const showLoadingList = isLoading && games.length === 0 && !(error && onRescan);
+  // A library that could not be read has no size, and nobody knows whether it is empty.
+  const libraryUnread = games.length === 0 && error !== null;
+  const canRescan = onRescan !== undefined;
 
   // Five reasons the list can come up empty, first match wins. The search-with-a-selection branch
   // comes before the plain search ones because a selection the search has hidden is the one case
@@ -388,7 +394,8 @@ export function GameSelectionModal({
     if (games.length === 0) {
       return {
         title: t('prefill.gameSelection.libraryEmpty'),
-        subtitle: t('prefill.gameSelection.libraryEmptyHelp')
+        // The help says to press Rescan.
+        subtitle: canRescan ? t('prefill.gameSelection.libraryEmptyHelp') : undefined
       };
     }
     if (search.trim() && selectedInLibrary.length > 0) {
@@ -415,7 +422,7 @@ export function GameSelectionModal({
       title: t('prefill.gameSelection.allCachedHidden'),
       subtitle: t('prefill.gameSelection.allCachedHiddenHelp')
     };
-  }, [games.length, search, hideCached, selectedInLibrary.length, t]);
+  }, [games.length, canRescan, search, hideCached, selectedInLibrary.length, t]);
 
   const toggleGame = useCallback((appId: string) => {
     pendingFocusAppId.current = appId;
@@ -464,13 +471,11 @@ export function GameSelectionModal({
       onClose();
     } catch (err) {
       const inPicker = stillOpen();
+      const title = t('prefill.errors.saveSelectionFailed');
+      if (inPicker) setSaveError(failedWith(changeFailure(title, err)));
       if (isTimeoutError(err)) {
-        const text = t('common.errors.changeNoAnswer');
-        if (inPicker) setSaveError(failedWith({ text }));
-        notifyError(text, undefined, { silent: inPicker });
+        notifyError(t('common.errors.changeNoAnswer'), undefined, { silent: inPicker });
       } else {
-        const title = t('prefill.errors.saveSelectionFailed');
-        if (inPicker) setSaveError(failedWith({ title, text: getErrorMessage(err) }));
         notifyError(title, err, { logLabel: 'Failed to save selection', silent: inPicker });
       }
     } finally {
@@ -709,7 +714,7 @@ export function GameSelectionModal({
                   color="run"
                   size="sm"
                   onClick={handleImport}
-                  disabled={!importText.trim()}
+                  disabled={!importText.trim() || libraryUnread || showLoadingList}
                 >
                   {t('prefill.gameSelection.import')}
                 </Button>
@@ -775,7 +780,7 @@ export function GameSelectionModal({
                 <LoadingSpinner inline size="xs" />
                 {t('prefill.gameSelection.loadingLibrary')}
               </span>
-            ) : shownGamesCount !== games.length ? (
+            ) : libraryUnread ? null : shownGamesCount !== games.length ? (
               <span className="tabular-nums">
                 {t('prefill.gameSelection.showingOfTotal', {
                   count: shownGamesCount,
@@ -809,7 +814,7 @@ export function GameSelectionModal({
                   </div>
                 ))}
               </div>
-            ) : games.length === 0 || shownGamesCount === 0 ? (
+            ) : libraryUnread ? null : games.length === 0 || shownGamesCount === 0 ? (
               <div className="game-selection-modal__whole-empty">
                 <EmptyState
                   variant="panel"
@@ -930,6 +935,16 @@ export function GameSelectionModal({
           </div>
         </CustomScrollbar>
 
+        {clearCacheError && (
+          <Alert
+            key={clearCacheError.attempt}
+            color="error"
+            title={clearCacheError.title}
+            className="mt-3"
+          >
+            {clearCacheError.text}
+          </Alert>
+        )}
         {saveError && (
           <Alert key={saveError.attempt} color="error" title={saveError.title} className="mt-3">
             {saveError.text}

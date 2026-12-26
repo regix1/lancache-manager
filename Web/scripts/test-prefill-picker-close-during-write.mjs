@@ -106,9 +106,13 @@ test('a clear or selection save the person closed the game picker during still r
           : panel.propsOf('GameSelectionModal').onSave(['10', '20']);
         await panel.settle();
 
+        // A refused clear is reported in the picker while it is open, in a popup after it closed.
+        let shownInPicker = false;
         for (const step of order) {
           if (step === 'closePicker') {
-            panel.propsOf('GameSelectionModal').onClose();
+            const { onClose, clearCacheError } = panel.propsOf('GameSelectionModal');
+            shownInPicker = clearCacheError?.text === 'refused';
+            onClose();
           } else if (member === 'clear answered') {
             clearOnServer();
           } else if (member === 'clear refused') {
@@ -123,11 +127,13 @@ test('a clear or selection save the person closed the game picker during still r
         }
 
         if (member.endsWith('refused')) {
-          if (!reportedFailure(panel, logsBefore, notifiedBefore)) {
+          const reported = reportedFailure(panel, logsBefore, notifiedBefore);
+          if (!reported && !shownInPicker) {
             wrong.push(
               `${name}: the ${member.split(' ')[0]} failed and the page told the person nothing`
             );
           }
+          if (reported && shownInPicker) wrong.push(`${name}: the failure is reported twice`);
         } else if (member === 'clear answered') {
           if (
             !panel.logs

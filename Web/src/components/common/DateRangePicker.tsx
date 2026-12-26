@@ -345,7 +345,7 @@ const DateRangePicker: React.FC<DateRangePickerProps> = ({
             <div>
               <span className="text-[var(--theme-text-secondary)]">
                 {t('common.dateRangePicker.startLabel')}
-              </span>
+              </span>{' '}
               <span className="text-[var(--theme-text-primary)] font-medium">
                 {startDate
                   ? formatTimestamp(startDate, selectedDayFormat)
@@ -355,7 +355,7 @@ const DateRangePicker: React.FC<DateRangePickerProps> = ({
             <div>
               <span className="text-[var(--theme-text-secondary)]">
                 {t('common.dateRangePicker.endLabel')}
-              </span>
+              </span>{' '}
               <span className="text-[var(--theme-text-primary)] font-medium">
                 {endDate
                   ? formatTimestamp(endDate, selectedDayFormat)

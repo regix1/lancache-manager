@@ -1142,6 +1142,7 @@ test('post-change list reads do not hold confirmation dialogs locked without a d
       sessionsRequestRef: { current: 0 },
       mockMode: false,
       setSessions: () => undefined,
+      setAnsweredFilters: () => undefined,
       setActiveSessions: () => undefined,
       setTotalCount: () => undefined,
       setHasLoadedSessions: () => undefined,
@@ -1181,6 +1182,7 @@ test('post-change list reads do not hold confirmation dialogs locked without a d
       onSuccess: () => undefined,
       onError: () => undefined,
       setTerminateAllConfirm: () => undefined,
+      setTerminateAllError: () => undefined,
       setBanConfirm: () => undefined,
       loadSessions,
       loadBans,
@@ -1346,7 +1348,9 @@ test('a repeated delete that answers 404 after a timeout counts as deleted', asy
       deletedHereRef: { current: null },
       deleteClientGroup: (id) => api.deleteClientGroup(id),
       onSuccess: () => undefined,
-      onError: (msg) => clientErrors.push(msg),
+      onError: () => assert.fail('a popup repeats what the open dialog says'),
+      setDeleteGroupError: (update) => clientErrors.push(shownText(update)),
+      failedWith,
       t: (key) => key,
       setDeleteConfirmGroup: (value) => {
         clientConfirm = value;
@@ -1422,7 +1426,10 @@ test('a repeated delete that answers 404 after a timeout counts as deleted', asy
       onDeleteClose: () => {
         sessionDeleteClosed = true;
       },
-      notifyError: (msg) => sessionDialogErrors.push(msg),
+      setDeleteError: (update) => sessionDialogErrors.push(shownText(update)),
+      failedWith,
+      notifyError: (_message, _error, { silent }) =>
+        assert.equal(silent, true, 'a popup repeats what the open dialog says'),
       t: (key) => key,
       ...shippedErrors
     }

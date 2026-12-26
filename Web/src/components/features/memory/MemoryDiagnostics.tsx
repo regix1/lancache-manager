@@ -163,9 +163,7 @@ const MemoryDiagnostics: React.FC = () => {
                   <span className="text-themed-muted">)</span>
                 </span>
               </div>
-              <div className="text-xs mt-1 text-themed-muted opacity-80">
-                {t('memory.workingSetDesc')}
-              </div>
+              <div className="text-xs mt-1 text-themed-muted">{t('memory.workingSetDesc')}</div>
             </div>
             <div className="py-2">
               <div className="flex justify-between items-center">
@@ -177,9 +175,7 @@ const MemoryDiagnostics: React.FC = () => {
                   <span className="text-themed-muted">)</span>
                 </span>
               </div>
-              <div className="text-xs mt-1 text-themed-muted opacity-80">
-                {t('memory.managedDesc')}
-              </div>
+              <div className="text-xs mt-1 text-themed-muted">{t('memory.managedDesc')}</div>
             </div>
             <div className="py-2">
               <div className="flex justify-between items-center">
@@ -191,9 +187,7 @@ const MemoryDiagnostics: React.FC = () => {
                   <span className="text-themed-muted">)</span>
                 </span>
               </div>
-              <div className="text-xs mt-1 text-themed-muted opacity-80">
-                {t('memory.unmanagedDesc')}
-              </div>
+              <div className="text-xs mt-1 text-themed-muted">{t('memory.unmanagedDesc')}</div>
             </div>
           </div>
         </div>
@@ -216,9 +210,7 @@ const MemoryDiagnostics: React.FC = () => {
                   <span className="text-themed-muted">)</span>
                 </span>
               </div>
-              <div className="text-xs mt-1 text-themed-muted opacity-80">
-                {t('memory.totalAllocatedDesc')}
-              </div>
+              <div className="text-xs mt-1 text-themed-muted">{t('memory.totalAllocatedDesc')}</div>
             </div>
             <div className="py-2">
               <div className="flex justify-between items-center">
@@ -230,9 +222,7 @@ const MemoryDiagnostics: React.FC = () => {
                   <span className="text-themed-muted">)</span>
                 </span>
               </div>
-              <div className="text-xs mt-1 text-themed-muted opacity-80">
-                {t('memory.heapSizeDesc')}
-              </div>
+              <div className="text-xs mt-1 text-themed-muted">{t('memory.heapSizeDesc')}</div>
             </div>
             <div className="py-2">
               <div className="flex justify-between items-center">
@@ -244,9 +234,7 @@ const MemoryDiagnostics: React.FC = () => {
                   <span className="text-themed-muted">)</span>
                 </span>
               </div>
-              <div className="text-xs mt-1 text-themed-muted opacity-80">
-                {t('memory.committedDesc')}
-              </div>
+              <div className="text-xs mt-1 text-themed-muted">{t('memory.committedDesc')}</div>
             </div>
             <div className="py-2">
               <div className="flex justify-between items-center">
@@ -258,9 +246,7 @@ const MemoryDiagnostics: React.FC = () => {
                   <span className="text-themed-muted">)</span>
                 </span>
               </div>
-              <div className="text-xs mt-1 text-themed-muted opacity-80">
-                {t('memory.fragmentedDesc')}
-              </div>
+              <div className="text-xs mt-1 text-themed-muted">{t('memory.fragmentedDesc')}</div>
             </div>
           </div>
         </div>
@@ -282,7 +268,7 @@ const MemoryDiagnostics: React.FC = () => {
                     <span className="text-themed-muted">{t('memory.activeThreads')}</span>
                     <span className="font-bold text-themed-primary">{stats.threadCount}</span>
                   </div>
-                  <div className="text-xs mt-1 text-themed-muted opacity-80">
+                  <div className="text-xs mt-1 text-themed-muted">
                     {t('memory.activeThreadsDesc')}
                   </div>
                 </div>
@@ -291,7 +277,7 @@ const MemoryDiagnostics: React.FC = () => {
                     <span className="text-themed-muted">{t('memory.openHandles')}</span>
                     <span className="font-bold text-themed-primary">{stats.handleCount}</span>
                   </div>
-                  <div className="text-xs mt-1 text-themed-muted opacity-80">
+                  <div className="text-xs mt-1 text-themed-muted">
                     {t('memory.openHandlesDesc')}
                   </div>
                 </div>
@@ -310,9 +296,7 @@ const MemoryDiagnostics: React.FC = () => {
                     {stats.gen0Collections} / {stats.gen1Collections} / {stats.gen2Collections}
                   </span>
                 </div>
-                <div className="text-xs mt-1 text-themed-muted opacity-80">
-                  {t('memory.collectionsDesc')}
-                </div>
+                <div className="text-xs mt-1 text-themed-muted">{t('memory.collectionsDesc')}</div>
               </div>
             </div>
           </div>

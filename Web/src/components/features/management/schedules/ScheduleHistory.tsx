@@ -5,6 +5,7 @@ import Badge from '@components/ui/Badge';
 import { CollapsibleRegion } from '@components/ui/CollapsibleRegion';
 import { ErrorBlock } from '@components/ui/ErrorBlock';
 import { EnhancedDropdown } from '@components/ui/EnhancedDropdown';
+import { HeldHeight } from '@components/ui/HeldHeight';
 import { EmptyState, LoadingState } from '@components/ui/ManagerCard';
 import { Pagination } from '@components/ui/Pagination';
 import { SearchInput } from '@components/ui/SearchInput';
@@ -77,6 +78,9 @@ export function ScheduleHistory() {
         totalCount: 0,
         totalPages: 0
       });
+      // No read stands behind this list, so leaving mock mode waits for one.
+      setConfirmedQuery(null);
+      setError(null);
       setLoaded(true);
       return Promise.resolve();
     }
@@ -251,6 +255,24 @@ export function ScheduleHistory() {
     (confirmedQuery.search.trim().length > 0 ||
       confirmedQuery.serviceKey.length > 0 ||
       confirmedQuery.status.length > 0);
+  const hasRows = confirmed !== null && confirmed.items.length > 0;
+  // The list on hand answers the search and filters on screen. A page or page size does not count:
+  // neither turns an empty list into a filled one.
+  const answersFilters =
+    confirmedQuery !== null &&
+    confirmedQuery.search === query.search &&
+    confirmedQuery.serviceKey === query.serviceKey &&
+    confirmedQuery.status === query.status;
+  const awaitingAnswer = error === null && (!loaded || (!mockMode && !answersFilters));
+  const loadingRows = <LoadingState shape="rows" rows={5} />;
+  const errorBox = error !== null && (
+    <ErrorBlock
+      title={t('management.schedules.history.fetchError')}
+      message={error}
+      retryLabel={t('common.retry')}
+      onRetry={() => fetchHistory()}
+    />
+  );
 
   return (
     <AccordionSection
@@ -320,27 +342,25 @@ export function ScheduleHistory() {
           </div>
         </div>
 
-        {error && (
-          <ErrorBlock
-            title={t('management.schedules.history.fetchError')}
-            message={error}
-            retryLabel={t('common.retry')}
-            onRetry={() => fetchHistory()}
-          />
-        )}
+        {hasRows && errorBox}
 
-        {!loaded && <LoadingState shape="rows" rows={5} />}
-
-        {loaded && confirmed?.items.length === 0 && (
-          <EmptyState
-            variant="text"
-            title={t(
-              confirmedFiltered
-                ? 'management.schedules.history.noMatches'
-                : 'management.schedules.history.empty'
-            )}
-          />
-        )}
+        {!hasRows &&
+          (awaitingAnswer ? (
+            loadingRows
+          ) : (
+            <HeldHeight loading={loadingRows}>
+              {errorBox || (
+                <EmptyState
+                  variant="text"
+                  title={t(
+                    confirmedFiltered
+                      ? 'management.schedules.history.noMatches'
+                      : 'management.schedules.history.empty'
+                  )}
+                />
+              )}
+            </HeldHeight>
+          ))}
 
         {confirmed && confirmed.items.length > 0 && (
           <div className="schedule-history-list mgmt-list">

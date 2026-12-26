@@ -175,6 +175,8 @@ const runFetchEffect = ({ pageSize, mockMode = false, endpoint, options = {} }) 
       reloadPendingRef: { current: false },
       followUpWantedRef: { current: false },
       setRefreshVersion: () => undefined,
+      requestedFilters: '',
+      setAnsweredFilters: () => undefined,
       setData: (value) => calls.setData.push(value),
       setError: (value) => calls.setError.push(value),
       setIsFetching: (value) => calls.setIsFetching.push(value),

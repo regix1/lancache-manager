@@ -52,10 +52,6 @@
     box-shadow: 0 0 0 1px var(--theme-primary);
   }
 
-  .dl-card-evicted {
-    opacity: 0.6;
-  }
-
   /* The whole collapsed summary is one click target */
   .dl-card-header {
     display: flex;
@@ -649,7 +645,7 @@
     padding: 0.4rem 0.6rem;
     font-size: var(--font-size-xs);
     font-weight: 500;
-    color: var(--theme-text-muted);
+    color: var(--theme-text-secondary);
     background: var(--theme-bg-surface);
     border: 1px solid var(--theme-border-secondary);
     border-radius: var(--theme-border-radius);
@@ -889,17 +885,18 @@
     width: 100%;
   }
 
-  /* Zero basis, not auto: with auto the four-icon control measures wider than the
+  /* One fixed basis, not auto: with auto the four-icon control measures wider than the
      three-label one, so the seam between them sits a few px right of the seam the
-     50/50 dropdown rows above draw. */
+     50/50 dropdown rows above draw. 9rem is the least that holds the three labels in
+     every language, so a narrower row wraps instead of squeezing them. */
   .downloads-view-row .segmented-control-container {
-    flex: 1 1 0;
+    flex: 1 1 9rem;
     min-width: 0;
   }
 
   /* The tooltip wrapper is the container's flex item, so the split lands on it and the
      button fills it. Narrower side padding than the default segment keeps both controls
-     on one line down to 360px. */
+     on one line down to 360px while no event frame narrows the page. */
   .downloads-view-row .segmented-control-slot {
     flex: 1 1 0;
     min-width: 0;
@@ -1251,10 +1248,6 @@
     background-color: var(--theme-bg-tertiary-strong);
   }
 
-  .retro-row-evicted {
-    opacity: 0.6;
-  }
-
   /* Stacked start / end timestamp readout */
   .retro-time {
     display: flex;
@@ -1536,11 +1529,6 @@
       margin-right: calc(-1 * var(--pagination-offset, 1.5rem));
       margin-bottom: calc(-1 * var(--pagination-offset, 1.5rem));
     }
-  }
-
-  /* Evicted row dimming for dashboard recent downloads */
-  .evicted-row {
-    opacity: 0.6;
   }
 
   /* ===== DOWNLOADS SETTINGS PANEL (gear toggle) ===== */

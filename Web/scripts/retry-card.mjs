@@ -29,30 +29,31 @@ const SHIMMER = '.skeleton-shimmer';
 const BATCH = '/api/dashboard/batch';
 const GITHUB_LIST =
   'https://api.github.com/repos/regix1/lancache-manager/contents/community-themes';
-const THEME_FILE = [
-  '[meta]',
-  'name = "Harbor"',
-  'id = "harbor"',
-  'version = "1.0.0"',
-  'isDark = true',
-  '[colors]',
-  'primaryColor = "#00aa88"',
-  'bgPrimary = "#101018"',
-  'bgSecondary = "#181824"',
-  'textPrimary = "#f0f0f0"'
-].join('\n');
+const themeFile = (name) =>
+  [
+    '[meta]',
+    `name = "${name}"`,
+    'id = "harbor"',
+    'version = "1.0.0"',
+    'isDark = true',
+    '[colors]',
+    'primaryColor = "#00aa88"',
+    'bgPrimary = "#101018"',
+    'bgSecondary = "#181824"',
+    'textPrimary = "#f0f0f0"'
+  ].join('\n');
 const crossOrigin = { 'access-control-allow-origin': '*' };
 
 /** Matches the element that holds exactly the text of `key`. */
 const says = (key) => `text="${t(key)}"`;
 
-/** The app's own requests, and the one theme file the community list names. */
-const themesPage = () => {
+/** The app's own requests, and the one theme file the community list names, of the theme `name`. */
+export const themesPage = (name = 'Harbor') => {
   const app = server(makeStub());
   return async (route) =>
     new URL(route.request().url()).origin === builtAppOrigin
       ? app(route)
-      : route.fulfill({ headers: crossOrigin, body: THEME_FILE });
+      : route.fulfill({ headers: crossOrigin, body: themeFile(name) });
 };
 
 /** Clicks the text of `key`: a card's title opens or closes it, a tab's label shows it. */
