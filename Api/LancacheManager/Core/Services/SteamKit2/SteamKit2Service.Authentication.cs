@@ -72,15 +72,14 @@ public partial class SteamKit2Service
         string? twoFactorCode = null,
         string? emailCode = null,
         bool allowMobileConfirmation = false,
-        Guid? ownerAccountId = null,
         IntegrationCaller? caller = null,
         Guid? attemptId = null,
         bool recover = false,
         CancellationToken cancellationToken = default)
     {
-        // The nullable-owner entry is retained for trusted internal callers. HTTP callers supply
-        // the server-resolved identity, including the initiating LANCache session.
-        caller ??= new(ownerAccountId, ownerAccountId, ownerAccountId is not null);
+        // Trusted internal callers name nobody. HTTP callers supply the server-resolved identity,
+        // including the initiating LANCache session.
+        caller ??= new(null, null, false);
         if (!string.IsNullOrWhiteSpace(twoFactorCode) && attemptId is not null)
         {
             PhoneApproval? phone = null;

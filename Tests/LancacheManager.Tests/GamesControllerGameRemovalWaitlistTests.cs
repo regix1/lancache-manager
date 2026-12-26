@@ -9,7 +9,6 @@ using LancacheManager.Controllers;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
 using LancacheManager.Core.Services.BattleNet;
-using LancacheManager.Infrastructure.Data;
 using LancacheManager.Infrastructure.Services;
 using LancacheManager.Models;
 using LancacheManager.Infrastructure.Utilities;
@@ -1739,7 +1738,7 @@ internal sealed class RemovalRepairHarness : IAsyncDisposable
         }
 
         // A replaced identity names the one log the harness's log folders hold.
-        private async Task WritePublicationAsync(
+        internal async Task WritePublicationAsync(
             ProcessStartInfo start,
             NginxFileIdentity? replaced,
             CancellationToken cancellationToken)

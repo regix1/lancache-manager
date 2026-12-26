@@ -1749,8 +1749,14 @@ public abstract partial class PrefillDaemonServiceBase
         lock (session.PrefillLock)
         {
             // A session held as signed in is accepted only when the status just read says its container is not.
-            if ((session.AuthState != DaemonAuthState.NotAuthenticated
-                    && !(session.AuthState == DaemonAuthState.Authenticated && currentStatus is not null))
+            if (session.AuthState == DaemonAuthState.Authenticated && currentStatus is null)
+            {
+                throw new ConflictException("The daemon disconnected during the saved sign-in.")
+                {
+                    StageKey = "prefill.persistent.loginDisconnected"
+                };
+            }
+            if (session.AuthState is not (DaemonAuthState.NotAuthenticated or DaemonAuthState.Authenticated)
                 || session.PendingLoginChallenge is not null
                 || string.Equals(currentStatus?.Status, "logging-in", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(currentStatus?.Status, "authenticating", StringComparison.OrdinalIgnoreCase)
@@ -1909,8 +1915,8 @@ public abstract partial class PrefillDaemonServiceBase
             {
                 lease.Dispose();
             }
-            // The Steam daemon answers a refused login and a Steam it cannot reach the same way; only its status names a
-            // lost connection. A status that cannot be read leaves the refused sign-in.
+            // The Steam daemon answers every failed login the same way; only its status names a lost connection or why the
+            // sign-in failed. A status that cannot be read leaves the refused sign-in.
             DaemonStatus? rejectedStatus = null;
             if (!accepted && Platform == PrefillPlatform.Steam)
             {
@@ -1926,13 +1932,17 @@ public abstract partial class PrefillDaemonServiceBase
             lock (session.PrefillLock)
             {
                 ThrowIfLoginRevoked(session, loginId);
+                if (rejectedStatus is not null)
+                {
+                    RecordSignInFailure(session, rejectedStatus);
+                    if (rejectedStatus.ErrorCode == "auth-lost" && session.LastLoginFailureKey is null)
+                    {
+                        session.LastLoginFailure = RunWarning.FromKey("errors.steam.connectionFailed");
+                    }
+                }
             }
             if (!accepted)
             {
-                if (rejectedStatus?.ErrorCode == "auth-lost")
-                {
-                    session.LastLoginFailure = RunWarning.FromKey("errors.steam.connectionFailed");
-                }
                 await FailLoginFastAsync(session, session.Id, "Integration login was rejected by the daemon.");
                 return null;
             }
@@ -1992,6 +2002,13 @@ public abstract partial class PrefillDaemonServiceBase
                 return null;
             }
 
+            if (finalStatus is not null)
+            {
+                lock (session.PrefillLock)
+                {
+                    RecordSignInFailure(session, finalStatus);
+                }
+            }
             await FailLoginFastAsync(
                 session,
                 session.Id,
@@ -2059,6 +2076,13 @@ public abstract partial class PrefillDaemonServiceBase
         }
         catch (Exception ex)
         {
+            // This sign-in cleared the key when it started, so a key set now is the reason the daemon gave before the call
+            // failed. It already ended the sign-in, and the answer names the same key.
+            if (session.LastLoginFailureKey is not null)
+            {
+                await FailLoginFastAsync(session, session.Id, "Integration login failed.");
+                return null;
+            }
             // A keyed refusal (a daemon command code or another keyed ApiException such as an unreachable host) ends
             // on that reason's key and context rather than the generic refused sign-in. An uncoded
             // DaemonCommandException stays unkeyed so it keeps the refused sign-in ending.
@@ -2401,6 +2425,21 @@ public abstract partial class PrefillDaemonServiceBase
                 return LoginAttemptResult.LoginFailed;
             }
 
+            // The push of a failure can be lost with the connection; the daemon's status then still names it. The automatic
+            // sign-in has no operation and stays silent.
+            if (finalStatus is { IsLoggingIn: false }
+                && LoginFailureReasonKey(finalStatus.SignInFailure) is not null
+                && session.LoginOperationId is not null)
+            {
+                lock (session.PrefillLock)
+                {
+                    ThrowIfLoginRevoked(session, loginId);
+                    RecordSignInFailure(session, finalStatus);
+                }
+                await FailLoginFastAsync(session, sessionId, "The daemon no longer runs the sign-in.");
+                return LoginAttemptResult.LoginFailed;
+            }
+
             _logger.LogWarning(
                 "Session {SessionId} login started but no challenge was received from the daemon",
                 sessionId);
@@ -2616,6 +2655,30 @@ public abstract partial class PrefillDaemonServiceBase
     }
 
     /// <summary>
+    /// The text key of a reason the Steam, Epic and Xbox daemons give for a failed sign-in, or null for a reason this app
+    /// does not know and for none.
+    /// </summary>
+    private static string? LoginFailureReasonKey(string? reason) => reason switch
+    {
+        "login-file-unreadable" => "errors.prefill.loginFileUnreadable",
+        "too-many-attempts" => "errors.steam.tooManyAttempts",
+        _ => null
+    };
+
+    /// <summary>
+    /// Keeps the reason a status answer gives for a sign-in that just failed, unless the daemon's push already gave one.
+    /// Only for a sign-in that ends as failed: the answer may still describe the sign-in before one the daemon has not
+    /// started yet. The caller holds <see cref="DaemonSession.PrefillLock"/>.
+    /// </summary>
+    private static void RecordSignInFailure(DaemonSession session, DaemonStatus status)
+    {
+        if (session.LastLoginFailureKey is null && LoginFailureReasonKey(status.SignInFailure) is { } reasonKey)
+        {
+            session.LastLoginFailure = RunWarning.FromKey(reasonKey);
+        }
+    }
+
+    /// <summary>
     /// Terminal handler for a fail-fast login: records the daemon's real error text on the session
     /// (read by <see cref="ResolveStartWithoutChallengeAsync"/>), resets auth state since the
     /// login definitively failed, and broadcasts the state change so the "authenticating" UI clears.
@@ -2717,6 +2780,7 @@ public abstract partial class PrefillDaemonServiceBase
             {
                 return;
             }
+            RecordSignInFailure(session, status);
         }
         await FailLoginFastAsync(session, session.Id, "The daemon no longer runs the sign-in.");
     }

@@ -250,7 +250,7 @@ test('(1) a typed nickname outlives another session renaming the client, and its
     's1',
     'the Save must be checked against the copy the draft started from'
   );
-  assert.match(page.failureText(), /pane\.unsavedPart\.nickname/);
+  assert.match(page.failureText(), /common\.changedElsewhere/);
   assert.deepEqual(page.server.puts, [], 'the rule is not sent after a stale nickname answer');
 });
 

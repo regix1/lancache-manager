@@ -670,7 +670,7 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
             });
         }
         clients.Enqueue(client);
-        var (_, database) = NewDatabase();
+        (_, IDbContextFactory<AppDbContext> database) = NewDatabase();
         var sessionService = new PrefillSessionService(database, NullLogger<PrefillSessionService>.Instance);
         var gateway = new RecordingContainerGateway();
         var daemon = new TestSteamDaemon(
@@ -2031,8 +2031,8 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
     public async Task StartAsync_RecreateRunCloseRefused_NextImageCheckCreatesTheContainerAsync(bool lookupFails)
     {
         var refusal = new FirstRunEndRefused();
-        var (options, daemon, gateway, priorSessionId) = SetupRecreateScenario(
-            DateTime.UtcNow.AddDays(30), interceptors: [refusal]);
+        (DbContextOptions<AppDbContext> options, TestSteamDaemon daemon, RecordingContainerGateway gateway, string priorSessionId) =
+            SetupRecreateScenario(DateTime.UtcNow.AddDays(30), interceptors: [refusal]);
         using TestSteamDaemon started = daemon;
         Guid runId = await SeedOpenRunAsync(
             new PrefillSessionService(new TestDbContextFactory(options), NullLogger<PrefillSessionService>.Instance), priorSessionId);

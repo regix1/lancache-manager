@@ -881,7 +881,6 @@ test('scheduled picker merges unknowns, coalesces bursts and rejects old-session
     setGameLoaded: () => undefined,
     t: (key) => key,
     setLoadingGameSelectionService: () => undefined,
-    setGameSelectionError: () => undefined,
     setGameSelection: (update) => {
       selection = update(selection);
     },
@@ -1072,7 +1071,6 @@ const scheduled = (fetchGames) => {
     message: null
   };
   let loadError = 'previous load failure';
-  let actionError = 'cache removal failed';
   let loading = null;
   let loaded = true;
   const gameSelectionRef = { current: selection };
@@ -1100,9 +1098,6 @@ const scheduled = (fetchGames) => {
     setGameLoaded: (value) => {
       loaded = value;
     },
-    setGameSelectionError: (value) => {
-      actionError = value;
-    },
     setGameSelection: (update) => {
       selection = update(selection);
       gameSelectionRef.current = selection;
@@ -1123,7 +1118,7 @@ const scheduled = (fetchGames) => {
       liftHookCallback(modalPath, 'useCallback', 'const key = `${serviceKey}:${sessionId}`'),
       bindings
     ),
-    state: () => ({ selection, loadError, actionError, loading, loaded })
+    state: () => ({ selection, loadError, loading, loaded })
   };
 };
 
@@ -1244,7 +1239,7 @@ test('scheduled picker accepts only the current session cache result', async () 
   assert.deepEqual(picker.state().selection.outdatedAppIds, ['B']);
 });
 
-test('failed scheduled load drains pending authentication and clears only its load error', async () => {
+test('failed scheduled load drains pending authentication and clears its load error', async () => {
   let reject;
   const calls = [];
   const picker = scheduled(async (...args) => {
@@ -1270,7 +1265,6 @@ test('failed scheduled load drains pending authentication and clears only its lo
   assert.equal(calls.length, 2);
   assert.equal(calls[0][2], 's1');
   assert.equal(picker.state().loadError, null);
-  assert.equal(picker.state().actionError, 'cache removal failed');
   assert.deepEqual(picker.state().selection.unknownAppIds, []);
 });
 

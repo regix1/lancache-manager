@@ -715,11 +715,11 @@ public sealed class AccessService
         return promoted;
     }
 
-    public bool PromotePendingOidc(long revision, string issuer, string subject, Guid? ownerAccountId = null)
+    public bool PromotePendingOidc(long revision, string issuer, string subject)
     {
         var loginId = _stateService.GetState().Access.PendingOidc?.Id;
         return loginId is not null
-            && PromotePendingLogin(loginId, revision, issuer, subject, ownerAccountId);
+            && PromotePendingLogin(loginId, revision, issuer, subject);
     }
 
     public void SetOidcOwnerAccount(string loginId, Guid accountId, long revision)

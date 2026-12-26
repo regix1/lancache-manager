@@ -488,7 +488,7 @@ export const inspectLogRemoval = (card) => {
     : false;
   const serviceRows = item?.props.children ? ofType(item.props.children, 'ServiceRow') : [];
   return {
-    loading: ofType(tree, 'LoadingState').length > 0,
+    loading: ofType(tree, 'DatasourceListSkeleton').length > 0,
     queuedBadge,
     statusBadge: item?.props.statusBadge,
     serviceRows

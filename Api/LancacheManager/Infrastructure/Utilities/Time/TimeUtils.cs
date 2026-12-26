@@ -11,11 +11,10 @@ public static class TimeUtils
     /// Supports formats like "15m", "1h", "24h", "7d", "30d", "1w", "1m", "1y", etc.
     /// </summary>
     /// <param name="period">The time period string (e.g., "24h", "7d", "1w")</param>
-    /// <param name="now">The reference time (defaults to DateTime.UtcNow if not specified)</param>
     /// <returns>The cutoff DateTime, or null if period is null/empty/"all"</returns>
-    public static DateTime? ParseTimePeriod(string? period, DateTime? now = null)
+    public static DateTime? ParseTimePeriod(string? period)
     {
-        var referenceTime = now ?? DateTime.UtcNow;
+        DateTime referenceTime = DateTime.UtcNow;
 
         return period?.ToLower() switch
         {

@@ -137,6 +137,8 @@ public enum LogReadOutcome
 public sealed class LogProcessingBatchState
 {
     public required int ChildCount { get; init; }
+    /// <summary>The datasources without a start position when the batch began; the batch reads them from line 1.</summary>
+    public IReadOnlyList<string> StartUnsetDatasources { get; init; } = [];
     public int CompletedChildren { get; set; }
     public long EntriesProcessed { get; set; }
     public long LinesProcessed { get; set; }

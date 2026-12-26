@@ -10,7 +10,7 @@ import type {
 import type { TFunction } from 'i18next';
 import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
 import ApiService from '@services/api.service';
-import type { CredentialChallenge, PrefillLoginEnding } from '@/types';
+import type { CredentialChallenge } from '@/types';
 import { SCHEDULED_PREFILL_ACCOUNT_SERVICE_IDS } from './constants';
 import { getPersistentServiceId } from './scheduledPrefillPlatformUi';
 import {
@@ -30,7 +30,9 @@ import {
   hasPersistentLoginIntent,
   isPersistentLoginAuthenticatedResponse,
   isPersistentLoginCredentialChallenge,
+  lastLoginSessions,
   markPersistentLoginAuthenticated,
+  notePersistentLoginSession,
   notePageLoginAttempt,
   persistentLoginMessages,
   pushedStepCounts,
@@ -38,6 +40,7 @@ import {
   resetPersistentLoginState,
   sessionPushCounts,
   updatePersistentLoginState,
+  type LoginSessionState,
   type PersistentLoginWaitKey
 } from './persistentLoginStore';
 
@@ -81,11 +84,8 @@ interface AuthStateChangedPayload {
   loginAttempt: number;
 }
 
-interface UpdatedSession {
+interface UpdatedSession extends LoginSessionState {
   id: string;
-  authState?: string;
-  loginAttempt: number;
-  loginEnding?: PrefillLoginEnding;
   loginWaitKey?: PersistentLoginWaitKey | null;
 }
 
@@ -136,6 +136,7 @@ export function handleLoginAuthState(key: LoginKey, event: AuthStateChangedPaylo
 export function handleLoginSession(key: LoginKey, session: UpdatedSession, t: TFunction): void {
   const isPage = splitLoginKey(key).sessionId !== null;
   if (isPage) {
+    notePersistentLoginSession(key, session);
     if (notePageLoginAttempt(key, session.loginAttempt, session.authState === 'Authenticated')) {
       return;
     }
@@ -246,6 +247,9 @@ export function usePersistentLoginChallengeSignalR({
       const sessionUpdatedEvent = getPersistentPrefillSessionUpdatedEvent(serviceId);
       const sessionUpdatedHandler: EventHandler = (message) => {
         const session = message as UpdatedSession;
+        // Also while no sign-in of this window waits: a refused Log in shows what holds the container.
+        if (containersByService.get(serviceId)?.sessionId === session.id)
+          notePersistentLoginSession(serviceId, session);
         if (!sessionMatches(containersByService, serviceId, session.id)) return;
         handleLoginSession(serviceId, session, t);
       };
@@ -266,6 +270,15 @@ export function usePersistentLoginChallengeSignalR({
       }
     };
   }, [enabled, on, off, containersByService, t]);
+
+  // Once nobody listens, no update can end a refusal that one has confirmed.
+  useEffect(() => {
+    if (!enabled) return;
+    return () => {
+      for (const serviceId of LOGIN_REQUIRED_SERVICE_IDS)
+        notePersistentLoginSession(serviceId, null);
+    };
+  }, [enabled]);
 
   // The pushes above are the only way a waiting sign-in moves; after a reconnect, whatever was pushed while the socket was
   // down is read once. A failed read leaves the dialog to the next push or its own deadline.
@@ -299,19 +312,32 @@ export function usePersistentLoginChallengeSignalR({
     }
 
     // What a waiting Log in waits for arrives only with a session push, and no challenge exists yet
-    // to read it from, so the session itself is read.
+    // to read it from, so the session itself is read. So is one whose Log in was refused for a reason
+    // the server named, which can be over by now.
     const waiting = LOGIN_REQUIRED_SERVICE_IDS.flatMap((serviceId) => {
       const sessionId = containersByService.get(serviceId)?.sessionId;
-      return sessionId && sessionMatches(containersByService, serviceId, sessionId)
-        ? [{ serviceId, sessionId, pushes: sessionPushCounts.get(serviceId) ?? 0 }]
+      return sessionId &&
+        (sessionMatches(containersByService, serviceId, sessionId) ||
+          getPersistentLoginState(serviceId).error?.key !== undefined)
+        ? [
+            {
+              serviceId,
+              sessionId,
+              pushes: sessionPushCounts.get(serviceId) ?? 0,
+              last: lastLoginSessions.get(serviceId)
+            }
+          ]
         : [];
     });
     if (waiting.length === 0) return;
     void ApiService.getActivePrefillSessions().then(
       (sessions) => {
-        for (const { serviceId, sessionId, pushes } of waiting) {
+        for (const { serviceId, sessionId, pushes, last } of waiting) {
           // A session the caller may not see is left out of the answer, which says nothing about its key.
           const session = sessions.find((candidate) => candidate.id === sessionId);
+          // An update that came during the read is newer than its answer.
+          if (session && lastLoginSessions.get(serviceId) === last)
+            notePersistentLoginSession(serviceId, session);
           if (
             !session ||
             (sessionPushCounts.get(serviceId) ?? 0) !== pushes ||

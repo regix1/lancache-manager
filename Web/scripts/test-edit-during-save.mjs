@@ -168,6 +168,7 @@ test('client nickname: addresses changed during the save stay unsaved in the pan
     editsRef,
     startedFromRef: { current: { id: 7 } },
     saveNickname: () => members.promise,
+    refusal: null,
     createClientGroup: async () => {
       throw new Error('not a create');
     },
@@ -1375,7 +1376,6 @@ const preferencesPaneHarness = () => {
     setPrefsLoaded: () => undefined,
     setLoadError: () => undefined,
     setPrefsRetrying: () => undefined,
-    setSavingField: () => undefined,
     getErrorMessage: (error) => error.message,
     ApiService: {
       getSessionPreferences: () => request('GET'),

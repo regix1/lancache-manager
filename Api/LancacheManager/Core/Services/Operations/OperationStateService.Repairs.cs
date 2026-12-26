@@ -254,6 +254,16 @@ public partial class OperationStateService
         // position is the line the install starts at, and a reset would import every line before it.
         // An eviction removal's redo also marks its finished sources, which keep their answer.
         bool startUnset = _stateService.IsLogStartUnset(datasource);
+        // A later try of such a step can find the position the seed stored since. The rewrite can take out lines it
+        // counts, and a stop before the lowered position is saved would skip as many new ones. So the seed counts the
+        // log again after the rewrite.
+        if (GetRequiredRepair(operationId).Sources.Any(source =>
+            LogStepUnfinished(source)
+            && !source.ResetLogPositions
+            && string.Equals(source.Datasource, datasource, StringComparison.OrdinalIgnoreCase)))
+        {
+            _stateService.UnsetLogStart(datasource);
+        }
         return SaveRepairSourceAsync(operationId, datasource, source =>
         {
             if (startUnset && !source.LogPositionsKept)

@@ -1,7 +1,5 @@
-using LancacheManager.Controllers;
 using LancacheManager.Middleware;
 using LancacheManager.Models;
-using LancacheManager.Security;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 

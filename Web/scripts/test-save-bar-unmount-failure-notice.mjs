@@ -228,6 +228,25 @@ const runRulePaneCase = async (firstPick, secondPick) => {
   return page.notifyErrors.length + page.errors.length;
 };
 
+test('a nickname refused after its pane was left is named in a notice', async () => {
+  const page = mountClients({ groups: [group(DESK_ID, DESK, [DESK_ADDRESS])] });
+  await page.settle();
+  await page.typeNickname('Desk PC');
+  const answer = deferred();
+  page.groupWrites.updateClientGroup = () => answer.promise;
+  await page.settle();
+  await page.save();
+  await page.choose('management.sections.clients.list.prefillTraffic');
+  answer.resolve({ status: 'stale', currentGroup: group(DESK_ID, 'Study', [DESK_ADDRESS], 's2') });
+  await settleTicks();
+  assert.deepEqual(page.notifyErrors, [
+    {
+      message: 'management.sections.clients.pane.unsavedPart.nickname',
+      error: 'modals.clientGroup.errors.changedElsewhere'
+    }
+  ]);
+});
+
 test('every SaveBar pane reports a failed save via an app-level notice after unmounting', async () => {
   assert.ok(foundSaveBarFiles.length > 0, 'expected at least one <SaveBar caller in Web/src');
   assert.deepEqual(

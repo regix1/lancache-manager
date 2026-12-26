@@ -18,6 +18,7 @@ import { DiskObjectActionGate } from '@components/features/management/DiskObject
 import { Alert } from '@components/ui/Alert';
 import Badge from '@components/ui/Badge';
 import { ErrorBlock } from '@components/ui/ErrorBlock';
+import { HeldHeight } from '@components/ui/HeldHeight';
 import { Button } from '@components/ui/Button';
 import { Tooltip } from '@components/ui/Tooltip';
 import { isCardDiskActionBlocked } from '@utils/cardDirectoryNotice';
@@ -349,6 +350,51 @@ const CacheManager: React.FC<CacheManagerProps> = ({
     </HelpPopover>
   );
 
+  const cacheSizeErrorBlock = cacheSizeError && (
+    <ErrorBlock
+      // Lower than the usual box, so that it fits the height of the tiles.
+      className="py-2"
+      title={t('management.cache.cacheSizeError')}
+      message={cacheSizeError}
+      retryLabel={t('common.retry')}
+      onRetry={() => fetchCacheSize()}
+      retrying={cacheSizeLoading}
+    />
+  );
+  const sizeTile = (label: string, value: string | null, badge?: React.ReactNode) => (
+    <div className="mgmt-stat">
+      <p className="mgmt-stat__label caps-label caps-label--sm">{label}</p>
+      {/* Without a value the line keeps its height. */}
+      <p className="mgmt-stat__value">{value ?? '\u00a0'}</p>
+      {badge}
+    </div>
+  );
+  const estimatedTime = getEstimatedTime();
+  // Before a size is read, the empty tiles only hold their room.
+  const sizeTiles = (
+    <div className="mgmt-stat-grid">
+      {sizeTile(t('management.cache.cacheSize'), cacheSize && formatBytes(cacheSize.totalBytes))}
+      {sizeTile(t('management.cache.files'), cacheSize && formatCount(cacheSize.totalFiles))}
+      {sizeTile(
+        t('management.cache.directories'),
+        cacheSize && formatCount(cacheSize.hexDirectories)
+      )}
+      {(!cacheSize || estimatedTime) &&
+        sizeTile(t('management.cache.estDeletionTime'), estimatedTime)}
+      {sizeTile(
+        cacheSize?.isCached === false
+          ? t('management.cache.freshScan')
+          : t('management.cache.cachedScan'),
+        cacheSize && formatRelativeTime(cacheSize.timestamp),
+        cacheSize && cacheStatus?.hasCacheScan && cacheStatus.scanStale && (
+          <Badge variant="warning" className="self-start">
+            {t('dashboard.cards.staleScanData')}
+          </Badge>
+        )
+      )}
+    </div>
+  );
+
   return (
     <>
       <AccordionSection
@@ -376,66 +422,25 @@ const CacheManager: React.FC<CacheManagerProps> = ({
                 </Alert>
               )}
 
-              {cacheSizeError && (
-                <ErrorBlock
-                  title={t('management.cache.cacheSizeError')}
-                  message={cacheSizeError}
-                  retryLabel={t('common.retry')}
-                  onRetry={() => fetchCacheSize()}
-                  retrying={cacheSizeLoading}
-                />
-              )}
-
-              {cacheSizeLoading && !cacheSize && !cacheSizeError ? (
-                <div className="flex items-center gap-2 text-xs text-themed-muted">
-                  <LoadingSpinner inline size="xs" />
-                  <span>{t('management.cache.calculatingSize')}</span>
-                </div>
-              ) : cacheSize ? (
-                <div className="mgmt-stat-grid">
-                  <div className="mgmt-stat">
-                    <p className="mgmt-stat__label caps-label caps-label--sm">
-                      {t('management.cache.cacheSize')}
-                    </p>
-                    <p className="mgmt-stat__value">{formatBytes(cacheSize.totalBytes)}</p>
-                  </div>
-                  <div className="mgmt-stat">
-                    <p className="mgmt-stat__label caps-label caps-label--sm">
-                      {t('management.cache.files')}
-                    </p>
-                    <p className="mgmt-stat__value">{formatCount(cacheSize.totalFiles)}</p>
-                  </div>
-                  <div className="mgmt-stat">
-                    <p className="mgmt-stat__label caps-label caps-label--sm">
-                      {t('management.cache.directories')}
-                    </p>
-                    <p className="mgmt-stat__value">{formatCount(cacheSize.hexDirectories)}</p>
-                  </div>
-                  {getEstimatedTime() && (
-                    <div className="mgmt-stat">
-                      <p className="mgmt-stat__label caps-label caps-label--sm">
-                        {t('management.cache.estDeletionTime')}
-                      </p>
-                      <p className="mgmt-stat__value">{getEstimatedTime()}</p>
+              {cacheSize ? (
+                <>
+                  {cacheSizeErrorBlock}
+                  {sizeTiles}
+                </>
+              ) : (
+                <HeldHeight loading={sizeTiles}>
+                  {cacheSizeError ? (
+                    cacheSizeErrorBlock
+                  ) : cacheSizeLoading ? (
+                    <div className="flex items-center gap-2 text-xs text-themed-muted">
+                      <LoadingSpinner inline size="xs" />
+                      <span>{t('management.cache.calculatingSize')}</span>
                     </div>
+                  ) : (
+                    <EmptyState variant="text" title={t('management.cache.clickScanToCalculate')} />
                   )}
-                  <div className="mgmt-stat">
-                    <p className="mgmt-stat__label caps-label caps-label--sm">
-                      {cacheSize.isCached
-                        ? t('management.cache.cachedScan')
-                        : t('management.cache.freshScan')}
-                    </p>
-                    <p className="mgmt-stat__value">{formatRelativeTime(cacheSize.timestamp)}</p>
-                    {cacheStatus?.hasCacheScan && cacheStatus.scanStale && (
-                      <Badge variant="warning" className="self-start">
-                        {t('dashboard.cards.staleScanData')}
-                      </Badge>
-                    )}
-                  </div>
-                </div>
-              ) : !cacheSizeError ? (
-                <EmptyState variant="text" title={t('management.cache.clickScanToCalculate')} />
-              ) : null}
+                </HeldHeight>
+              )}
             </div>
 
             {/* Configuration Options */}

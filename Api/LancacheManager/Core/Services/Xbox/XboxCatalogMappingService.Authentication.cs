@@ -109,16 +109,15 @@ public partial class XboxCatalogMappingService
     /// Xbox authentication chain succeeds.
     /// </summary>
     public Task<XboxDeviceCodeChallenge> StartLoginAsync(CancellationToken cancellationToken = default)
-        => StartLoginAsync(null, null, null, false, cancellationToken);
+        => StartLoginAsync(null, null, false, cancellationToken);
 
     public async Task<XboxDeviceCodeChallenge> StartLoginAsync(
-        Guid? ownerAccountId,
-        IntegrationCaller? caller = null,
+        IntegrationCaller? caller,
         Guid? attemptId = null,
         bool recover = false,
         CancellationToken cancellationToken = default)
     {
-        caller ??= new(ownerAccountId, ownerAccountId, ownerAccountId is not null);
+        caller ??= new(null, null, false);
         IntegrationLogin login = await _authStorage.BeginIntegrationLoginAsync(caller, attemptId, recover, cancellationToken);
         var lifetime = CancellationTokenSource.CreateLinkedTokenSource(_shutdownCts.Token);
         // The device code's limit bounds only the steps before the account is saved; the sign-in's own source (shutdown,

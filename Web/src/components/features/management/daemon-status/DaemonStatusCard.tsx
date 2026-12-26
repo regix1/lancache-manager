@@ -4,8 +4,10 @@ import { AccordionSection } from '@components/ui/AccordionSection';
 import { SectionErrorChip, SectionHeaderChip } from '@components/ui/SectionHeaderActions';
 import { Button } from '@components/ui/Button';
 import { ErrorBlock } from '@components/ui/ErrorBlock';
+import { HeldHeight } from '@components/ui/HeldHeight';
 import { HelpPopover, HelpSection, HelpNote, HelpDefinition } from '@components/ui/HelpPopover';
 import { LoadingState } from '@components/ui/ManagerCard';
+import { SignInReason } from '@components/initialization/SignInReason';
 import { useAccordionGroupItem } from '@contexts/AccordionGroupContext';
 import type { ColorToken } from '@utils/eventColors';
 import type { DaemonStatusHelpContent, DaemonStatusIcon } from './daemonStatus.types';
@@ -47,7 +49,7 @@ interface DaemonStatusCardProps {
   loadError: string | null;
   /** "Failed to load {service} status", the box title. */
   loadErrorTitle: string;
-  /** Reads the status again; the box's Retry. */
+  /** Reads the status again; the Retry of the box and of the reason. */
   onRetry: () => Promise<unknown>;
   /** Drives the badge and selects between the connected and disconnected copy. */
   connected: boolean;
@@ -106,6 +108,63 @@ const DaemonStatusCard: React.FC<DaemonStatusCardProps> = ({
     )
   ) : undefined;
 
+  const answered = !loading && loadError === null;
+  // Until a read answers, the hidden panel gives the card its height, without a reason.
+  const reason = answered ? auth?.reason : undefined;
+  const statusPanel = (
+    <div className="p-3 rounded-lg bg-themed-tertiary">
+      {/* With a reason, its Retry and the sign-in button stand on one line at the bottom. */}
+      <div
+        className={`flex flex-col sm:flex-row ${reason ? 'sm:items-end' : 'sm:items-center'} sm:justify-between gap-4`}
+      >
+        <div className="flex-1 min-w-0">
+          <p className="text-themed-primary text-sm font-medium mb-1 break-words">{headline}</p>
+          <p className="text-xs text-themed-muted">{detail}</p>
+          {extraDetail}
+          {reason && (
+            <div className="mt-2 sm:[&_button]:self-end">
+              <SignInReason
+                reason={reason}
+                onRetry={auth?.enabled ? () => void onRetry() : undefined}
+              />
+            </div>
+          )}
+        </div>
+        {readout && <div className="flex-shrink-0">{readout}</div>}
+        {/* Stacked, the row is a column and the button would sit against the left edge while
+            Steam's card keeps its actions on the right. self-end holds that edge below sm;
+            above it justify-between already does the job. */}
+        {auth?.enabled && (
+          <div className="flex-shrink-0 self-end sm:self-auto">
+            {connected ? (
+              <Button
+                onClick={auth.onLogout}
+                loading={auth.loggingOut}
+                disabled={auth.logoutDisabled}
+                variant="filled"
+                color="secondary"
+                size="sm"
+              >
+                {auth.logoutLabel}
+              </Button>
+            ) : (
+              <Button
+                onClick={auth.onLogin}
+                loading={auth.loginPending}
+                disabled={auth.loginDisabled}
+                variant="filled"
+                color="primary"
+                size="sm"
+              >
+                {auth.loginLabel}
+              </Button>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+
   const helpAccessory = (
     <HelpPopover position="left" width={320} aria-label={t('common.help')}>
       <HelpSection title={t('management.sections.integrations.daemon.help.aboutTitle')}>
@@ -129,65 +188,25 @@ const DaemonStatusCard: React.FC<DaemonStatusCardProps> = ({
       // The open card's headline says the same status, so the chip is for the closed card.
       badge={expanded ? undefined : loadError !== null ? <SectionErrorChip /> : statusBadge}
     >
-      {loading ? (
-        <LoadingState message={loadingMessage} shape="cards" rows={1} />
-      ) : loadError !== null ? (
-        <ErrorBlock
-          title={loadErrorTitle}
-          message={loadError}
-          retryLabel={t('common.retry')}
-          onRetry={onRetry}
-        />
+      {answered ? (
+        statusPanel
       ) : (
-        <div className="space-y-3">
-          <div className="p-3 rounded-lg bg-themed-tertiary">
-            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-              <div className="flex-1 min-w-0">
-                <p className="text-themed-primary text-sm font-medium mb-1 break-words">
-                  {headline}
-                </p>
-                <p className="text-xs text-themed-muted">{detail}</p>
-                {extraDetail}
-                {auth?.reason && (
-                  <p className="text-xs text-themed-muted mt-1" role="status">
-                    {auth.reason}
-                  </p>
-                )}
-              </div>
-              {readout && <div className="flex-shrink-0">{readout}</div>}
-              {/* Stacked, the row is a column and the button would sit against the left edge while
-                  Steam's card keeps its actions on the right. self-end holds that edge below sm;
-                  above it justify-between already does the job. */}
-              {auth?.enabled && (
-                <div className="flex-shrink-0 self-end sm:self-auto">
-                  {connected ? (
-                    <Button
-                      onClick={auth.onLogout}
-                      loading={auth.loggingOut}
-                      disabled={auth.logoutDisabled}
-                      variant="filled"
-                      color="secondary"
-                      size="sm"
-                    >
-                      {auth.logoutLabel}
-                    </Button>
-                  ) : (
-                    <Button
-                      onClick={auth.onLogin}
-                      loading={auth.loginPending}
-                      disabled={auth.loginDisabled}
-                      variant="filled"
-                      color="primary"
-                      size="sm"
-                    >
-                      {auth.loginLabel}
-                    </Button>
-                  )}
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
+        <HeldHeight loading={statusPanel}>
+          {loading ? (
+            <LoadingState message={loadingMessage} shape="panel" />
+          ) : (
+            loadError !== null && (
+              // Lower than the usual box, so that it fits the panel's height.
+              <ErrorBlock
+                className="py-2"
+                title={loadErrorTitle}
+                message={loadError}
+                retryLabel={t('common.retry')}
+                onRetry={onRetry}
+              />
+            )
+          )}
+        </HeldHeight>
       )}
 
       {children && <div className="mt-4">{children}</div>}

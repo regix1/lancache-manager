@@ -1,11 +1,9 @@
-import React, { Suspense } from 'react';
+import React from 'react';
 import { useTranslation } from 'react-i18next';
-import { Card } from '@components/ui/Card';
 import { AccordionGroupToggle } from '@components/ui/AccordionGroupToggle';
 import { GroupHeading } from '@components/ui/GroupHeading';
 import { TabPanel } from '@components/features/management/TabPanel';
 import HighlightGlow from '@components/ui/HighlightGlow';
-import { LoadingState } from '@components/ui/ManagerCard';
 import { type AuthMode } from '@services/auth.service';
 import SteamIntegrationCard from '../steam/SteamIntegrationCard';
 import GrafanaEndpoints from '../grafana/GrafanaEndpoints';
@@ -102,19 +100,7 @@ const IntegrationsSection: React.FC<IntegrationsSectionProps> = ({
       {/* Monitoring - Grafana endpoints (last group: no bottom margin) */}
       <div>
         <GroupHeading label={t('management.sections.integrations.monitoringMetrics')} />
-        <Suspense
-          fallback={
-            <Card>
-              <LoadingState
-                message={t('management.sections.integrations.loadingEndpoints')}
-                shape="rows"
-                rows={2}
-              />
-            </Card>
-          }
-        >
-          <GrafanaEndpoints />
-        </Suspense>
+        <GrafanaEndpoints />
       </div>
     </TabPanel>
   );

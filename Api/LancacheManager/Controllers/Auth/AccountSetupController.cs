@@ -225,7 +225,7 @@ public class AccountSetupController : ControllerBase
         }
         if (!string.IsNullOrEmpty(account.PasswordHash))
         {
-            return Conflict(ApiResponse.Error("Local credentials are already set; use the password change screen"));
+            return Conflict(ApiResponse.Error("Local credentials are already set; to change the password, run ./data/scripts/reset-main-admin-password.sh on the host"));
         }
 
         account.Username = request.Username.Trim();

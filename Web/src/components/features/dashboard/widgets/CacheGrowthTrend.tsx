@@ -9,6 +9,7 @@ import { useConnectionLost } from '@hooks/useConnectionLost';
 import LoadingSpinner from '@components/common/LoadingSpinner';
 import { EmptyState } from '@components/ui/ManagerCard';
 import { ErrorBlock } from '@components/ui/ErrorBlock';
+import { HeldHeight } from '@components/ui/HeldHeight';
 import { WidgetPanel } from '../WidgetPanel';
 import { getCacheGrowth, getCacheGrowthEmptyState } from './cacheGrowth';
 
@@ -78,6 +79,83 @@ const CacheGrowthTrend: React.FC<CacheGrowthTrendProps> = memo(
           ? 'text-themed-info'
           : 'text-themed-primary';
 
+    // Until the read answers, and after it failed with nothing to show, the card has the height of
+    // its loaded form: the size with its bar, the well and, on a range that has them, the figures.
+    const live = timeRange === 'live';
+    const firstRead = loading && !growth && !failed;
+    const failedWithoutGrowth = loadError !== null && !growth;
+    const hasFigures = growth !== null || (!live && (firstRead || failedWithoutGrowth));
+    const sizeBars = (
+      <div aria-hidden="true">
+        <div className="text-xl mb-3">
+          <span className="text-skeleton skeleton-shimmer w-2/5" />
+        </div>
+        <div className="cache-growth-progress mb-3 skeleton-shimmer" />
+      </div>
+    );
+    const liveText = (
+      <EmptyState
+        icon={TrendingUp}
+        subtitle={t('widgets.cacheGrowthTrend.liveRangeDesc')}
+        title={t('widgets.cacheGrowthTrend.liveRangeTitle')}
+        variant="panel"
+      />
+    );
+    const loadingWell = (
+      <div className="well-surface dash-well mb-4 p-3 flex-1 flex flex-col justify-center">
+        {live ? (
+          <HeldHeight loading={liveText}>
+            <div className="flex items-center justify-center gap-2 text-sm text-themed-muted">
+              <LoadingSpinner size="sm" inline />
+              <span>{t('common.loading')}</span>
+            </div>
+          </HeldHeight>
+        ) : (
+          <div className="flex items-center justify-center gap-2 text-xs text-themed-muted">
+            <LoadingSpinner size="xs" inline />
+            <span>{t('common.loading')}</span>
+          </div>
+        )}
+      </div>
+    );
+    const valueBar = (
+      <span>
+        <span className="text-skeleton skeleton-shimmer w-16" />
+      </span>
+    );
+    const figures = hasFigures && (
+      <div className="dash-readout dash-readout--footer">
+        <div className="dash-readout-item">
+          <div
+            className={`dash-readout-value${
+              recordedChange > 0 ? ' is-warning' : recordedChange < 0 ? ' is-info' : ''
+            }`}
+          >
+            {growth ? recordedChangeText : valueBar}
+          </div>
+          <div className="caps-label caps-label--wide dash-readout-label">
+            {t('widgets.cacheGrowthTrend.recordedChange')}
+          </div>
+        </div>
+        <div className="dash-readout-item">
+          <div className="dash-readout-value">{growth ? recordedPercentText : valueBar}</div>
+          <div className="caps-label caps-label--wide dash-readout-label">
+            {t('widgets.cacheGrowthTrend.recordedPercent')}
+          </div>
+        </div>
+      </div>
+    );
+    const loadErrorBlock = loadError !== null && !batchFailed && (
+      <ErrorBlock
+        className="mb-3 last:mb-0"
+        title={t('widgets.cacheGrowthTrend.loadFailed')}
+        message={loadError}
+        retryLabel={t('common.retry')}
+        onRetry={retryBatch}
+        retrying={batchRetrying}
+      />
+    );
+
     return (
       <WidgetPanel glass={glassmorphism}>
         <div className="flex items-center gap-2 mb-3">
@@ -94,6 +172,8 @@ const CacheGrowthTrend: React.FC<CacheGrowthTrendProps> = memo(
           !batchFailed && (
             <div className="text-sm text-themed-muted mb-3">{t('common.failedToLoad')}</div>
           )}
+
+        {loading && !hasCurrentCapacity && !failedSections.cache && sizeBars}
 
         {hasCurrentCapacity && (
           <>
@@ -120,38 +200,39 @@ const CacheGrowthTrend: React.FC<CacheGrowthTrendProps> = memo(
           </>
         )}
 
-        {loadError !== null && !batchFailed && (
-          <ErrorBlock
-            className="mb-3 last:mb-0"
-            title={t('widgets.cacheGrowthTrend.loadFailed')}
-            message={loadError}
-            retryLabel={t('common.retry')}
-            onRetry={retryBatch}
-            retrying={batchRetrying}
-          />
-        )}
-
-        {/* On a whole-batch failure without cached data, show a quiet title inside the well while
-            the page-level ErrorBlock carries the reason and Retry. */}
-        {loadError !== null && batchFailed && !growth && (
-          <div className="well-surface dash-well p-3 flex-1 flex flex-col justify-center">
-            <EmptyState
-              icon={TrendingUp}
-              title={t('widgets.cacheGrowthTrend.loadFailed')}
-              variant="panel"
-            />
-          </div>
-        )}
-
-        {/* A failed refetch keeps the previous snapshot, so the growth figures stay under the box. */}
-        {(loadError === null || growth) && (
-          <div className="well-surface dash-well p-3 flex-1 flex flex-col justify-center">
-            {loading && !growth && !failed ? (
-              <div className="flex items-center justify-center gap-2 py-4 text-sm text-themed-muted">
-                <LoadingSpinner size="sm" inline />
-                <span>{t('common.loading')}</span>
+        {failedWithoutGrowth ? (
+          <HeldHeight
+            loading={
+              <div className="flex flex-col h-full">
+                {!hasCurrentCapacity && sizeBars}
+                {loadingWell}
+                {figures}
               </div>
-            ) : growth ? (
+            }
+          >
+            {/* On a whole-batch failure without cached data, show a quiet title inside the well
+                while the page-level ErrorBlock carries the reason and Retry. */}
+            {loadErrorBlock || (
+              <div
+                className={`well-surface dash-well p-3 flex-1 flex flex-col justify-center ${live ? 'mb-4' : 'mb-7'}`}
+              >
+                <EmptyState
+                  icon={TrendingUp}
+                  title={t('widgets.cacheGrowthTrend.loadFailed')}
+                  variant="panel"
+                />
+              </div>
+            )}
+          </HeldHeight>
+        ) : (
+          // A failed refetch keeps the previous snapshot, so the growth figures stay under the box.
+          loadErrorBlock
+        )}
+
+        {firstRead && loadingWell}
+        {!firstRead && !failedWithoutGrowth && (
+          <div className="well-surface dash-well p-3 flex-1 flex flex-col justify-center">
+            {growth ? (
               <div
                 className={`flex items-center justify-center gap-2 text-xs font-medium ${changeClass}`}
               >
@@ -160,12 +241,7 @@ const CacheGrowthTrend: React.FC<CacheGrowthTrendProps> = memo(
                 <span>{t(`widgets.cacheGrowthTrend.${changeState}`)}</span>
               </div>
             ) : emptyState === 'live' ? (
-              <EmptyState
-                icon={TrendingUp}
-                subtitle={t('widgets.cacheGrowthTrend.liveRangeDesc')}
-                title={t('widgets.cacheGrowthTrend.liveRangeTitle')}
-                variant="panel"
-              />
+              liveText
             ) : emptyState === 'emptyCache' ? (
               <EmptyState
                 icon={TrendingUp}
@@ -188,31 +264,10 @@ const CacheGrowthTrend: React.FC<CacheGrowthTrendProps> = memo(
           </div>
         )}
 
-        {growth && (
-          <div className="dash-readout dash-readout--footer">
-            <div className="dash-readout-item">
-              <div
-                className={`dash-readout-value${
-                  recordedChange > 0 ? ' is-warning' : recordedChange < 0 ? ' is-info' : ''
-                }`}
-              >
-                {recordedChangeText}
-              </div>
-              <div className="caps-label caps-label--wide dash-readout-label">
-                {t('widgets.cacheGrowthTrend.recordedChange')}
-              </div>
-            </div>
-            <div className="dash-readout-item">
-              <div className="dash-readout-value">{recordedPercentText}</div>
-              <div className="caps-label caps-label--wide dash-readout-label">
-                {t('widgets.cacheGrowthTrend.recordedPercent')}
-              </div>
-            </div>
-          </div>
-        )}
+        {!failedWithoutGrowth && figures}
         {/* Joins the strip above when there is one, rules the card off itself when there is not. */}
         {badge ? (
-          <div className={`dash-range-footer${growth ? ' dash-range-footer--seamless' : ''}`}>
+          <div className={`dash-range-footer${hasFigures ? ' dash-range-footer--seamless' : ''}`}>
             {badge}
           </div>
         ) : null}

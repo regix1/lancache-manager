@@ -38,7 +38,7 @@ public sealed class LogManagerCountTempFileTests
                 OomGroupPath = Path.Combine(root, "memory.oom.group")
             };
 
-            var result = await helper.RunLogManagerAsync("count", Path.Combine(root, "logs"));
+            var result = await helper.RunLogManagerAsync(Path.Combine(root, "logs"));
 
             Assert.False(result.Success);
             var outputFile = await File.ReadAllTextAsync(outputFileRecord);

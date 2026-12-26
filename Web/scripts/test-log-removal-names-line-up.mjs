@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { makeStub } from './count-dialog-harness.mjs';
-import { openTab } from './tab-page.mjs';
-import { server, settle, translator, withBrowser } from './transpile-module.mjs';
+import { managementCard, openTab } from './tab-page.mjs';
+import { server, settle, withBrowser } from './transpile-module.mjs';
 
 // Management > Storage, Log Removal, with two datasources: `default` whose logs can be written and
 // `lan2` whose logs disk is full. Each datasource lists its services, one per row. A datasource
@@ -10,7 +10,6 @@ import { server, settle, translator, withBrowser } from './transpile-module.mjs'
 // names, so the two lists read as one column. Opens the built app (run `npm run build` first).
 
 const runsIfPlaywright = { skip: !process.env.PLAYWRIGHT_PATH };
-const t = translator('en');
 
 const datasource = (name, logs) => ({
   name,
@@ -66,11 +65,7 @@ test(
         shown: '.management-nav-container'
       });
       try {
-        const card = page
-          .locator('.group.themed-border-radius', {
-            has: page.getByText(t('management.logRemoval.title'), { exact: true })
-          })
-          .first();
+        const card = managementCard(page, 'management.logRemoval.title');
         await card.waitFor();
         await page.evaluate(settle);
         // Each datasource's service list opens from its own header row.

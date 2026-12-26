@@ -408,7 +408,14 @@ public class RustLogProcessorService
 
         // Disposed after the finally below runs EndOperation, so a pass waiting on this batch starts once its code ends.
         using var hold = HoldLogRun(batchOperationId);
-        var batch = new LogProcessingBatchState { ChildCount = datasources.Count };
+        var batch = new LogProcessingBatchState
+        {
+            ChildCount = datasources.Count,
+            StartUnsetDatasources = datasources
+                .Select(datasource => datasource.Name)
+                .Where(_stateService.IsLogStartUnset)
+                .ToList()
+        };
         _currentBatch = batch;
         var repairOwner = _serviceProvider.GetRequiredService<OperationStateService>();
         var repairPrepared = false;
@@ -545,11 +552,11 @@ public class RustLogProcessorService
         }
     }
 
-    public Task<Guid?> StartInBackgroundAsync(string logDirectory, bool liveIngest = false, string? datasourceName = null)
+    public Task<Guid?> StartInBackgroundAsync(string logDirectory, string? datasourceName = null)
     {
         var displayedDatasource = datasourceName ?? "default";
         return RunBackgroundAsync(
-            () => StartProcessingAsync(logDirectory, liveIngest, datasourceName),
+            () => StartProcessingAsync(logDirectory, datasourceName: datasourceName),
             $"processing datasource '{displayedDatasource}'",
             new ServiceUnavailableException($"Failed to start log processing for '{displayedDatasource}'")
             {
@@ -1306,6 +1313,9 @@ public class RustLogProcessorService
         LogFileLock? logLock = null;
         // Set only for an interactive run of its own; a batch child and a live pass hold nothing.
         IDisposable? hold = null;
+        // A person's run that begins before the first-start seed reads the log from line 1. A live pass never does.
+        bool startUnset = !liveIngest
+            && (batch?.StartUnsetDatasources.Contains(datasourceName) ?? _stateService.IsLogStartUnset(datasourceName));
 
         await _startLock.WaitAsync();
         if (IsProcessing && sharedOperationId == null)
@@ -1527,6 +1537,37 @@ public class RustLogProcessorService
                 OperationType.LogProcessing,
                 LogFileLockKind.Ingest,
                 processingToken);
+
+            // A removal's later try can unset the start position while this pass waits for the logs. Reading from
+            // line 1 would import the lines from before the install, so the pass ends and the live monitor counts first.
+            if (!startUnset && _stateService.IsLogStartUnset(datasourceName))
+            {
+                await logLock.DisposeAsync();
+                _logger.LogInformation(
+                    "Log processing for datasource '{DatasourceName}' read nothing: its start position has to be counted again",
+                    datasourceName);
+                if (shouldFinalizeOperation)
+                {
+                    terminalMetrics = new LogProcessingTerminalMetrics(
+                        EntriesProcessed: 0,
+                        LinesProcessed: 0,
+                        Elapsed: Math.Round((DateTime.UtcNow - startTime).TotalMinutes, 1),
+                        Message: "Log processing completed successfully",
+                        StageKey: "signalr.logProcessing.complete");
+                    terminalMetrics = await FinishProcessingRepairAsync(
+                        repairOwner,
+                        ownerOperationId.Value,
+                        terminalMetrics,
+                        success: true,
+                        canceled: false,
+                        error: null);
+                    repairFinished = true;
+                    _operationTracker.CompleteOperation(ownerOperationId.Value, true, onCompleting: operation => operation.Metadata = terminalMetrics);
+                }
+                childSucceeded = true;
+                // The live monitor keeps the log sizes it remembers on false.
+                return !liveIngest;
+            }
 
             // Per-source positions file: the single source of stem offsets for this run.
             // When no per-source checkpoint exists yet (pre-upgrade state), migrate the legacy

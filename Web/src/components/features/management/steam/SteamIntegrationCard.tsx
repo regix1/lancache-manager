@@ -2,7 +2,6 @@ import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AccordionSection } from '@components/ui/AccordionSection';
 import { HelpPopover, HelpSection } from '@components/ui/HelpPopover';
-import { ErrorBlock } from '@components/ui/ErrorBlock';
 import {
   SectionErrorChip,
   SectionHeaderActions,
@@ -32,12 +31,7 @@ const SteamIntegrationCard: React.FC<SteamIntegrationCardProps> = ({
   onSuccess
 }) => {
   const { t } = useTranslation();
-  const {
-    steamAuthMode,
-    isLoading: steamAuthLoading,
-    error: loadError,
-    refreshSteamAuth
-  } = useSteamAuth();
+  const { steamAuthMode, isLoading: steamAuthLoading, error: loadError } = useSteamAuth();
   const { status, loading: webApiLoading, error: webApiError } = useSteamWebApiStatus();
   const [expanded, setExpanded] = useState(false);
   useAccordionGroupItem('integrations-steam', expanded, () => setExpanded((prev) => !prev));
@@ -112,15 +106,8 @@ const SteamIntegrationCard: React.FC<SteamIntegrationCardProps> = ({
         )
       }
     >
-      {loadError !== null && (
-        <ErrorBlock
-          title={t('management.sections.integrations.steamCard.loadError')}
-          message={loadError}
-          retryLabel={t('common.retry')}
-          onRetry={() => refreshSteamAuth()}
-        />
-      )}
-      {/* Drawn during a failure too: it holds the open sign-in dialog and what was typed there. */}
+      {/* Draws the failed status read itself, because it holds the open sign-in dialog and what was
+          typed there. */}
       <SteamLoginManager
         authMode={authMode}
         mockMode={mockMode}

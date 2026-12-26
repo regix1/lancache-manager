@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { makeStub } from './count-dialog-harness.mjs';
-import { openTab } from './tab-page.mjs';
+import { openTab, takesPress } from './tab-page.mjs';
 import { server, settle } from './transpile-module.mjs';
 
 /**
@@ -107,22 +107,14 @@ export const fromActions = (item) => async (page) => {
  * where the row holding the buttons labeled `labels` ends, and whether a tap at each button's
  * center lands on it.
  */
-export const readFooter = (dialog, labels) =>
-  dialog.evaluate((element, names) => {
+export const readFooter = async (dialog, labels) => {
+  const seen = await dialog.evaluate((element, names) => {
     const buttons = names.map((label) =>
       [...element.querySelectorAll('button')].find((b) => b.textContent.trim() === label)
     );
     if (buttons.includes(undefined)) return { buttonsFound: false };
     let row = buttons[0].parentElement;
     while (!buttons.every((button) => row.contains(button))) row = row.parentElement;
-    const tappable = buttons.map((button) => {
-      const rect = button.getBoundingClientRect();
-      const hit = globalThis.document.elementFromPoint(
-        rect.left + rect.width / 2,
-        rect.top + rect.height / 2
-      );
-      return hit !== null && button.contains(hit);
-    });
     // The body starts at its first element that holds no other element; it has more content than
     // fits when one of that element's holders up to the dialog scrolls.
     const first = [...element.querySelectorAll('.modal-body *')].find(
@@ -136,10 +128,17 @@ export const readFooter = (dialog, labels) =>
       buttonsFound: true,
       bodyScrolls,
       rowBottom: Math.round(row.getBoundingClientRect().bottom),
-      innerHeight: globalThis.innerHeight,
-      tappable
+      innerHeight: globalThis.innerHeight
     };
   }, labels);
+  if (!seen.buttonsFound) return seen;
+  const buttons = dialog.locator('button');
+  const texts = (await buttons.allTextContents()).map((text) => text.trim());
+  const tappable = await Promise.all(
+    labels.map((label) => buttons.nth(texts.indexOf(label)).evaluate(takesPress))
+  );
+  return { ...seen, tappable };
+};
 
 // Shorter than the dialog, so only the dialog's max height keeps the footer reachable.
 const SHORT = [320, 480];

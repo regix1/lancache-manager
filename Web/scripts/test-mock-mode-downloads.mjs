@@ -231,6 +231,7 @@ test('mock mode keeps the stored evicted-data mode and asks the server for nothi
   const errors = [];
   await bindLifted(liftHookCallback(EVICTION_MODE_HOOK, 'useCallback', 'getEvictionSettings'), {
     mockMode: true,
+    isAdmin: true,
     requestRef: { current: 0 },
     setMode: () => assert.fail('mock mode has no server mode to show over the stored one'),
     setLoading: (value) => loading.push(value),

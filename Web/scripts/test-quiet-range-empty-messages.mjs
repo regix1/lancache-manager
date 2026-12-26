@@ -87,7 +87,7 @@ test(
         try {
           const card = peakWidgetCard(page);
           await card.waitFor({ state: 'visible' });
-          await card.locator('.skeleton-shimmer').first().waitFor({ state: 'detached' });
+          await card.locator('.skeleton-shimmer').first().waitFor({ state: 'hidden' });
           await page.evaluate(settle);
           assert.ok(sawRangeBatch, 'expected dashboard batch request with startTime for 24h');
           const text = (await card.textContent()) ?? '';
@@ -142,7 +142,7 @@ test(
           await page.evaluate(settle);
           const card = peakWidgetCard(page);
           await card.waitFor({ state: 'visible' });
-          await card.locator('.skeleton-shimmer').first().waitFor({ state: 'detached' });
+          await card.locator('.skeleton-shimmer').first().waitFor({ state: 'hidden' });
           assert.ok(sawEventBatch, 'expected dashboard batch request with eventId=7');
           const text = (await card.textContent()) ?? '';
           if (text.includes(peakWrongText)) {

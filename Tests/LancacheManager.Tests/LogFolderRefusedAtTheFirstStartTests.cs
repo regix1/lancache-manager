@@ -1,5 +1,3 @@
-using System.Text.Json;
-using LancacheManager.Core.Services;
 
 namespace LancacheManager.Tests;
 
@@ -105,11 +103,8 @@ public sealed class LogFolderRefusedAtTheFirstStartTests : IDisposable
         }
 
         Assert.True(File.Exists(importStart), $"{steps}: no import of {refusedName} began, so this case proves nothing");
-        using JsonDocument import = JsonDocument.Parse(await File.ReadAllTextAsync(importStart, CancellationToken.None));
         var problems = new List<string>();
-        AddProblem(refusedName, import.RootElement.GetProperty("sources").TryGetProperty(Stem, out JsonElement line)
-            ? line.GetInt64()
-            : 0);
+        AddProblem(refusedName, await RemovalInTheRetryMinuteTests.ReadImportStartAsync(importStart, Stem));
         foreach (string source in sources.Skip(1))
         {
             AddProblem(NameOf(source), restart.State.GetLogSourcePositions(NameOf(source)).GetValueOrDefault(Stem));

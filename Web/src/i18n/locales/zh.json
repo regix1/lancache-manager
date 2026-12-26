@@ -50,7 +50,7 @@
     "keyLocation": "在服务器上的以下位置查找密钥：",
     "keyRequired": "请输入实例 API 密钥以继续。",
     "changedWhileSaving": "点击保存时的设置已保存。保存期间你更改了某个字段，请检查后再次保存。",
-    "passwordStoredBeforeChange": "用户名 {{username}} 和点击保存时输入的密码已存储。如需使用其他密码，请先完成设置，然后在“用户”页面更改。",
+    "passwordStoredBeforeChange": "用户名 {{username}} 和点击保存时输入的密码已存储。如需使用其他密码，请先完成设置，然后在主机上运行 ./data/scripts/reset-main-admin-password.sh。",
     "ownerSignIn": "请以现有主管理员身份登录，以更改此实例的访问设置。",
     "ownerSignInButton": "以主管理员身份登录",
     "ownerSso": "使用所有者的单点登录",
@@ -2525,7 +2525,6 @@
         "battlenetIntegration": "Battle.net 集成",
         "riotIntegration": "Riot 集成",
         "xboxIntegration": "Xbox 集成",
-        "loadingEndpoints": "加载端点中...",
         "loginUnchecked": "已保存登录信息，但无法验证。下次刷新时会重试。",
         "epicDaemonStatus": {
           "title": "Epic Games",
@@ -5440,7 +5439,7 @@
         "nicknameRequired": "昵称为必填项",
         "needsOneAddress": "客户端至少需要一个地址。",
         "addressesRejected": "以下地址属于其他客户端，未添加：{{addresses}}",
-        "changedElsewhere": "在您打开此昵称期间，其他人对它做了更改，因此您的更改未能保存。名称和描述已刷新。请检查您的更改，然后重新保存。",
+        "changedElsewhere": "在您打开此昵称期间，其他人对它做了更改，因此您的更改未能保存。",
         "noAddressesAccepted": "您选择的地址已全部属于其他客户端：{{addresses}}"
       }
     },

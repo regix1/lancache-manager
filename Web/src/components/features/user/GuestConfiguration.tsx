@@ -5,6 +5,7 @@ import { HelpPopover } from '@components/ui/HelpPopover';
 import { RowActionsMenu } from '@components/ui/RowActionsMenu';
 import { ActionMenuItem, ActionMenuDivider } from '@components/ui/ActionMenu';
 import { ErrorBlock } from '@components/ui/ErrorBlock';
+import { HeldHeight } from '@components/ui/HeldHeight';
 import { Alert } from '@components/ui/Alert';
 import { Button } from '@components/ui/Button';
 import { EnhancedDropdown } from '@components/ui/EnhancedDropdown';
@@ -1067,6 +1068,113 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
     );
   });
 
+  const guestPrefillRows = (
+    <>
+      <div className="users-svc-head users-svc--two" aria-hidden="true">
+        <span>{t('user.panes.prefs.accessLasts')}</span>
+        <span>{t('user.panes.prefs.threads')}</span>
+      </div>
+      {prefillServiceRows}
+    </>
+  );
+
+  const guestSeesRows = (
+    <>
+      {guestDefaultsLoaded && (
+        <>
+          <PaneSettingRow label={t('user.guest.sections.defaultTheme')}>
+            <span className="user-settings-dropdown">
+              <EnhancedDropdown
+                options={themeOptions}
+                value={shownHost.theme}
+                onChange={(value: string) => editHost('theme', value)}
+                size="md"
+                className="w-full"
+              />
+            </span>
+          </PaneSettingRow>
+          <PaneSettingRow label={t('user.panes.prefs.refreshRate')}>
+            <span className="user-settings-dropdown">
+              <EnhancedDropdown
+                options={translatedRefreshRateOptions}
+                value={shownHost.refreshRate}
+                onChange={(value: string) => editHost('refreshRate', value)}
+                size="md"
+                className="w-full"
+              />
+            </span>
+          </PaneSettingRow>
+          <PaneSettingRow label={t('user.panes.prefs.mayChangeRate')}>
+            <ToggleSwitch
+              size="md"
+              options={onOffOptions}
+              value={shownHost.refreshRateLocked ? 'off' : 'on'}
+              onChange={(value: string) => editHost('refreshRateLocked', value === 'off')}
+            />
+          </PaneSettingRow>
+        </>
+      )}
+      <PaneSettingRow label={t('user.panes.prefs.timeFormats')}>
+        <span className="user-settings-dropdown">
+          <MultiSelectDropdown
+            options={timeFormatOptions}
+            values={shownPrefs.allowedTimeFormats}
+            onChange={(formats: string[]) => editPreference('allowedTimeFormats', formats)}
+            placeholder={t('user.guest.timeFormats.placeholder')}
+            minSelections={1}
+            disabled={loadingDefaultPrefs}
+            dropdownWidth="w-80"
+            alignRight
+            className="w-full"
+          />
+        </span>
+      </PaneSettingRow>
+      <PaneSettingRow label={t('user.guest.preferences.sharpCorners.label')}>
+        <ToggleSwitch
+          size="md"
+          options={onOffOptions}
+          value={shownPrefs.sharpCorners ? 'on' : 'off'}
+          disabled={loadingDefaultPrefs}
+          onChange={(value: string) => editPreference('sharpCorners', value === 'on')}
+        />
+      </PaneSettingRow>
+      <PaneSettingRow label={t('activeSessions.preferencesModal.tooltips')}>
+        <ToggleSwitch
+          size="md"
+          options={onOffOptions}
+          value={shownPrefs.disableTooltips ? 'off' : 'on'}
+          disabled={loadingDefaultPrefs}
+          onChange={(value: string) => editPreference('disableTooltips', value !== 'on')}
+        />
+      </PaneSettingRow>
+      <PaneSettingRow label={t('user.guest.preferences.datasourceLabels.label')}>
+        <ToggleSwitch
+          size="md"
+          options={onOffOptions}
+          value={shownPrefs.showDatasourceLabels ? 'on' : 'off'}
+          disabled={loadingDefaultPrefs}
+          onChange={(value: string) => editPreference('showDatasourceLabels', value === 'on')}
+        />
+      </PaneSettingRow>
+      <PaneSettingRow
+        label={t('user.guest.preferences.clientNicknames.label')}
+        help={
+          <HelpPopover aria-label={t('user.guest.preferences.clientNicknames.label')}>
+            <p>{t('user.guest.preferences.clientNicknames.description')}</p>
+          </HelpPopover>
+        }
+      >
+        <ToggleSwitch
+          size="md"
+          options={onOffOptions}
+          value={shownPrefs.showClientNicknames ? 'on' : 'off'}
+          disabled={loadingDefaultPrefs}
+          onChange={(value: string) => editPreference('showClientNicknames', value === 'on')}
+        />
+      </PaneSettingRow>
+    </>
+  );
+
   return (
     <>
       <PaneHeader
@@ -1199,137 +1307,37 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
             </HelpPopover>
           }
         >
-          {prefillConfigError !== null && (
-            <ErrorBlock
-              title={t('user.guest.prefill.errors.loadConfig')}
-              message={prefillConfigError}
-              retryLabel={t('common.retry')}
-              onRetry={loadPrefillConfigs}
-              retrying={PREFILL_SERVICES.some(
-                (service: PrefillServiceConfig) => loadingPrefillConfigs[service.id]
-              )}
-            />
-          )}
-          {/* The rows start at default values, so a failed read shows only the box above */}
-          {prefillConfigError === null && (
-            <>
-              <div className="users-svc-head users-svc--two" aria-hidden="true">
-                <span>{t('user.panes.prefs.accessLasts')}</span>
-                <span>{t('user.panes.prefs.threads')}</span>
-              </div>
-              {prefillServiceRows}
-            </>
+          {/* The rows start at default values, so a failed read shows the box in their place */}
+          {prefillConfigError !== null ? (
+            <HeldHeight loading={<div className="user-settings-group">{guestPrefillRows}</div>}>
+              <ErrorBlock
+                title={t('user.guest.prefill.errors.loadConfig')}
+                message={prefillConfigError}
+                retryLabel={t('common.retry')}
+                onRetry={loadPrefillConfigs}
+                retrying={PREFILL_SERVICES.some(
+                  (service: PrefillServiceConfig) => loadingPrefillConfigs[service.id]
+                )}
+              />
+            </HeldHeight>
+          ) : (
+            guestPrefillRows
           )}
         </PaneSection>
 
         <PaneSection title={t('user.panes.sections.guestSees')}>
           {/* The rows start at default values, so a failed read shows the box in their place */}
           {defaultPrefsError !== null ? (
-            <ErrorBlock
-              title={t('user.guest.errors.loadPreferences')}
-              message={defaultPrefsError}
-              retryLabel={t('common.retry')}
-              onRetry={() => loadDefaultGuestPreferences()}
-            />
+            <HeldHeight loading={<div className="user-settings-group">{guestSeesRows}</div>}>
+              <ErrorBlock
+                title={t('user.guest.errors.loadPreferences')}
+                message={defaultPrefsError}
+                retryLabel={t('common.retry')}
+                onRetry={() => loadDefaultGuestPreferences()}
+              />
+            </HeldHeight>
           ) : (
-            <>
-              {guestDefaultsLoaded && (
-                <>
-                  <PaneSettingRow label={t('user.guest.sections.defaultTheme')}>
-                    <span className="user-settings-dropdown">
-                      <EnhancedDropdown
-                        options={themeOptions}
-                        value={shownHost.theme}
-                        onChange={(value: string) => editHost('theme', value)}
-                        size="md"
-                        className="w-full"
-                      />
-                    </span>
-                  </PaneSettingRow>
-                  <PaneSettingRow label={t('user.panes.prefs.refreshRate')}>
-                    <span className="user-settings-dropdown">
-                      <EnhancedDropdown
-                        options={translatedRefreshRateOptions}
-                        value={shownHost.refreshRate}
-                        onChange={(value: string) => editHost('refreshRate', value)}
-                        size="md"
-                        className="w-full"
-                      />
-                    </span>
-                  </PaneSettingRow>
-                  <PaneSettingRow label={t('user.panes.prefs.mayChangeRate')}>
-                    <ToggleSwitch
-                      size="md"
-                      options={onOffOptions}
-                      value={shownHost.refreshRateLocked ? 'off' : 'on'}
-                      onChange={(value: string) => editHost('refreshRateLocked', value === 'off')}
-                    />
-                  </PaneSettingRow>
-                </>
-              )}
-              <PaneSettingRow label={t('user.panes.prefs.timeFormats')}>
-                <span className="user-settings-dropdown">
-                  <MultiSelectDropdown
-                    options={timeFormatOptions}
-                    values={shownPrefs.allowedTimeFormats}
-                    onChange={(formats: string[]) => editPreference('allowedTimeFormats', formats)}
-                    placeholder={t('user.guest.timeFormats.placeholder')}
-                    minSelections={1}
-                    disabled={loadingDefaultPrefs}
-                    dropdownWidth="w-80"
-                    alignRight
-                    className="w-full"
-                  />
-                </span>
-              </PaneSettingRow>
-              <PaneSettingRow label={t('user.guest.preferences.sharpCorners.label')}>
-                <ToggleSwitch
-                  size="md"
-                  options={onOffOptions}
-                  value={shownPrefs.sharpCorners ? 'on' : 'off'}
-                  disabled={loadingDefaultPrefs}
-                  onChange={(value: string) => editPreference('sharpCorners', value === 'on')}
-                />
-              </PaneSettingRow>
-              <PaneSettingRow label={t('activeSessions.preferencesModal.tooltips')}>
-                <ToggleSwitch
-                  size="md"
-                  options={onOffOptions}
-                  value={shownPrefs.disableTooltips ? 'off' : 'on'}
-                  disabled={loadingDefaultPrefs}
-                  onChange={(value: string) => editPreference('disableTooltips', value !== 'on')}
-                />
-              </PaneSettingRow>
-              <PaneSettingRow label={t('user.guest.preferences.datasourceLabels.label')}>
-                <ToggleSwitch
-                  size="md"
-                  options={onOffOptions}
-                  value={shownPrefs.showDatasourceLabels ? 'on' : 'off'}
-                  disabled={loadingDefaultPrefs}
-                  onChange={(value: string) =>
-                    editPreference('showDatasourceLabels', value === 'on')
-                  }
-                />
-              </PaneSettingRow>
-              <PaneSettingRow
-                label={t('user.guest.preferences.clientNicknames.label')}
-                help={
-                  <HelpPopover aria-label={t('user.guest.preferences.clientNicknames.label')}>
-                    <p>{t('user.guest.preferences.clientNicknames.description')}</p>
-                  </HelpPopover>
-                }
-              >
-                <ToggleSwitch
-                  size="md"
-                  options={onOffOptions}
-                  value={shownPrefs.showClientNicknames ? 'on' : 'off'}
-                  disabled={loadingDefaultPrefs}
-                  onChange={(value: string) =>
-                    editPreference('showClientNicknames', value === 'on')
-                  }
-                />
-              </PaneSettingRow>
-            </>
+            guestSeesRows
           )}
         </PaneSection>
       </div>

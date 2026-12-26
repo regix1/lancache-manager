@@ -408,22 +408,32 @@ const UniversalNotificationBar: React.FC = () => {
           </CondensedNotificationStrip>
         }
         {fullItems.length > 0 && (
-          <div className="container mx-auto px-4 py-2 space-y-2">
-            {fullItems.map(({ notification }) => (
-              <UnifiedNotificationItem
-                key={notification.id}
-                notification={notification}
-                onDismiss={handleDismiss}
-                onCancel={
-                  mayChangeRuns && notification.type in CANCEL_CONFIG_BY_TYPE
-                    ? getCancelHandler
-                    : undefined
-                }
-                onRetryRepair={mayChangeRuns ? handleRetryRepair : undefined}
-                isAnimatingOut={dismissingIds.has(notification.id)}
-                connectionLost={connectionLost}
-              />
-            ))}
+          <div className="container mx-auto px-4 py-2">
+            {/* While the bar sticks, cards past its height could never be reached by scrolling the
+                page, so they scroll in here. Unstuck, the bar moves with the page and needs no limit. */}
+            <CustomScrollbar
+              maxHeight={stickyDisabled ? 'none' : '70vh'}
+              railPlacement="outer"
+              radius="none"
+              className="notification-cards"
+              contentClassName="space-y-2"
+            >
+              {fullItems.map(({ notification }) => (
+                <UnifiedNotificationItem
+                  key={notification.id}
+                  notification={notification}
+                  onDismiss={handleDismiss}
+                  onCancel={
+                    mayChangeRuns && notification.type in CANCEL_CONFIG_BY_TYPE
+                      ? getCancelHandler
+                      : undefined
+                  }
+                  onRetryRepair={mayChangeRuns ? handleRetryRepair : undefined}
+                  isAnimatingOut={dismissingIds.has(notification.id)}
+                  connectionLost={connectionLost}
+                />
+              ))}
+            </CustomScrollbar>
           </div>
         )}
       </div>

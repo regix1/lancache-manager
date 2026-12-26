@@ -190,6 +190,7 @@ export const SteamPicsAuthStep: React.FC<SteamPicsAuthStepProps> = ({ onComplete
         actions={actions}
         onCancelLogin={handleCancelLogin}
         loginDeadline={loginDeadline}
+        onRetry={state.canAuthenticate === false ? () => void refreshSteamAuth() : undefined}
       />
     </>
   );

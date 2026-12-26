@@ -370,7 +370,7 @@ const EventCompareChart: React.FC<{ tabControl: React.ReactNode }> = memo(({ tab
             </div>
           </>
         ) : loadError !== null ? (
-          loadErrorBlock
+          <div className="dash-line-chart-placeholder">{loadErrorBlock}</div>
         ) : (
           <div className="dash-line-chart-placeholder">
             <EmptyState

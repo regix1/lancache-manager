@@ -17,9 +17,7 @@ const PICKER_HARNESS_ENTRY = `
     notifications: [],
     addNotification: () => 'n-1',
     updateNotification: () => undefined,
-    removeNotification: () => undefined,
-    clearCompletedNotifications: () => undefined,
-    updateNotificationStatus: () => undefined
+    removeNotification: () => undefined
   };
 
   let root = null;

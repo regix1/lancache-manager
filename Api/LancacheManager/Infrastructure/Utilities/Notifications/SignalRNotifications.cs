@@ -412,7 +412,6 @@ public static class SignalRNotifications
         string StageKey,
         Dictionary<string, object?>? Context,
         Models.DepotScanMode ScanMode,
-        bool IsLoggedOn,
         DateTime Timestamp,
         string Status = "running",
         double PercentComplete = 0,
@@ -432,7 +431,6 @@ public static class SignalRNotifications
         double PercentComplete,
         Dictionary<string, object?>? Context,
         Models.DepotScanMode ScanMode,
-        bool IsLoggedOn,
         DateTime Timestamp,
         int TotalApps = 0,
         int ProcessedApps = 0,
@@ -454,9 +452,9 @@ public static class SignalRNotifications
     /// Property names/casing mirror the previous anonymous payloads emitted on the
     /// <c>DepotMappingComplete</c> SignalR event (serialized camelCase via the global
     /// <c>JsonNamingPolicy.CamelCase</c>): success carried
-    /// <c>success / totalMappings / downloadsUpdated / scanMode / isLoggedOn / timestamp</c>;
-    /// cancel carried <c>operationId / success / canceled / isLoggedOn / timestamp</c>;
-    /// error carried <c>success / error / isLoggedOn / timestamp</c>. <c>OperationId</c> is
+    /// <c>success / totalMappings / downloadsUpdated / scanMode / timestamp</c>;
+    /// cancel carried <c>operationId / success / canceled / timestamp</c>;
+    /// error carried <c>success / error / timestamp</c>. <c>OperationId</c> is
     /// additive on the success/error paths (the prior anon omitted it there) and optional everywhere.
     /// The text a reader shows comes from <c>StageKey</c> and <c>Context</c>, so no English
     /// <c>message</c> rides beside them. Emitted from a single place via <c>OperationInfo.OnTerminalEmit</c>.
@@ -469,7 +467,6 @@ public static class SignalRNotifications
         int? TotalMappings = null,
         int? DownloadsUpdated = null,
         Models.DepotScanMode? ScanMode = null,
-        bool IsLoggedOn = false,
         string? Error = null,
         DateTime? Timestamp = null,
         string StageKey = "signalr.depotMapping.completed",

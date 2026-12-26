@@ -487,7 +487,7 @@ const BandwidthTrend: React.FC<BandwidthTrendProps> = memo(({ badge }) => {
                 />
               </div>
             ) : (
-              loadErrorBlock
+              <div className="dash-line-chart-placeholder">{loadErrorBlock}</div>
             )
           ) : (
             <div className="dash-line-chart-placeholder">

@@ -57,8 +57,10 @@ interface XboxAuthModalProps {
    *  `null`/unset renders no countdown, which is the honest answer where nothing client-side is
    *  counting - the manager-side mapping login is polled by the backend and has no timer here. */
   loginDeadline?: number | null;
-  /** Persistent-container flow only: set when the attempt ended before Microsoft sent a device
-   *  code. The prompt keeps its error on screen and offers a new attempt in place of Continue. */
+  /** Persistent-container flow: set when the attempt ended before Microsoft sent a device code. The
+   *  prompt keeps its error on screen and offers a new attempt in place of Continue.
+   *  Mapping sign-in: set while `canAuthenticate` is false. The step stays, disabled, and its button
+   *  reads the sign-in status again. */
   onRetry?: () => void;
 }
 
@@ -92,6 +94,8 @@ export const XboxAuthModal: React.FC<XboxAuthModalProps> = ({
   );
   const shown = useHeldValue(opened ? live : null) ?? live;
   const accessReason = accessReasonKey(shown);
+  // Retry reads the status again and has no attempt of its own, so the step on screen stays.
+  const canReadAgain = shown.onRetry !== undefined && shown.canAuthenticate === false;
 
   const { handleAuthenticate, cancelPendingRequest } = actions;
 
@@ -196,13 +200,13 @@ export const XboxAuthModal: React.FC<XboxAuthModalProps> = ({
             >
               {t('common.cancel')}
             </Button>
-            {!shown.needsDeviceCode &&
+            {(!shown.needsDeviceCode || canReadAgain) &&
               (shown.onRetry ? (
                 <Button
                   variant="filled"
                   color="primary"
                   onClick={onRetry}
-                  aria-disabled={shown.loading}
+                  aria-disabled={shown.loading && !canReadAgain}
                   className="min-h-[44px] sm:min-h-10"
                 >
                   {t('common.retry')}
@@ -264,7 +268,7 @@ export const XboxAuthModal: React.FC<XboxAuthModalProps> = ({
           {/* Sign-in prompt, and the connect that follows it: the same box either way, so pressing
             Continue changes the line in the strip and moves the panel no pixels. A failed attempt
             swaps it for the error, so the prompt keeps about the same height. */}
-          {!shown.needsDeviceCode && !shown.onRetry && (
+          {!shown.needsDeviceCode && (!shown.onRetry || canReadAgain) && (
             <div>
               <h3 className="text-base font-semibold text-themed-primary">
                 {t('modals.xboxAuth.signInTitle')}

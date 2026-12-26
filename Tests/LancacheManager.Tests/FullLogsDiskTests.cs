@@ -35,7 +35,7 @@ public sealed class FullLogsDiskTests
     [Fact]
     public async Task DeletingALogFileNeedsNoFileInTheOperationsFolderAsync()
     {
-        var (answer, deletes) = await DeleteWithLogsAccessAsync(DirectoryWriteAccess.DiskFull, operationsFolderRefusesFiles: true);
+        (IActionResult answer, List<string> deletes) = await DeleteWithLogsAccessAsync(DirectoryWriteAccess.DiskFull, operationsFolderRefusesFiles: true);
 
         Assert.True(answer is OkObjectResult,
             $"deleting a log file while the operations folder takes no file answered {FullDiskDeleteRoutesTests.Describe(answer)}");

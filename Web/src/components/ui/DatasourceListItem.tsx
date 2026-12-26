@@ -162,3 +162,48 @@ export const DatasourceListItem: React.FC<DatasourceListItemProps> = ({
     </div>
   );
 };
+
+interface DatasourceListSkeletonProps {
+  /** Read out while the list loads. */
+  message: string;
+  /** The datasources the config names; one row is drawn even when it names none. */
+  count: number;
+  /** A line above the rows, where the loaded list has its own first line. */
+  note?: React.ReactNode;
+}
+
+/** A list of `DatasourceListItem` that is still loading: closed rows with bars for their words. */
+export const DatasourceListSkeleton: React.FC<DatasourceListSkeletonProps> = ({
+  message,
+  count,
+  note
+}) => (
+  <div role="status" aria-live="polite" aria-busy="true">
+    <span className="sr-only">{message}</span>
+    <div className="space-y-3">
+      {note}
+      {Array.from({ length: Math.max(1, count) }, (_, index) => (
+        <div
+          key={index}
+          className="themed-border-radius light-card-shadow border border-themed-secondary bg-[var(--theme-bg-primary-emphasis)] p-3"
+          aria-hidden="true"
+        >
+          <div className="flex items-center gap-3">
+            <div className="flex items-center gap-2.5 min-w-0 flex-1">
+              <div className="w-7 h-7 shrink-0 themed-button-radius skeleton-shimmer" />
+              <span className="block font-semibold">
+                <span className="text-skeleton skeleton-shimmer w-24" />
+              </span>
+            </div>
+            <span className="btn-icon-square btn-icon-square--sm themed-button-radius skeleton-shimmer" />
+          </div>
+          <div className="flex items-center gap-2 mt-2">
+            <code className="text-xs px-2 py-1">
+              <span className="text-skeleton skeleton-shimmer w-32" />
+            </code>
+          </div>
+        </div>
+      ))}
+    </div>
+  </div>
+);

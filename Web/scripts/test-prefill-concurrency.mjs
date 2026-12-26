@@ -472,7 +472,7 @@ test('a Prefill tab reacts only to its own session sign-in state', async () => {
   assert.deepEqual(states, ['Authenticated']);
 });
 
-test('all service handlers route keyed progress and terminals without clearing sibling legacy state', async () => {
+test('all service handlers route keyed progress and terminals', async () => {
   const { getEventName, registerPrefillEventHandlers } = await loadEventHandlers();
   for (const serviceId of ['steam', 'epic', 'xbox', 'battlenet', 'riot']) {
     const handlers = new Map();
@@ -489,12 +489,6 @@ test('all service handlers route keyed progress and terminals without clearing s
       applyRunProgress: (event) => routed.push(event),
       rehydratePrefillProgress: async () => {
         refreshes++;
-      },
-      setIsPrefillActive: () => {
-        throw new Error('Sibling activity cleared');
-      },
-      setPrefillProgress: () => {
-        throw new Error('Sibling progress cleared');
       }
     });
     const onProgress = handlers.get(getEventName('PrefillProgress', serviceId));

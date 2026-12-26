@@ -9,6 +9,7 @@ import { Card } from '@components/ui/Card';
 import { EnhancedDropdown } from '@components/ui/EnhancedDropdown';
 import { EmptyState } from '@components/ui/ManagerCard';
 import { ErrorBlock } from '@components/ui/ErrorBlock';
+import { HeldHeight } from '@components/ui/HeldHeight';
 import { useStats } from '@contexts/DashboardDataContext/hooks';
 import { Users, ArrowDown } from 'lucide-react';
 import type { ClientStat } from '@/types';
@@ -157,6 +158,52 @@ const TopClientsTable: React.FC<TopClientsTableProps> = memo(
       </thead>
     );
 
+    const loadingRows = (
+      <div className="well-surface dash-well">
+        <div className="overflow-x-auto">
+          <table className="top-clients-table">
+            {tableHead}
+            <tbody className="text-sm">
+              {Array.from({ length: 5 }, (_, i) => (
+                <tr key={i}>
+                  <td>
+                    <div className="h-4 w-24 rounded skeleton-shimmer" />
+                  </td>
+                  <td className="hidden sm:table-cell">
+                    <div className="h-4 w-16 rounded skeleton-shimmer ml-auto" />
+                  </td>
+                  <td className="hidden md:table-cell">
+                    <div className="h-4 w-16 rounded skeleton-shimmer ml-auto" />
+                  </td>
+                  <td className="hidden md:table-cell">
+                    <div className="h-4 w-16 rounded skeleton-shimmer ml-auto" />
+                  </td>
+                  <td>
+                    <div className="h-4 w-12 rounded skeleton-shimmer ml-auto" />
+                  </td>
+                  <td className="text-right hidden lg:table-cell">
+                    <div className="h-4 w-20 rounded skeleton-shimmer ml-auto" />
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    );
+
+    const loadErrorBlock =
+      loadError === null || batchFailed ? null : (
+        <ErrorBlock
+          className="mb-4 last:mb-0"
+          title={t('dashboard.topClients.loadFailed')}
+          message={loadError}
+          retryLabel={t('common.retry')}
+          onRetry={retryBatch}
+          retrying={batchRetrying}
+        />
+      );
+
     return (
       <Card glassmorphism={glassmorphism}>
         <div className="flex items-center justify-between mb-4 flex-wrap gap-2">
@@ -179,49 +226,10 @@ const TopClientsTable: React.FC<TopClientsTableProps> = memo(
           </div>
         </div>
 
-        {loadError !== null && !batchFailed && (
-          <ErrorBlock
-            className="mb-4 last:mb-0"
-            title={t('dashboard.topClients.loadFailed')}
-            message={loadError}
-            retryLabel={t('common.retry')}
-            onRetry={retryBatch}
-            retrying={batchRetrying}
-          />
-        )}
+        {(loading || displayClients.length > 0) && loadErrorBlock}
 
         {loading ? (
-          <div className="well-surface dash-well">
-            <div className="overflow-x-auto">
-              <table className="top-clients-table">
-                {tableHead}
-                <tbody className="text-sm">
-                  {Array.from({ length: 5 }, (_, i) => (
-                    <tr key={i}>
-                      <td>
-                        <div className="h-4 w-24 rounded skeleton-shimmer" />
-                      </td>
-                      <td className="hidden sm:table-cell">
-                        <div className="h-4 w-16 rounded skeleton-shimmer ml-auto" />
-                      </td>
-                      <td className="hidden md:table-cell">
-                        <div className="h-4 w-16 rounded skeleton-shimmer ml-auto" />
-                      </td>
-                      <td className="hidden md:table-cell">
-                        <div className="h-4 w-16 rounded skeleton-shimmer ml-auto" />
-                      </td>
-                      <td>
-                        <div className="h-4 w-12 rounded skeleton-shimmer ml-auto" />
-                      </td>
-                      <td className="text-right hidden lg:table-cell">
-                        <div className="h-4 w-20 rounded skeleton-shimmer ml-auto" />
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
+          loadingRows
         ) : displayClients.length > 0 ? (
           <>
             <div className="well-surface dash-well">
@@ -242,24 +250,28 @@ const TopClientsTable: React.FC<TopClientsTableProps> = memo(
               </p>
             )}
           </>
-        ) : loadError !== null ? (
-          batchFailed ? (
-            <div className="well-surface dash-well p-3">
-              <EmptyState
-                variant="panel"
-                icon={Users}
-                title={t('dashboard.topClients.loadFailed')}
-              />
-            </div>
-          ) : null
         ) : (
-          <div className="well-surface dash-well p-3">
-            <EmptyState
-              variant="panel"
-              icon={Users}
-              title={t('dashboard.topClients.noData')}
-              subtitle={t('dashboard.topClients.noDataHint')}
-            />
+          <div className="mb-4 last:mb-0">
+            <HeldHeight loading={loadingRows}>
+              {loadErrorBlock ?? (
+                <div className="well-surface dash-well p-3 flex-1 flex flex-col">
+                  {loadError !== null ? (
+                    <EmptyState
+                      variant="panel"
+                      icon={Users}
+                      title={t('dashboard.topClients.loadFailed')}
+                    />
+                  ) : (
+                    <EmptyState
+                      variant="panel"
+                      icon={Users}
+                      title={t('dashboard.topClients.noData')}
+                      subtitle={t('dashboard.topClients.noDataHint')}
+                    />
+                  )}
+                </div>
+              )}
+            </HeldHeight>
           </div>
         )}
         {badge ? <div className="dash-range-footer">{badge}</div> : null}

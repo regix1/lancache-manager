@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { makeStub } from './count-dialog-harness.mjs';
 import { heldRoute, under } from './loading-pieces-harness.mjs';
-import { answers, openStorage, openUsers, pickRow } from './tab-page.mjs';
+import { answers, managementCard, openStorage, openUsers, pickRow } from './tab-page.mjs';
 import { server, settle, translator, withBrowser } from './transpile-module.mjs';
 
 // A loading placeholder stands in for a control at the control's own height, so nothing moves
@@ -53,11 +53,7 @@ const MEMBERS = [
         shown: '.management-nav-container'
       });
       try {
-        const card = page
-          .locator('.group.themed-border-radius', {
-            has: page.getByText(t('management.cacheSliceSize.cardTitle'), { exact: true })
-          })
-          .first();
+        const card = managementCard(page, 'management.cacheSliceSize.cardTitle');
         // Held, the two placeholders stay; answered, the slice-size dropdown replaces its own.
         await (
           held ? card : page.getByLabel(t('management.cacheSliceSize.label')).first()

@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { quietConsole } from './component-hooks.mjs';
-import { withStubs } from './component-tree.mjs';
 import { ask, deferred, openTabOn } from './login-hook-drivers.mjs';
 import {
   hubServer,
@@ -13,8 +12,8 @@ import {
   sessionNamed
 } from './prefill-page.mjs';
 import { mountPanel } from './prefill-panel.mjs';
-import { containerSource, mountContainers, steamContainer } from './scheduled-containers.mjs';
-import { compileToUrl, compileTree, moduleUrl, ordersOf } from './transpile-module.mjs';
+import { containersOn, importedFrom, steamContainer } from './scheduled-containers.mjs';
+import { ordersOf } from './transpile-module.mjs';
 
 /**
  * A change of the Prefill page or of an always-on container whose request gets no answer in time may
@@ -26,24 +25,6 @@ import { compileToUrl, compileTree, moduleUrl, ordersOf } from './transpile-modu
 const PANEL = 'src/components/features/prefill/PrefillPanel.tsx';
 const NO_ANSWER = 'common.errors.changeNoAnswer';
 const noAnswer = () => new DOMException('The operation timed out.', 'TimeoutError');
-
-const errorTexts = await import(
-  await compileTree('../src/utils/error.ts', {
-    '@/i18n': moduleUrl('export default { t: (key) => key };')
-  })
-);
-
-const runHelpers = await import(
-  await compileToUrl('../src/components/features/prefill/hooks/prefillTypes.ts')
-);
-
-/** The exports of `module` that `file` imports, by name. */
-const importedFrom = (file, module) =>
-  Object.fromEntries(
-    Object.entries(
-      withStubs(file, {}, (local) => (Object.hasOwn(module, local) ? module[local] : undefined))
-    ).filter(([, value]) => value !== undefined)
-  );
 
 const SIZES = { 10: 530, 20: 530, 30: 7000 };
 
@@ -232,14 +213,6 @@ test('the no-answer text leaves a run card once the run has ended', async (t) =>
       }
   assert.deepEqual(failures, [], `a run that has ended still shows:\n${failures.join('\n')}`);
 });
-
-/** The container list hook on the shipped sign-in store of `flow`, the shipped error texts and run helpers. */
-const containersOn = (flow, container) =>
-  mountContainers([container], {
-    ...importedFrom(containerSource.fileName, errorTexts),
-    ...importedFrom(containerSource.fileName, runHelpers),
-    ...importedFrom(containerSource.fileName, flow.store)
-  });
 
 test('the no-answer text of a Logout leaves the card once the account shows as signed out', async (t) => {
   const failures = [];

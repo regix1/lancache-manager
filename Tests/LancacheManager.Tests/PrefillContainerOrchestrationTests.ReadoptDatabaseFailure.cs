@@ -136,7 +136,7 @@ public sealed partial class PrefillContainerOrchestrationTests
     [InlineData(true)]
     public async Task StartAsync_DatabaseDown_DecidesAboutTheContainerOnceItAnswersAsync(bool sessionStopped)
     {
-        var (options, database) = NewDatabase();
+        (DbContextOptions<AppDbContext> options, IDbContextFactory<AppDbContext> database) = NewDatabase();
         var contexts = new SwitchableDbContextFactory();
         contexts.Recover(database);
         var sessions = new PrefillSessionService(contexts, NullLogger<PrefillSessionService>.Instance);
@@ -169,7 +169,7 @@ public sealed partial class PrefillContainerOrchestrationTests
     [Fact]
     public async Task StartAsync_DatabaseGoesDownAfterTheConnect_ClosesTheClientAndKeepsTheContainerAsync()
     {
-        var (_, database) = NewDatabase();
+        (_, IDbContextFactory<AppDbContext> database) = NewDatabase();
         var contexts = new SwitchableDbContextFactory();
         contexts.Recover(database);
         var sessions = new PrefillSessionService(contexts, NullLogger<PrefillSessionService>.Instance);
@@ -203,7 +203,7 @@ public sealed partial class PrefillContainerOrchestrationTests
     [InlineData(PersistenceMode.FullPersistence)]
     public async Task StartAsync_ReadoptFindsNoSessionFolder_RemovesTheContainerAsync(PersistenceMode mode)
     {
-        var (_, database) = NewDatabase();
+        (_, IDbContextFactory<AppDbContext> database) = NewDatabase();
         var sessions = new PrefillSessionService(database, NullLogger<PrefillSessionService>.Instance);
         string sessionId = await SeedActivePersistentRowAsync(sessions, DateTime.UtcNow.AddDays(30));
         var gateway = new RecordingContainerGateway();
@@ -248,7 +248,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         {
             var refusal = new FailingRowSave(entry => entry.State == EntityState.Modified
                 && entry.Entity.Status == PrefillSessionStatus.Active);
-            var (options, database) = NewDatabase(refusal);
+            (DbContextOptions<AppDbContext> options, IDbContextFactory<AppDbContext> database) = NewDatabase(refusal);
             var sessions = new PrefillSessionService(database, NullLogger<PrefillSessionService>.Instance);
             string sessionId = await SeedActivePersistentRowAsync(sessions, DateTime.UtcNow.AddDays(30));
             var gateway = new RecordingContainerGateway();

@@ -1,12 +1,23 @@
+import React from 'react';
 import ts from 'typescript';
 import { hookStore } from './component-hooks.mjs';
-import { failedAttempt, shownTexts } from './failure-attempt.mjs';
-import { declaredValue, findSoleNode, parseSource, transpile } from './transpile-module.mjs';
+import { elementsIn, withStubs } from './component-tree.mjs';
+import { failedAttempt, failedWith, shownTexts } from './failure-attempt.mjs';
+import {
+  compileToUrl,
+  compileTree,
+  declaredValue,
+  findSoleNode,
+  make,
+  moduleUrl,
+  parseSource,
+  transpile
+} from './transpile-module.mjs';
 
 /**
  * The always-on prefill containers of the Schedules page: the shipped `useScheduledPrefillContainers`
- * mounted whole, and the pieces that lift a component out of a parsed file and run it on a hook
- * store. Moved from `test-scheduled-prefill-actions.mjs`.
+ * mounted whole, the card that draws one container, and the pieces that lift a component out of a
+ * parsed file and run it on a hook store. Moved from `test-scheduled-prefill-actions.mjs`.
  */
 
 export const containerSource = parseSource(
@@ -178,6 +189,7 @@ export const mountContainers = (initial, bindings = {}) => {
       }
     ),
     usePersistentLoginChallengeSignalR: () => undefined,
+    noteSavedLogin: () => undefined,
     isAbortError: () => false,
     getErrorMessage: (error) => error.message,
     getChangeErrorMessage: (error) => error.message,
@@ -229,4 +241,125 @@ export const NO_LOGIN_STORE = {
   getPersistentLoginStartRequest: () => undefined,
   isPersistentLoginIntegrationReuse: () => false,
   readPersistentLoginClock: () => null
+};
+
+const errorTexts = await import(
+  await compileTree('../src/utils/error.ts', {
+    '@/i18n': moduleUrl('export default { t: (key) => key };')
+  })
+);
+
+const runHelpers = await import(
+  await compileToUrl('../src/components/features/prefill/hooks/prefillTypes.ts')
+);
+
+/** The exports of `module` that `file` imports, by name. */
+export const importedFrom = (file, module) =>
+  Object.fromEntries(
+    Object.entries(
+      withStubs(file, {}, (local) => (Object.hasOwn(module, local) ? module[local] : undefined))
+    ).filter(([, value]) => value !== undefined)
+  );
+
+/** The container list hook on the shipped sign-in store of `flow`, the shipped error texts and run helpers. */
+export const containersOn = (flow, container) =>
+  mountContainers([container], {
+    ...importedFrom(containerSource.fileName, errorTexts),
+    ...importedFrom(containerSource.fileName, runHelpers),
+    ...importedFrom(containerSource.fileName, flow.store)
+  });
+
+const CARD =
+  'src/components/features/management/schedules/scheduled-prefill/ScheduledPrefillPersistentCard.tsx';
+const SIGN_IN_FAILED = 'common.errors.signInFailed';
+export const SERVICE = 'Steam';
+
+// The status rules are the shipped ones; the service icons they name draw nothing here.
+const icons = Object.fromEntries(
+  ['BlizzardIcon', 'EpicIcon', 'RiotIcon', 'SteamIcon', 'XboxIcon'].map((name) => [
+    `@components/ui/${name}`,
+    moduleUrl(`export const ${name} = () => null;`)
+  ])
+);
+const platformUi = await import(
+  await compileTree(
+    '../src/components/features/management/schedules/scheduled-prefill/scheduledPrefillPlatformUi.ts',
+    icons
+  )
+);
+const t = (key) => key;
+const noop = () => undefined;
+
+/** The container's card, drawn on the sign-in driver's store, as its dialog draws it. */
+export const cardOn = (flow) => {
+  const store = hookStore();
+  const Card = make(
+    CARD,
+    'ScheduledPrefillPersistentCard',
+    withStubs(CARD, {
+      // The card draws with the automatic JSX runtime, so it imports no React of its own.
+      React,
+      ...store.hooks,
+      useTranslation: () => ({ t }),
+      useFormattedDateTime: () => '',
+      useCountdownTimer: () => 0,
+      formatTimeRemaining: () => '',
+      loginAttemptTimeoutMs: () => 600_000,
+      SCHEDULED_PREFILL_BUTTON_SIZE: 'sm',
+      SCHEDULED_PREFILL_PLATFORM_UI: platformUi.SCHEDULED_PREFILL_PLATFORM_UI,
+      getPersistentServiceId: platformUi.getPersistentServiceId,
+      getScheduledPrefillServiceStatus: platformUi.getScheduledPrefillServiceStatus,
+      getScheduledPrefillStatusFact: platformUi.getScheduledPrefillStatusFact,
+      isScheduledPrefillAnonymousService: platformUi.isScheduledPrefillAnonymousService,
+      getPersistentLoginFailure: flow.store.getPersistentLoginFailure,
+      isPersistentLoginIntegrationReuse: flow.store.isPersistentLoginIntegrationReuse,
+      usePersistentLoginCanceling: flow.store.usePersistentLoginCanceling,
+      usePersistentLoginStoreState: flow.store.usePersistentLoginStoreState,
+      getIntegrationReasonKey: (reason) => `errors.integration.${reason}`,
+      failedWith
+    })
+  );
+  // `loginDialogOpen` is what the container dialog passes while the sign-in dialog is over it; the
+  // two failures are the container dialog's last action failure and saved sign-in read failure.
+  return ({ loginDialogOpen = false, actionError, integrationLoginError } = {}) => {
+    // The dialog marks the account as signing in while its sign-in runs and was not dismissed.
+    const authenticating =
+      flow.store.hasActivePersistentLogin(SERVICE) &&
+      !flow.store.isPersistentLoginDismissed(SERVICE);
+    // React draws a component again at once when its draw sets its own state; the store does not,
+    // so the card is drawn twice and the second drawing is the one React would show.
+    const draw = () =>
+      store.draw(() =>
+        Card({
+          serviceKey: 'steam',
+          container: {
+            isRunning: true,
+            isAuthenticated: false,
+            activeRunCount: 0,
+            sessionId: 'session'
+          },
+          listLoaded: true,
+          listFailed: false,
+          loginDialogOpen,
+          actionError,
+          integrationLoginError,
+          authenticating,
+          onStart: noop,
+          onStop: noop,
+          onLogout: noop,
+          onLogin: noop
+        })
+      );
+    draw();
+    const drawn = elementsIn(draw());
+    return {
+      authenticating,
+      failedAlerts: drawn.filter(
+        (element) => element.type.name === 'Alert' && element.props.title === SIGN_IN_FAILED
+      ),
+      untitledAlerts: drawn.filter(
+        (element) => element.type.name === 'Alert' && element.props.title === undefined
+      )
+    };
+  };
 };

@@ -4780,6 +4780,9 @@ export interface DaemonSessionDto {
   containerName: string;
   status: DaemonSessionStatus;
   authState: DaemonAuthState;
+  /** The session's current sign-in attempt number. */
+  loginAttempt: number;
+  loginEnding?: PrefillLoginEnding;
   createdAt: string;
   expiresAt: string;
   // Client info for admin visibility

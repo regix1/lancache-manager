@@ -175,12 +175,13 @@ for (const place of ['integrations', 'wizard']) {
     async (browser) => {
       const free = { ...FREE };
       const opened = await openCodeStep(browser, 1440, { place, free });
-      const { context, server, dialog, box, button } = opened;
+      const { context, server, dialog, box } = opened;
       try {
         server.attemptId = null;
         Object.assign(free, OTHERS_SIGN_IN);
         await refuse(opened, IN_PROGRESS);
-        await button(FIRST_STEP.Steam).waitFor();
+        // Nobody can start while the other sign-in runs, so the first step's button is Retry.
+        await dialog.getByRole('button', { name: t('common.retry'), exact: true }).waitFor();
         const failure = dialog.getByRole('alert').getByText(t(IN_PROGRESS.stageKey));
         assert.equal(await failure.isVisible(), true, 'the reason is not shown');
         assert.equal(await dialog.getByText(t(IN_PROGRESS.stageKey)).count(), 1, 'said twice');

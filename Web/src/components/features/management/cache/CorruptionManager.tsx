@@ -53,6 +53,7 @@ import { Alert } from '@components/ui/Alert';
 import { Button } from '@components/ui/Button';
 import { Checkbox } from '@components/ui/Checkbox';
 import { ErrorBlock } from '@components/ui/ErrorBlock';
+import { HeldHeight } from '@components/ui/HeldHeight';
 import { ConfirmationModal } from '@components/common/ConfirmationModal';
 import { SectionActionsMenu } from '@components/ui/SectionActionsMenu';
 import {
@@ -1628,6 +1629,42 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
     </HelpPopover>
   );
 
+  const hasRows = hasCachedResults && projection.rows.length > 0;
+  const loadErrorBlock = cachedLoadError && (
+    <ErrorBlock
+      title={t('management.corruption.errors.loadCachedData')}
+      message={cachedLoadError}
+      retryLabel={t('common.retry')}
+      onRetry={() => loadCachedData()}
+      retrying={isLoading || isRefreshing}
+    />
+  );
+  const loadingRows = (
+    <div role="status" aria-live="polite" aria-busy="true">
+      <span className="sr-only">{t('management.corruption.loadingCachedData')}</span>
+      <div className="space-y-3" aria-hidden="true">
+        <div className="skeleton-shimmer rounded h-5 w-28" />
+        <div className="mgmt-list">
+          {Array.from({ length: 4 }).map((_, i) => (
+            <div key={i} className="mgmt-row flex-wrap">
+              <div className="skeleton-shimmer rounded h-5 w-5 flex-shrink-0" />
+              <div className="mgmt-row__body">
+                <div
+                  className={`skeleton-shimmer rounded h-3.5 ${i % 2 === 0 ? 'w-2/5' : 'w-1/2'}`}
+                />
+              </div>
+              <div className="mgmt-row__actions mgmt-corruption-actions flex-wrap justify-end">
+                <div className="skeleton-shimmer rounded-full h-5 w-24" />
+                <div className="skeleton-shimmer rounded h-7 w-7" />
+                <div className="skeleton-shimmer rounded h-7 w-20" />
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+
   return (
     <>
       <AccordionSection
@@ -1663,41 +1700,11 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
             />
           )}
 
-          {cachedLoadError && (
-            <ErrorBlock
-              title={t('management.corruption.errors.loadCachedData')}
-              message={cachedLoadError}
-              retryLabel={t('common.retry')}
-              onRetry={() => loadCachedData()}
-              retrying={isLoading || isRefreshing}
-            />
-          )}
+          {(isScanning || hasRows) && loadErrorBlock}
 
           {isLoading && !isScanning && !cachedLoadError ? (
-            <div role="status" aria-live="polite" aria-busy="true">
-              <span className="sr-only">{t('management.corruption.loadingCachedData')}</span>
-              <div className="space-y-3" aria-hidden="true">
-                <div className="skeleton-shimmer rounded h-5 w-28" />
-                <div className="mgmt-list">
-                  {Array.from({ length: 4 }).map((_, i) => (
-                    <div key={i} className="mgmt-row flex-wrap">
-                      <div className="skeleton-shimmer rounded h-5 w-5 flex-shrink-0" />
-                      <div className="mgmt-row__body">
-                        <div
-                          className={`skeleton-shimmer rounded h-3.5 ${i % 2 === 0 ? 'w-2/5' : 'w-1/2'}`}
-                        />
-                      </div>
-                      <div className="mgmt-row__actions mgmt-corruption-actions flex-wrap justify-end">
-                        <div className="skeleton-shimmer rounded-full h-5 w-24" />
-                        <div className="skeleton-shimmer rounded h-7 w-7" />
-                        <div className="skeleton-shimmer rounded h-7 w-20" />
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            </div>
-          ) : isScanning ? null : hasCachedResults && projection.rows.length > 0 ? (
+            loadingRows
+          ) : isScanning ? null : hasRows ? (
             <div className="space-y-3">
               <div className="flex flex-wrap items-center gap-3">
                 <DisabledActionGate
@@ -1867,37 +1874,42 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
                 })}
               </div>
             </div>
-          ) : hasCachedResults ? (
-            <EmptyState
-              icon={CircleCheck}
-              title={t(
-                detectionMethod === 'structural'
-                  ? 'management.corruption.emptyStates.noCorrupted.structuralTitle'
-                  : 'management.corruption.emptyStates.noCorrupted.repeatedMissTitle'
-              )}
-              subtitle={t(
-                detectionMethod === 'structural'
-                  ? 'management.corruption.emptyStates.noCorrupted.structuralSubtitle'
-                  : 'management.corruption.emptyStates.noCorrupted.repeatedMissSubtitle'
-              )}
-            />
-          ) : !isScanBusy && !cachedLoadError ? (
-            <EmptyState
-              icon={Search}
-              title={t(
-                hiddenScanId !== null
-                  ? 'management.corruption.emptyStates.hiddenScan.title'
-                  : 'management.corruption.emptyStates.noCachedData.title'
-              )}
-              subtitle={t(
-                hiddenScanId !== null
-                  ? 'management.corruption.emptyStates.hiddenScan.subtitle'
-                  : detectionMethod === 'structural'
-                    ? 'management.corruption.emptyStates.noCachedData.structuralSubtitle'
-                    : 'management.corruption.emptyStates.noCachedData.repeatedMissSubtitle'
-              )}
-            />
-          ) : null}
+          ) : (
+            <HeldHeight loading={loadingRows}>
+              {loadErrorBlock}
+              {hasCachedResults ? (
+                <EmptyState
+                  icon={CircleCheck}
+                  title={t(
+                    detectionMethod === 'structural'
+                      ? 'management.corruption.emptyStates.noCorrupted.structuralTitle'
+                      : 'management.corruption.emptyStates.noCorrupted.repeatedMissTitle'
+                  )}
+                  subtitle={t(
+                    detectionMethod === 'structural'
+                      ? 'management.corruption.emptyStates.noCorrupted.structuralSubtitle'
+                      : 'management.corruption.emptyStates.noCorrupted.repeatedMissSubtitle'
+                  )}
+                />
+              ) : !isScanBusy && !cachedLoadError ? (
+                <EmptyState
+                  icon={Search}
+                  title={t(
+                    hiddenScanId !== null
+                      ? 'management.corruption.emptyStates.hiddenScan.title'
+                      : 'management.corruption.emptyStates.noCachedData.title'
+                  )}
+                  subtitle={t(
+                    hiddenScanId !== null
+                      ? 'management.corruption.emptyStates.hiddenScan.subtitle'
+                      : detectionMethod === 'structural'
+                        ? 'management.corruption.emptyStates.noCachedData.structuralSubtitle'
+                        : 'management.corruption.emptyStates.noCachedData.repeatedMissSubtitle'
+                  )}
+                />
+              ) : null}
+            </HeldHeight>
+          )}
 
           <CorruptionScanHistory
             authMode={authMode}

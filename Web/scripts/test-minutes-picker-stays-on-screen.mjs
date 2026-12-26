@@ -1,7 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { openMinutesBox, openScheduleEditor, schedulesAnswers } from './live-refetch-harness.mjs';
-import { closeMenu, isFocused, openTab, resize, scrollBottomAbove, waitGone } from './tab-page.mjs';
+import {
+  closeMenu,
+  isFocused,
+  openTab,
+  resize,
+  scrollBottomAbove,
+  takesPress,
+  waitGone
+} from './tab-page.mjs';
 import { server, settle, translator, withBrowser } from './transpile-module.mjs';
 
 // Checks ScheduleIntervalPicker in the Service Schedules table, the Scheduled Prefill table and the
@@ -23,16 +31,6 @@ const measureBoxOnScreen = (page, triggerLocator) =>
         if (!box) return { present: false };
         const r = box.getBoundingClientRect();
         const input = box.querySelector('input');
-        const apply = box.querySelector('button');
-        const hitCenter = (el) => {
-          if (!el) return false;
-          const b = el.getBoundingClientRect();
-          const hit = globalThis.document.elementFromPoint(
-            b.left + b.width / 2,
-            b.top + b.height / 2
-          );
-          return hit !== null && (hit === el || el.contains(hit));
-        };
         const clippedBy = [];
         for (
           let a = box.parentElement;
@@ -72,17 +70,21 @@ const measureBoxOnScreen = (page, triggerLocator) =>
           innerWidth: globalThis.innerWidth,
           innerHeight: globalThis.innerHeight,
           inputHeight: input?.getBoundingClientRect().height ?? 0,
-          inputHit: hitCenter(input),
-          applyHit: hitCenter(apply),
           clippedBy
         };
       },
       { popSel: POP }
     )
-    .then(async (box) => ({
-      ...box,
-      triggerWidth: (await triggerLocator.boundingBox())?.width ?? 0
-    }));
+    .then(async (box) =>
+      box.present
+        ? {
+            ...box,
+            inputHit: await page.locator(`${POP} input`).first().evaluate(takesPress),
+            applyHit: await page.locator(`${POP} button`).first().evaluate(takesPress),
+            triggerWidth: (await triggerLocator.boundingBox())?.width ?? 0
+          }
+        : box
+    );
 
 const assertBoxWhole = (m, where, { expectPhoneInput = false, checkCompactWidth = false } = {}) => {
   assert.equal(m.present, true, `${where}: minutes box is not rendered`);

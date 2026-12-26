@@ -120,7 +120,6 @@ const progressEvent = (status, stageKey, percentComplete, processedBatches) => {
     percentComplete,
     context,
     scanMode: 'incremental',
-    isLoggedOn: false,
     timestamp: '2026-11-11T10:00:00Z',
     totalApps: context.totalApps,
     processedApps: context.processedApps,

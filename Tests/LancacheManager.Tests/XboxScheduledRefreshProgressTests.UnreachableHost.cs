@@ -60,7 +60,7 @@ public partial class XboxScheduledRefreshProgressTests
         var owner = new IntegrationCaller(Guid.NewGuid(), Guid.NewGuid(), true);
         var attempt = Guid.NewGuid();
 
-        await harness.Service.StartLoginAsync(null, caller: owner, attemptId: attempt);
+        await harness.Service.StartLoginAsync(caller: owner, attemptId: attempt);
         await WaitForAsync(() => !harness.Service.GetAuthStatus().LoginInProgress);
         await WaitForAsync(() => harness.Notifications.EventsFor(SignalREvents.XboxMappingAuthStateChanged).Count >= 2);
 
@@ -120,7 +120,7 @@ public partial class XboxScheduledRefreshProgressTests
         using var harness = new Harness(authHandler: auth);
         var owner = new IntegrationCaller(Guid.NewGuid(), Guid.NewGuid(), true);
 
-        await harness.Service.StartLoginAsync(null, caller: owner);
+        await harness.Service.StartLoginAsync(caller: owner);
         await harness.Notifications.TerminalRecorded.Task.WaitAsync(TimeSpan.FromSeconds(20));
         await WaitForAsync(() => !harness.Service.GetAuthStatus().LoginInProgress);
 

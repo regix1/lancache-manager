@@ -1,6 +1,5 @@
 using System.Reflection;
 using System.Runtime.Versioning;
-using System.Text.Json;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
 using LancacheManager.Infrastructure.Services;
@@ -219,8 +218,7 @@ public sealed class LiveLogMonitorMountStallIsolationTests
 
         Assert.True(File.Exists(runsFile), "the importer should run on the next tick without new writes");
         Assert.Single(await File.ReadAllLinesAsync(runsFile, CancellationToken.None));
-        using JsonDocument doc = JsonDocument.Parse(await File.ReadAllTextAsync(positionsCopy, CancellationToken.None));
-        Assert.Equal(3, doc.RootElement.GetProperty("sources").GetProperty("access.log").GetInt64());
+        Assert.Equal(3, await RemovalInTheRetryMinuteTests.ReadImportStartAsync(positionsCopy));
     }
 
     [Fact]
@@ -265,8 +263,7 @@ public sealed class LiveLogMonitorMountStallIsolationTests
 
         Assert.True(File.Exists(runsFile), "the importer should run even when rotation left access.log at 0 bytes");
         Assert.Single(await File.ReadAllLinesAsync(runsFile, CancellationToken.None));
-        using JsonDocument doc = JsonDocument.Parse(await File.ReadAllTextAsync(positionsCopy, CancellationToken.None));
-        Assert.Equal(3, doc.RootElement.GetProperty("sources").GetProperty("access.log").GetInt64());
+        Assert.Equal(3, await RemovalInTheRetryMinuteTests.ReadImportStartAsync(positionsCopy));
     }
 
     [SupportedOSPlatform("linux")]

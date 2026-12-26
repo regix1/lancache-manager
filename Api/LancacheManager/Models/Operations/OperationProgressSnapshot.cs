@@ -19,8 +19,7 @@ public sealed record OperationProgressSnapshot(
         double percentComplete,
         IReadOnlyDictionary<string, object?>? context,
         long revision,
-        IReadOnlyDictionary<string, object?>? authoritativeContext = null,
-        DateTimeOffset? capturedAtUtc = null)
+        IReadOnlyDictionary<string, object?>? authoritativeContext = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(stageKey);
 
@@ -34,7 +33,7 @@ public sealed record OperationProgressSnapshot(
             Math.Clamp(finitePercent, 0.0, 100.0),
             new ReadOnlyDictionary<string, object?>(copy),
             revision,
-            capturedAtUtc ?? DateTimeOffset.UtcNow);
+            DateTimeOffset.UtcNow);
     }
 
     internal bool HasSameProgress(

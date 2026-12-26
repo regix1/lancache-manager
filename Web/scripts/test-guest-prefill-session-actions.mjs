@@ -986,8 +986,8 @@ test('the ban warning box carries no icon of its own under the dialog title icon
   assert.equal(icon?.initializer.expression.kind, ts.SyntaxKind.NullKeyword);
 });
 
-// The markup a section body renders, from the children the component ships. The body hides only
-// when this is empty, so an empty wrapper div would leave a blank strip under the header.
+// The markup a section body renders, from the children the component ships. `held` marks the room
+// of the loading rows, which a list without rows keeps.
 const sectionBody = (titleKey, bindings) => {
   const section = findSoleNode(
     source,
@@ -1003,14 +1003,36 @@ const sectionBody = (titleKey, bindings) => {
       )
   );
   const children = section.children.map((child) => child.getText(source)).join('');
+  // The loading rows and the error boxes the bodies draw, as the component declares them.
+  const pieces = Object.fromEntries(
+    collectNodes(
+      source,
+      (node) =>
+        ts.isVariableDeclaration(node) &&
+        /^(live|persistent|history|bans)(Loading|ErrorBlock)$/.test(node.name.getText(source))
+    ).map((node) => [
+      node.name.getText(source),
+      bindLifted(
+        `() => (${node.initializer.getText(source)})`,
+        { React, ...bindings },
+        { jsx: ts.JsxEmit.React }
+      )()
+    ])
+  );
   return renderToStaticMarkup(
-    bindLifted(`() => (<>${children}</>)`, { React, ...bindings }, { jsx: ts.JsxEmit.React })()
+    bindLifted(
+      `() => (<>${children}</>)`,
+      { React, ...bindings, ...pieces },
+      { jsx: ts.JsxEmit.React }
+    )()
   );
 };
 
 // Every list failed and nothing was ever read. `ErrorBlock` is whatever the box renders.
 const failedWithNoRows = (ErrorBlock) => ({
   ErrorBlock,
+  HeldHeight: ({ children }) => React.createElement('div', { className: 'held' }, children),
+  LoadingState: () => null,
   t: (key) => key,
   loadingSessions: false,
   hasLoadedSessions: true,
@@ -1035,34 +1057,35 @@ const failedWithNoRows = (ErrorBlock) => ({
   setPage: () => undefined
 });
 
-test('under the connection banner a failed list with no rows leaves its section body empty', () => {
+test('under the connection banner a failed list with no rows keeps only its room', () => {
   // ErrorBlock renders nothing while the connection banner is up.
   const bodies = failedWithNoRows(function ErrorBlock() {
     return null;
   });
 
-  assert.equal(sectionBody('management.prefillSessions.liveSessions', bodies), '');
-  assert.equal(sectionBody('management.prefillSessions.persistentSessions.title', bodies), '');
-  assert.equal(sectionBody('management.prefillSessions.bannedUsers.title', bodies), '');
+  const room = '<div class="held"></div>';
+  assert.equal(sectionBody('management.prefillSessions.liveSessions', bodies), room);
+  assert.equal(sectionBody('management.prefillSessions.persistentSessions.title', bodies), room);
+  assert.equal(sectionBody('management.prefillSessions.bannedUsers.title', bodies), room);
   assert.equal(
     sectionBody('management.prefillSessions.sessionHistory', bodies),
-    '<div class="prefill-history-filters"></div>',
-    'History keeps its filters and adds no empty wrapper'
+    `<div class="prefill-history-filters"></div>${room}`,
+    'History keeps its filters and its room'
   );
 });
 
-test('while Live Sessions shows the failure, History adds no empty wrapper under its filters', () => {
+test('while Live Sessions shows the failure, History keeps its room and draws no second box', () => {
   const bodies = failedWithNoRows(function ErrorBlock() {
     return React.createElement('div', { role: 'alert' });
   });
 
   assert.equal(
     sectionBody('management.prefillSessions.sessionHistory', bodies),
-    '<div class="prefill-history-filters"></div>'
+    '<div class="prefill-history-filters"></div><div class="held"></div>'
   );
   assert.equal(
     sectionBody('management.prefillSessions.liveSessions', bodies),
-    '<div role="alert"></div>',
-    'connected, the box is the whole body'
+    '<div class="held"><div role="alert"></div></div>',
+    'connected, the box stands in the room of the rows'
   );
 });

@@ -3564,7 +3564,10 @@ test('an account change drops the leaving account sign-in failure that no sessio
     },
     getPersistentServiceId: () => 'Steam',
     // The open-tab clock ended the sign-in: the store is at rest with its failure and no session.
-    getPersistentLoginState: () => ({ sessionId: null, error: 'prefill.persistent.loginTimedOut' }),
+    getPersistentLoginState: () => ({
+      sessionId: null,
+      error: { text: 'prefill.persistent.loginTimedOut' }
+    }),
     getPersistentLoginStartRequest: () => undefined,
     resetPersistentLoginState: (service) => resets.push(service),
     setPersistentLoginTarget: () => undefined,
@@ -4111,6 +4114,7 @@ test('availability retains same-owner snapshots and isolates one service failure
     },
     isAbortError: () => false,
     getErrorMessage: (error) => error.message,
+    noteSavedLogin: () => undefined,
     setIntegrationLoginAvailabilityByService: (update) => {
       availability = update(availability);
     },
@@ -4532,7 +4536,8 @@ test('feature owner keeps actual container and challenge subscriptions balanced 
     getPersistentPrefillSessionUpdatedEvent: (service) => service + 'LoginSessionUpdated',
     handleLoginChallenge: () => undefined,
     handleLoginAuthState: () => undefined,
-    handleLoginSession: () => undefined
+    handleLoginSession: () => undefined,
+    notePersistentLoginSession: () => undefined
   });
   const bulkCalls = [];
   const ApiService = {
@@ -4567,6 +4572,7 @@ test('feature owner keeps actual container and challenge subscriptions balanced 
     hasActivePersistentLogin: () => false,
     isPersistentLoginDismissed: () => true,
     restorePersistentLoginClock: () => false,
+    noteSavedLogin: () => undefined,
     persistentLoginMessages: () => ({}),
     resetPersistentLoginState: () => undefined,
     usePersistentLoginStoreVersion: () => undefined,
@@ -4625,7 +4631,7 @@ test('feature owner keeps actual container and challenge subscriptions balanced 
   let tree = draw();
   const snapshot = () => [...listeners].map(([event, handlers]) => [event, handlers.size]);
   const baseline = snapshot();
-  assert.equal(baseline.length, 17);
+  assert.equal(baseline.length, 20);
   assert.ok(baseline.every(([, count]) => count === 1));
   const registrations = changes.length;
 
@@ -4768,6 +4774,7 @@ test('a persistent session update from a validity save reloads the shown re-logi
     isPersistentLoginDismissed: () => true,
     ...NO_LOGIN_STORE,
     restorePersistentLoginClock: () => false,
+    noteSavedLogin: () => undefined,
     persistentLoginMessages: () => ({}),
     resetPersistentLoginState: () => undefined,
     usePersistentLoginStoreVersion: () => undefined,

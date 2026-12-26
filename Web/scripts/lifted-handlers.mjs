@@ -284,7 +284,8 @@ export const openForm = ({ mode = 'password', switchMode, storePassword, status 
           await storePassword?.(type, server);
           if (server.password !== null)
             throw new ApiError({
-              error: 'Local credentials are already set; use the password change screen'
+              error:
+                'Local credentials are already set; to change the password, run ./data/scripts/reset-main-admin-password.sh on the host'
             });
           server.password = password;
         },

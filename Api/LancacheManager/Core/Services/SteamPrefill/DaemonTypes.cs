@@ -185,6 +185,14 @@ public class DaemonStatus
     public string? ReasonCode { get; set; }
 
     /// <summary>
+    /// The reason of <see cref="ReasonCode"/> in a status answer, for a sign-in whose push was late or lost. It has a name
+    /// of its own because it describes the daemon's last failed sign-in, which can be older than the one the app just
+    /// began. Null once the next sign-in starts, and for an older container that does not send it.
+    /// </summary>
+    [JsonPropertyName("signInFailure")]
+    public string? SignInFailure { get; set; }
+
+    /// <summary>
     /// Whether the daemon still runs a sign-in. The Steam, Epic and Xbox daemons send it; null for an older container
     /// that does not, which never counts as "no sign-in runs".
     /// </summary>

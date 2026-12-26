@@ -414,6 +414,9 @@ test(
 
 const t = translator('en');
 
+/** The page's own gray rows; the Dashboard, which shows first, keeps hidden ones in its cards. */
+const LOADING_ROWS = 'main .skeleton-shimmer >> visible=true';
+
 /** The Downloads page's rows, held until the test lets them go. */
 const heldRows = () => heldRoute(downloadsRoute(), { hold: under('/api/downloads/retro') });
 
@@ -474,7 +477,7 @@ test(
             view,
             width,
             route: held.route,
-            shown: 'main .skeleton-shimmer'
+            shown: LOADING_ROWS
           });
           try {
             await page.setViewportSize({ width, height });
@@ -516,7 +519,7 @@ test(
         width: DESKTOP,
         stored: { lancache_downloads_items: '50' },
         route: held.route,
-        shown: 'main .skeleton-shimmer'
+        shown: LOADING_ROWS
       });
       try {
         const loading = await page.evaluate(readPlaces);
@@ -569,7 +572,7 @@ test(
             view,
             width: DESKTOP,
             route: held.route,
-            shown: 'main .skeleton-shimmer'
+            shown: LOADING_ROWS
           });
           try {
             await page.setViewportSize(TALL_WINDOWS[0]);

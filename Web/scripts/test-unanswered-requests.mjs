@@ -484,7 +484,6 @@ test('Full and Quick game cache detection report timeouts, offline errors, and 4
               }
             },
             ApiError,
-            isConfirmedScanRefusalStatus: (status) => status === 400,
             isAbortError,
             isTimeoutError
           },

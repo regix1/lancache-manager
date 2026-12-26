@@ -3,6 +3,7 @@ import test from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
+import { withStubs } from './component-tree.mjs';
 import {
   bindLifted,
   compileToUrl,
@@ -10,6 +11,7 @@ import {
   findSoleNode,
   liftHookCallback,
   loadNotificationModules,
+  make,
   parseSource
 } from './transpile-module.mjs';
 
@@ -445,34 +447,6 @@ test('a scan history refresh that fails keeps the rows it already showed', async
   assert.deepEqual(listErrors, [null, 'history read failed', 'common.errors.invalidJsonResponse']);
 });
 
-test('a hidden load box leaves no wrapper behind in its section body', () => {
-  // The shared section body hides itself only when it renders no node at all, so the load box
-  // must sit in the body directly rather than inside a spacing wrapper that stays mounted.
-  for (const [file, titleKey] of [
-    [
-      'src/components/features/management/cache/CorruptionScanHistory.tsx',
-      'management.corruption.history.loadError'
-    ],
-    [
-      'src/components/features/management/log-processing/LogRemovalManager.tsx',
-      'management.logRemoval.errors.loadFailed'
-    ]
-  ]) {
-    const source = parseSource(file, ts.ScriptKind.TSX);
-    const box = findSoleNode(
-      source,
-      `${titleKey} ErrorBlock`,
-      (node) =>
-        ts.isJsxSelfClosingElement(node) &&
-        node.tagName.getText(source) === 'ErrorBlock' &&
-        node.getText(source).includes(titleKey)
-    );
-    let parent = box.parent;
-    while (!ts.isJsxElement(parent)) parent = parent.parent;
-    assert.equal(parent.openingElement.tagName.getText(source), 'AccordionSection', file);
-  }
-});
-
 /** The children of the AccordionSection whose title uses `titleKey`, as one lifted fragment. */
 const sectionBody = (file, titleKey) => {
   const source = parseSource(file, ts.ScriptKind.TSX);
@@ -487,37 +461,36 @@ const sectionBody = (file, titleKey) => {
   return `() => (<>${section.children.map((child) => child.getText(source)).join('')}</>)`;
 };
 
-// The load box renders nothing while the connection banner is up; the shared section body
-// hides itself only when its children render no node at all.
+// The load box renders nothing while the connection banner is up; the card keeps the room it had
+// while it loaded.
 const OUTAGE_ERROR_BLOCK = function ErrorBlock() {
   return null;
 };
 
-test('an evicted items load that failed during an outage leaves the section body empty', () => {
-  const body = bindLifted(
-    sectionBody(
-      'src/components/features/management/sections/StorageSection.tsx',
-      'management.sections.data.evictedItemsHeading'
-    ),
-    {
+test('an evicted items load that failed during an outage keeps only the room of its cards', () => {
+  const file = 'src/components/features/management/game-detection/EvictedItemsList.tsx';
+  const EvictedItemsList = make(
+    file,
+    'EvictedItemsList',
+    withStubs(file, {
       React,
-      ErrorBlock: OUTAGE_ERROR_BLOCK,
-      EvictedItemsList: function EvictedItemsList() {
-        return React.createElement('ul');
-      },
-      t: (key) => key,
-      evictedItemsError: 'reason: server down',
-      evictedItemsRetrying: false,
-      evictedGames: [],
-      evictedServices: [],
-      fetchEvictedItems: async () => undefined
-    },
-    { jsx: ts.JsxEmit.React }
+      useMemo: (compute) => compute(),
+      useTranslation: () => ({ t: (key) => key }),
+      getEvictedGames: (games) => games,
+      getEvictedServices: (services) => services,
+      HeldHeight: ({ children }) => React.createElement('div', { className: 'held' }, children),
+      EmptyState: () => 'empty'
+    })
   );
-  assert.equal(renderToStaticMarkup(body()), '');
+  const draw = (failure) =>
+    renderToStaticMarkup(
+      React.createElement(EvictedItemsList, { games: [], services: [], loading: false, failure })
+    );
+  assert.equal(draw(React.createElement(OUTAGE_ERROR_BLOCK)), '<div class="held"></div>');
+  assert.equal(draw(false), '<div class="held">empty</div>');
 });
 
-test('a game detection load that failed during an outage leaves the section body empty', () => {
+test('a game detection load that failed during an outage keeps only the room of its rows', () => {
   const file = 'src/components/features/management/game-detection/GameCacheDetector.tsx';
   const source = parseSource(file, ts.ScriptKind.TSX);
   const state = {
@@ -547,14 +520,16 @@ test('a game detection load that failed during an outage leaves the section body
       ...state,
       hasBodyContent,
       React,
-      ErrorBlock: OUTAGE_ERROR_BLOCK,
-      t: (key) => key,
-      setInitialLoadRetry: () => undefined,
-      isLoadingInitialCache: false
+      loadErrorBlock: React.createElement(OUTAGE_ERROR_BLOCK),
+      scanSpinner: false,
+      t: (key) => key
     },
     { jsx: ts.JsxEmit.React }
   );
-  assert.equal(renderToStaticMarkup(body()), '');
+  assert.equal(
+    renderToStaticMarkup(body()),
+    '<div class="space-y-3"><div class="detection-placeholder"></div></div>'
+  );
 });
 
 test('a saved scan says it is view only once, in its notice, with no badge beside it', () => {

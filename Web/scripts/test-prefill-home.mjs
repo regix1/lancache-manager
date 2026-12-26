@@ -174,10 +174,6 @@ test('the owner terminal callback returns to Start without replacement', () => {
     t: (key) => key,
     setSession: (value) => state.push(['session', value]),
     setIsLoggedIn: (value) => state.push(['loggedIn', value]),
-    setIsPrefillActive: (value) => state.push(['active', value]),
-    clearCancelTracking: () => undefined,
-    stopAnimations: () => undefined,
-    setPrefillProgress: (value) => state.push(['progress', value]),
     clearAllPrefillStorage: () => undefined,
     onSessionEnd: () => ended.push('ended'),
     endSession: () => {
@@ -446,7 +442,7 @@ test('a failed End Session or Cancel Login reaches an admin as one popup and a g
         hasActivePersistentLogin: () => true,
         getPersistentLoginState: () => ({
           authenticated: false,
-          error: 'prefill.errors.cancelLoginFailed'
+          error: { text: 'prefill.errors.cancelLoginFailed' }
         }),
         steamAuth: { actions: { cancel: async () => false } },
         epicAuth: { cancelLogin: async () => false },
@@ -562,7 +558,7 @@ test('Cancel Login logs a cancel only when the sign-in was canceled', async () =
         hasActivePersistentLogin: () => true,
         getPersistentLoginState: () => ({
           authenticated: false,
-          error: 'prefill.errors.cancelLoginFailed'
+          error: { text: 'prefill.errors.cancelLoginFailed' }
         }),
         steamAuth: { actions: { cancel: async () => answer } },
         epicAuth: { cancelLogin: async () => answer },
@@ -676,8 +672,6 @@ test('a session with no time left logs no "expires in" line, and one with time l
       supportsConcurrentPrefill: () => false,
       updateRuns: noop,
       rehydratePrefillProgress: async () => undefined,
-      setIsPrefillActive: noop,
-      setPrefillProgress: noop,
       sessionStore: { getItem: () => null, removeItem: noop },
       STORAGE_KEYS: {},
       clearAllPrefillStorage: noop
@@ -812,7 +806,6 @@ test('dismissed finished runs keep no run list, and the settings box carries its
   assert.equal(shownRuns([run('done', 'completed')], []).length, 1);
   assert.equal(shownRuns([run('live', 'running')], ['live']).length, 1);
 
-  // The box hides under the connection banner; a wrapper around it would stay behind, empty.
   const settingsBox = findSoleNode(
     panel,
     'settings load box',
@@ -821,18 +814,17 @@ test('dismissed finished runs keep no run list, and the settings box carries its
       node.tagName.getText(panel) === 'ErrorBlock' &&
       node.getText(panel).includes('failedLoadSettings')
   );
-  // It sits straight in the Prefill card's column, whose gap spaces it.
-  let holder = settingsBox.parent;
-  while (
-    typescript.isParenthesizedExpression(holder) ||
-    typescript.isConditionalExpression(holder) ||
-    typescript.isJsxExpression(holder)
-  ) {
-    holder = holder.parent;
-  }
-  assert.ok(typescript.isJsxElement(holder), 'the settings box is not drawn inside an element');
+  const holderOf = (node) => {
+    let holder = node.parent;
+    while (!typescript.isJsxElement(holder)) holder = holder.parent;
+    return holder;
+  };
+  // It keeps the room of the settings it replaces, straight in the Prefill card's column, whose
+  // gap spaces it.
+  const room = holderOf(settingsBox);
+  assert.equal(room.openingElement.getText(panel), '<HeldHeight loading={runSettings}>');
   assert.equal(
-    holder.openingElement.attributes.getText(panel),
+    holderOf(room).openingElement.attributes.getText(panel),
     'className="flex flex-col gap-6"',
     'the settings box sits in a wrapper of its own instead of the Prefill card column'
   );
@@ -1031,10 +1023,6 @@ test("the owner's log shows the stop reason through its key", () => {
     t: (key, values) => (values ? `${key}(${values.reason})` : `${key}!`),
     setSession: () => undefined,
     setIsLoggedIn: () => undefined,
-    setIsPrefillActive: () => undefined,
-    clearCancelTracking: () => undefined,
-    stopAnimations: () => undefined,
-    setPrefillProgress: () => undefined,
     clearAllPrefillStorage: () => undefined,
     onSessionEnd: () => undefined,
     endSession: () => undefined
@@ -1288,7 +1276,6 @@ test('a hub connect that finishes after the page left stops its socket and is ne
     connectInFlightRef: { current: null },
     mountedRef: { current: true },
     rebuildTimerRef: { current: null },
-    cancelWatchdogRef: { current: null },
     initializeSession: () => undefined,
     HubConnectionBuilder: hubConnectionClass,
     InfiniteBackoffRetryPolicy: class {},
@@ -1303,14 +1290,11 @@ test('a hub connect that finishes after the page left stops its socket and is ne
     setTimeRemaining: () => undefined,
     setIsLoggedIn: () => undefined,
     setCreateSessionError: () => undefined,
-    setIsPrefillActive: () => undefined,
-    setPrefillProgress: () => undefined,
     endSession: () => undefined,
     sessionRef: { current: null },
     isCanceling: { current: false },
     serviceId: 'steam',
     rehydratePrefillProgress: async () => undefined,
-    setIsCancelingState: () => undefined,
     setIsConnecting: () => undefined,
     setIsConnected: () => undefined,
     setHubConnectFailed: () => undefined,

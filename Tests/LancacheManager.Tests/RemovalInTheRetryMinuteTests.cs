@@ -2,7 +2,6 @@ using System.Collections.Concurrent;
 using System.Text.Json;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
-using LancacheManager.Hubs;
 using LancacheManager.Infrastructure.Data;
 using LancacheManager.Infrastructure.Services;
 using LancacheManager.Infrastructure.Utilities;
@@ -219,11 +218,7 @@ public sealed class RemovalInTheRetryMinuteTests : IDisposable
             {
                 if (datasource.Name == datasourceName && File.Exists(startFile))
                 {
-                    using JsonDocument import = JsonDocument.Parse(await File.ReadAllTextAsync(startFile, CancellationToken.None));
-                    importStarts.Enqueue(
-                        import.RootElement.GetProperty("sources").TryGetProperty("access.log", out JsonElement line)
-                            ? line.GetInt64()
-                            : 0);
+                    importStarts.Enqueue(await ReadImportStartAsync(startFile));
                 }
             }
         };
@@ -244,10 +239,22 @@ public sealed class RemovalInTheRetryMinuteTests : IDisposable
             "the removal ended the wait for the count with no starting line, so the next live import reads the old lines");
     }
 
-    private static ServiceProvider ImportServices(OperationStateService owner) => new ServiceCollection()
+    internal static ServiceProvider ImportServices(OperationStateService owner) => new ServiceCollection()
         .AddSingleton(owner)
         .AddSingleton(new PrefillSessionService(contextFactory: null!, NullLogger<PrefillSessionService>.Instance))
         .BuildServiceProvider();
+
+    /// <summary>
+    /// The line of <paramref name="log"/> an import starts at, from the file the import writes before its child starts. A
+    /// file that names no line starts the import at 0.
+    /// </summary>
+    internal static async Task<long> ReadImportStartAsync(string startFile, string log = "access.log")
+    {
+        using JsonDocument import = JsonDocument.Parse(await File.ReadAllTextAsync(startFile, CancellationToken.None));
+        return import.RootElement.GetProperty("sources").TryGetProperty(log, out JsonElement line)
+            ? line.GetInt64()
+            : 0;
+    }
 
     private static LogsControllerRustFileOperationsTests.FakeRustProcessHelper CountingHelper(string root) =>
         new(new AuthCredentialFormatTests.TempDirPathResolver(root)) { CountHandler = CountAsync };

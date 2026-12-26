@@ -35,8 +35,10 @@ interface EpicAuthModalProps {
    *  the login store has one. `null`/unset renders no countdown, which is the honest answer for the
    *  other Epic mounts: nothing client-side is counting there. */
   loginDeadline?: number | null;
-  /** Persistent-container flow only: set when the attempt ended before Epic asked for anything.
-   *  The prompt keeps its error on screen and offers a new attempt in place of Continue. */
+  /** Persistent-container flow: set when the attempt ended before Epic asked for anything. The
+   *  prompt keeps its error on screen and offers a new attempt in place of Continue.
+   *  Mapping sign-in: set while `canAuthenticate` is false. The step stays, disabled, and its button
+   *  reads the sign-in status again. */
   onRetry?: () => void;
 }
 
@@ -64,6 +66,8 @@ export const EpicAuthModal: React.FC<EpicAuthModalProps> = ({
   const shown = useHeldValue(opened ? live : null) ?? live;
   const mapping = shown.mapping;
   const accessReason = accepted ? null : accessReasonKey(shown);
+  // Retry reads the status again and has no attempt of its own, so the step on screen stays.
+  const canReadAgain = shown.onRetry !== undefined && shown.canAuthenticate === false;
 
   const { setAuthorizationCode, handleAuthenticate, cancelPendingRequest } = actions;
 
@@ -186,7 +190,7 @@ export const EpicAuthModal: React.FC<EpicAuthModalProps> = ({
                 {t('common.cancel')}
               </Button>
             )}
-            {accepted ? null : shown.needsAuthorizationCode ? (
+            {accepted ? null : shown.needsAuthorizationCode && !canReadAgain ? (
               <Button
                 variant="filled"
                 color="primary"
@@ -202,7 +206,7 @@ export const EpicAuthModal: React.FC<EpicAuthModalProps> = ({
                 variant="filled"
                 color="primary"
                 onClick={onRetry}
-                aria-disabled={shown.loading}
+                aria-disabled={shown.loading && !canReadAgain}
                 className="min-h-[44px] sm:min-h-10"
               >
                 {t('common.retry')}
@@ -275,7 +279,7 @@ export const EpicAuthModal: React.FC<EpicAuthModalProps> = ({
           {/* Sign-in prompt, and the connect that follows it: the same box either way, so pressing
             Continue changes the line in the strip and moves the panel no pixels. A failed attempt
             swaps it for the error, so the prompt keeps about the same height. */}
-          {!accepted && !shown.needsAuthorizationCode && !shown.onRetry && (
+          {!accepted && !shown.needsAuthorizationCode && (!shown.onRetry || canReadAgain) && (
             <div>
               <h3 className="text-base font-semibold text-themed-primary">
                 {t('modals.epicAuth.signInTitle')}

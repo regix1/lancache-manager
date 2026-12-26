@@ -213,7 +213,6 @@ for (const between of ['nothing', 'a schedule change', 'a reconnect']) {
           operationId: '00000000-0000-0000-0000-000000000001',
           stageKey: 'signalr.depotMapping.github.downloading',
           scanMode: 'github',
-          isLoggedOn: false,
           timestamp: '2026-11-12T12:00:00Z'
         });
         await title.waitFor({ state: 'hidden', timeout: 10_000 });
@@ -307,7 +306,6 @@ for (const order of [EndEventArrives, EndMissedDuringReconnect]) {
             error: 'signalr.depotMapping.failed',
             stageKey: 'signalr.depotMapping.failed',
             scanMode: 'full',
-            isLoggedOn: false,
             timestamp: '2026-11-12T12:00:00Z'
           });
         } else {

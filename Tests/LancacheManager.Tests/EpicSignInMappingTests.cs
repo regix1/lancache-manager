@@ -586,18 +586,90 @@ public sealed class EpicSignInMappingTests
     }
 
     [Fact]
-    public async Task ACodeSubmitRefusedWhileAScheduledRefreshHoldsTheFlagKeepsItsPendingLoginAsync()
+    public async Task ACodeSubmitWaitsWhileAScheduledRefreshHoldsTheFlagAndASecondSubmitIsRefusedAsync()
     {
         using var rig = new Rig();
         var start = await rig.BeginAsync();
+        // A refresh holds the flag before it stores its cancel source.
         var flag = typeof(EpicMappingService).GetField("_isProcessingInt", BindingFlags.Instance | BindingFlags.NonPublic)!;
         flag.SetValue(rig.Service, 1);
 
-        await Assert.ThrowsAsync<ConflictException>(() => rig.SubmitAsync(start.AttemptId));
+        Task submit = rig.SubmitAsync(start.AttemptId);
+        ConflictException refused = await Assert.ThrowsAsync<ConflictException>(() => rig.SubmitAsync(start.AttemptId));
+        Assert.False(submit.IsCompleted, "the first submit did not wait for the refresh");
+        Assert.Equal("errors.epic.authInProgress", refused.StageKey);
         Assert.Equal(start.AttemptId, rig.Service.GetAuthStatus(rig.Fixture.Owner).AttemptId);
         flag.SetValue(rig.Service, 0);
 
-        await rig.SubmitAsync(start.AttemptId);
+        await submit.WaitAsync(TimeSpan.FromSeconds(10));
+        await rig.MappingEndsAsync();
+        Assert.True(rig.Service.IsAuthenticated);
+    }
+
+    [Fact]
+    public async Task ACodeSubmitDuringARefreshShowsTheSignInWhileItWaitsAndEndsTheRefreshAsCanceledAsync()
+    {
+        using var rig = new Rig();
+        await rig.SignInAsync();
+        await rig.MappingEndsAsync();
+        var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        rig.Handler.Before = (request, _) =>
+        {
+            if (!request.RequestUri!.AbsolutePath.EndsWith("/assets/Windows", StringComparison.Ordinal)) return Task.CompletedTask;
+            reached.TrySetResult();
+            // Epic's answer is on its way, so the cancel of the refresh does not end this request.
+            return gate.Task;
+        };
+        Assert.True(rig.Service.TryStartRefresh());
+        await reached.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        IntegrationCaller person = rig.Fixture.Other;
+        EpicLoginUrlResponse start = await rig.Service.GetAuthorizationUrl(person, recover: true);
+
+        Task submit = rig.Service.OnAuthCodeReceivedAsync("code", caller: person, attemptId: start.AttemptId);
+
+        Assert.False(submit.IsCompleted, "the submit did not wait for the refresh");
+        EpicMappingAuthStatus status = rig.Service.GetAuthStatus(person);
+        Assert.Equal(start.AttemptId, status.AttemptId);
+        Assert.True(status.CanCancel);
+        Assert.Equal("login-in-progress", status.OwnershipReason);
+        Assert.Equal("login-in-progress", rig.Service.GetIntegrationLoginReason(rig.Fixture.Owner));
+        Assert.True(rig.Service.GetScheduleStatus().IsProcessing);
+        gate.SetResult();
+        await submit.WaitAsync(TimeSpan.FromSeconds(10));
+        await rig.MappingEndsAsync();
+
+        // Both sign-ins read the library to its end; only the refresh between them was stopped.
+        Assert.Equal(["canceled", "completed", "completed"], rig.Tracker.GetRuns().Runs.Select(run => run.Status).Order());
+        Assert.False(rig.Service.GetScheduleStatus().IsProcessing);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ASignInThatEndsWhileItsCodeWaitsForARefreshLeavesTheRefreshItsFlagAsync(bool windowEnds)
+    {
+        using var rig = new Rig();
+        if (windowEnds) rig.Fixture.Epic.IntegrationLoginWindow = TimeSpan.FromSeconds(2);
+        EpicLoginUrlResponse start = await rig.BeginAsync();
+        FieldInfo flag = typeof(EpicMappingService).GetField("_isProcessingInt", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        flag.SetValue(rig.Service, 1);
+
+        Task submit = rig.SubmitAsync(start.AttemptId);
+        Assert.False(submit.IsCompleted, "the submit did not wait for the refresh");
+        if (!windowEnds) Assert.True(await rig.Service.CancelRefreshAsync(rig.Fixture.Owner, start.AttemptId));
+        Exception? ended = await Record.ExceptionAsync(() => submit.WaitAsync(TimeSpan.FromSeconds(10)));
+
+        if (windowEnds) Assert.Equal("errors.integration.attemptExpired", Assert.IsType<ConflictException>(ended).StageKey);
+        else Assert.IsAssignableFrom<OperationCanceledException>(ended);
+        IntegrationLoginEnding? ending = rig.Service.GetAuthStatus(rig.Fixture.Owner, start.AttemptId).LoginEnding;
+        Assert.Equal(windowEnds ? OperationStatus.Failed : OperationStatus.Canceled, ending?.Status);
+        Assert.Equal(1, rig.ProcessingFlag);
+        Assert.False(rig.IsProcessingLogin);
+        Assert.Equal(1, rig.SessionLock.CurrentCount);
+
+        flag.SetValue(rig.Service, 0);
+        await rig.SignInAsync();
         await rig.MappingEndsAsync();
         Assert.True(rig.Service.IsAuthenticated);
     }

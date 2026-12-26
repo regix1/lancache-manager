@@ -392,7 +392,7 @@ class AuthService {
   /**
    * Gives a main administrator created by external sign-in a first local password. The server
    * requires the current main-admin session, the installation key and the usual credential rules,
-   * and refuses once a password exists; that case belongs to the account edit screen.
+   * and refuses once a password exists; reset-main-admin-password.sh on the host changes that one.
    */
   setMainAdminPassword(apiKey: string, username: string, password: string): Promise<void> {
     return this.serialize(async () => {

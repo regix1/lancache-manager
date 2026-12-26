@@ -423,11 +423,21 @@ export const mountClients = ({
   /** The client pane, Prefill traffic pane, or Hostname lookup pane on screen. */
   const pane = () =>
     sole([...of(ClientPane), ...of(PrefillTrafficPane), ...of(HostnameLookupPane)], 'pane');
-  const saveBar = () => sole(of(stub('SaveBar'), pane().id), 'save bar').props;
-  const describe = (element) =>
-    element === null || element === undefined
-      ? ''
-      : `${element.props.title ?? ''} ${textOf(element.props.children)}`.trim();
+  const drawnSaveBar = () => sole(of(stub('SaveBar'), pane().id), 'save bar');
+  const saveBar = () => drawnSaveBar().props;
+  const putBackBox = stub('ChangedElsewhereAlert');
+  /** What the boxes over the save bar say. The one that offers the typed text back draws its own text. */
+  const failureText = () => {
+    const above = `${drawnSaveBar().id}.failure`;
+    return drawn
+      .filter(({ type, id }) => id.startsWith(above) && [stub('Alert'), putBackBox].includes(type))
+      .map(({ type, props }) =>
+        type === putBackBox
+          ? 'common.changedElsewhere'
+          : `${props.title ?? ''} ${textOf(props.children)}`.trim()
+      )
+      .join('\n');
+  };
   const ruleRows = () => of(RuleRow, pane().id);
   // A client pane's one All traffic row.
   const trafficRow = () => sole(ruleRows(), 'All traffic row');
@@ -487,7 +497,11 @@ export const mountClients = ({
     pane,
     paneKey: () => pane().id,
     saveBar,
-    failureText: () => describe(saveBar().failure),
+    failureText,
+    putBack: async () => {
+      sole(of(putBackBox, pane().id), 'box that offers the typed text back').props.onPutBack();
+      await settle();
+    },
     save: async () => {
       saveBar().onSave();
       await settle();

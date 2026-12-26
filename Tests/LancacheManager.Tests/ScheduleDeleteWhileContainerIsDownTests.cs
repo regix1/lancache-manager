@@ -1,9 +1,7 @@
 using LancacheManager.Controllers;
-using LancacheManager.Core.Services;
 using LancacheManager.Core.Services.SteamPrefill;
 using LancacheManager.Middleware;
 using LancacheManager.Models;
-using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace LancacheManager.Tests;

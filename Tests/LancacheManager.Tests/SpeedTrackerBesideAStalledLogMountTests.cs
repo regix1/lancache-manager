@@ -2,7 +2,6 @@ using System.Globalization;
 using System.Text.Json;
 using LancacheManager.Core.Services;
 using LancacheManager.Infrastructure.Utilities;
-using LancacheManager.Middleware;
 using LancacheManager.Models;
 using static LancacheManager.Tests.CacheScanGateHarness;
 

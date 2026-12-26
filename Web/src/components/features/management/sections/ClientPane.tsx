@@ -1,6 +1,7 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Trash2 } from 'lucide-react';
+import { ChangedElsewhereAlert } from '@components/common/ChangedElsewhereAlert';
 import PaneHeader from '@components/common/PaneHeader';
 import PaneSection from '@components/common/PaneSection';
 import PaneSettingRow from '@components/common/PaneSettingRow';
@@ -95,6 +96,8 @@ interface PaneFailure {
   detail: string | null;
   /** A write failed, so Save sends it again; a check that failed before any write is not retried. */
   retry: boolean;
+  /** Someone else changed the client first: the box that offers the typed text back says so instead. */
+  refused?: boolean;
 }
 
 /** One traffic row of the Stats section. */
@@ -327,7 +330,13 @@ const ClientPane: React.FC<ClientPaneProps> = ({
     heldIps: baseIps,
     ips: pendingIps
   };
-  const { save: saveNickname } = useRefusedSave<NicknameEdit, SetMembersResponse, ClientGroup>({
+  const nicknameRef = useRef<HTMLInputElement>(null);
+  const {
+    save: saveNickname,
+    refusal,
+    putBack,
+    startOver
+  } = useRefusedSave<NicknameEdit, SetMembersResponse, ClientGroup>({
     values: nicknameEdit,
     send: async (values: NicknameEdit, from: ClientGroup) => {
       startedFromRef.current = from;
@@ -368,8 +377,12 @@ const ClientPane: React.FC<ClientPaneProps> = ({
       (sameStoredValue(current.memberIps, sent.heldIps) ||
         sameStoredValue(current.memberIps, sent.ips)),
     show: reseedFromServerCopy,
-    // The pane offers no way back to the refused text, so there is nothing to give back.
-    giveBack: () => undefined
+    // The chosen and removed addresses never left the pane, so only the fields go back.
+    giveBack: (typed: NicknameEdit) => {
+      setNickname(typed.nickname);
+      setDescription(typed.description);
+      setSeparateMemberRows(typed.separateMemberRows);
+    }
   });
 
   /** The nickname an unanswered create of this pane stored, or null when the server holds none. */
@@ -439,7 +452,8 @@ const ClientPane: React.FC<ClientPaneProps> = ({
               failedWith({
                 key: 'management.sections.clients.pane.unsavedPart.nickname',
                 detail: t('modals.clientGroup.errors.changedElsewhere'),
-                retry: true
+                retry: false,
+                refused: true
               })
             );
             return;
@@ -541,8 +555,10 @@ const ClientPane: React.FC<ClientPaneProps> = ({
         );
         return;
       }
-      // The last failure stayed on screen until this save answered.
+      // The last failure stayed on screen until this save answered, and so did the box about a
+      // refused nickname, which a save of only a rule does not reach.
       setFailure(null);
+      if (refusal !== null) startOver();
       // The pane keeps its key through both writes; only now does the selection move to the row
       // the save made: the new nickname, or the one address a new entry gave a rule.
       if (madeGroupId !== null) {
@@ -659,7 +675,7 @@ const ClientPane: React.FC<ClientPaneProps> = ({
         </Alert>
       );
     }
-    if (failure === null) return null;
+    if (failure === null || failure.refused) return null;
     return (
       <Alert color="error" title={t(failure.key, failure.params)} key={failure.attempt}>
         {failure.detail !== null && <p className="text-sm">{failure.detail}</p>}
@@ -706,6 +722,7 @@ const ClientPane: React.FC<ClientPaneProps> = ({
           <PaneSettingRow label={t('management.sections.clients.fields.nickname')}>
             <TextInput
               {...noAutofill}
+              ref={nicknameRef}
               size="md"
               className="clients-field max-w-md"
               value={nickname}
@@ -849,7 +866,22 @@ const ClientPane: React.FC<ClientPaneProps> = ({
         <SaveBar
           dirty={(dirty || failure?.retry === true) && !reviewNeeded && !mockMode}
           saving={saving}
-          failure={renderFailure()}
+          failure={
+            refusal === null ? (
+              renderFailure()
+            ) : (
+              <>
+                <ChangedElsewhereAlert
+                  key={refusal.attempt}
+                  onPutBack={() => {
+                    putBack();
+                    nicknameRef.current?.focus();
+                  }}
+                />
+                {renderFailure()}
+              </>
+            )
+          }
           label={failure?.retry === true ? t('common.retry') : t('common.save')}
           onSave={() => void handleSave()}
         />

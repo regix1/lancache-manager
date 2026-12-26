@@ -129,7 +129,7 @@ for (const platform of PLATFORMS)
           await turns(2);
           const moved = flow.store.getPersistentLoginState(mover.key);
           if (event === 'prompt') assert.match(moved.pendingChallenge.challengeId, /-next$/);
-          if (event === 'refusal') assert.match(moved.error, /-refused$/);
+          if (event === 'refusal') assert.match(moved.error.text, /-refused$/);
           if (event === 'success') assert.equal(moved.authenticated, true);
           if (event === 'time-out') assert.equal(moved.endReason, 'timedOut');
           assert.equal(flow.store.getPersistentLoginState(still.key), before, event);
@@ -1223,7 +1223,7 @@ for (const platform of PLATFORMS)
     page.render().dismissModal();
     start.reject(new ApiError(400, { error: 'refused', stageKey: 'refused' }));
     await turns(3);
-    assert.equal(page.entry.error, 'refused');
+    assert.equal(page.entry.error?.text, 'refused');
     assert.equal(page.entry.loading, false);
     assert.equal(page.entry.dismissed, false);
     page.prompt(ask('other-tab', FIRST_PROMPT[platform], { attempt: 9 }));

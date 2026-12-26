@@ -2,7 +2,6 @@ using LancacheManager.Core.Interfaces;
 using LancacheManager.Infrastructure.Services;
 using LancacheManager.Models;
 using Microsoft.Extensions.Logging;
-using Xunit;
 
 namespace LancacheManager.Tests;
 

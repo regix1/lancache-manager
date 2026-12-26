@@ -36,7 +36,7 @@ const endings = [
     async end(flow) {
       flow.store.updatePersistentLoginState('Steam', (state) => ({
         ...state,
-        error: 'shown failure'
+        error: { text: 'shown failure' }
       }));
       await turn();
     }

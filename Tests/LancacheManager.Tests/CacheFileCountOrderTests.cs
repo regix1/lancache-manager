@@ -2,7 +2,6 @@ using System.Collections.Concurrent;
 using System.Reflection;
 using LancacheManager.Controllers;
 using LancacheManager.Core.Services;
-using LancacheManager.Infrastructure.Data;
 using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Middleware;
 using LancacheManager.Models;

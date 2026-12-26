@@ -50,7 +50,7 @@
     "keyLocation": "Find the key on the server at",
     "keyRequired": "Enter the installation API key to continue.",
     "changedWhileSaving": "The settings from when you clicked Save were saved. You changed a field while it was saving, so check it and save again.",
-    "passwordStoredBeforeChange": "The username {{username}} and the password from when you clicked Save are stored. To use a different password, finish the setup, then change it on the Users page.",
+    "passwordStoredBeforeChange": "The username {{username}} and the password from when you clicked Save are stored. To use a different password, finish the setup, then run ./data/scripts/reset-main-admin-password.sh on the host.",
     "ownerSignIn": "Sign in as the existing primary administrator to change this installation's access.",
     "ownerSignInButton": "Sign in as primary administrator",
     "ownerSso": "Use the owner's single sign-on",
@@ -2525,7 +2525,6 @@
         "battlenetIntegration": "Battle.net Integration",
         "riotIntegration": "Riot Integration",
         "xboxIntegration": "Xbox Integration",
-        "loadingEndpoints": "Loading endpoints...",
         "loginUnchecked": "A login is saved, but it could not be checked. The next refresh tries again.",
         "epicDaemonStatus": {
           "title": "Epic Games",
@@ -5447,7 +5446,7 @@
         "nicknameRequired": "Nickname is required",
         "needsOneAddress": "A client needs at least one address.",
         "addressesRejected": "These addresses belong to another client and were not added: {{addresses}}",
-        "changedElsewhere": "Someone else changed this nickname while you had it open, so your changes were not saved. The name and description have been refreshed. Check your changes, then save again.",
+        "changedElsewhere": "Someone else changed this nickname while you had it open, so your changes were not saved.",
         "noAddressesAccepted": "Other clients already have every address you picked: {{addresses}}"
       }
     },

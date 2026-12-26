@@ -22,7 +22,7 @@ interface LoadingStateProps {
     | 'cards'
     | 'fields'
     | 'form'
-    | 'chart'
+    | 'panel'
     | 'calendar'
     | 'downloads'
     | 'schedule'
@@ -71,19 +71,24 @@ export const LoadingState: React.FC<LoadingStateProps> = ({
           </div>
         ))
       : null;
+  const stacked = 'flex flex-col gap-3 py-2';
+  const layouts: Partial<Record<typeof selectedShape, string>> = {
+    dashboard: 'space-y-4',
+    cards: 'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 py-2',
+    // The 1px between rows is the room of the line that the loaded session rows draw there.
+    rows: 'mgmt-list space-y-px',
+    // Fills the room `HeldHeight` gives it.
+    panel: 'flex-1 flex items-center justify-between gap-4 p-3 rounded-lg bg-themed-tertiary'
+  };
   return (
-    <div className="w-full" role="status" aria-live="polite" aria-busy="true">
+    <div
+      className={`w-full${selectedShape === 'panel' ? ' flex-1 flex flex-col' : ''}`}
+      role="status"
+      aria-live="polite"
+      aria-busy="true"
+    >
       <span className="sr-only">{message || t('common.loading')}</span>
-      <div
-        className={
-          selectedShape === 'dashboard'
-            ? 'space-y-4'
-            : selectedShape === 'cards'
-              ? 'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 py-2'
-              : 'flex flex-col gap-3 py-2'
-        }
-        aria-hidden="true"
-      >
+      <div className={layouts[selectedShape] ?? stacked} aria-hidden="true">
         {selectedShape === 'dashboard' ? (
           <>
             <div className="flex justify-end items-center gap-2">
@@ -380,26 +385,17 @@ export const LoadingState: React.FC<LoadingStateProps> = ({
               ))}
             </div>
           </>
-        ) : selectedShape === 'chart' ? (
+        ) : selectedShape === 'panel' ? (
           <>
-            <div className="flex items-center justify-between gap-4">
-              <div className={`${block} h-5 w-40`} />
-              <div className={`${block} h-9 w-32`} />
+            <div className="flex-1 min-w-0">
+              <p className="text-xs">
+                <span className="text-skeleton skeleton-shimmer w-2/5" />
+              </p>
+              <p className="text-xs">
+                <span className="text-skeleton skeleton-shimmer w-3/5" />
+              </p>
             </div>
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-center flex-1 min-h-72">
-              <div className={`${block} h-44 w-44 rounded-full mx-auto`} />
-              <div className="space-y-4">
-                {Array.from({ length: rows }, (_, i) => (
-                  <div key={i} className="space-y-2">
-                    <div className="flex justify-between gap-3">
-                      <div className={`${block} h-3.5 ${i % 2 === 0 ? 'w-2/5' : 'w-1/2'}`} />
-                      <div className={`${block} h-3.5 w-12`} />
-                    </div>
-                    <div className={`${block} h-2 w-full`} />
-                  </div>
-                ))}
-              </div>
-            </div>
+            <div className={`${block} h-8 w-24 flex-shrink-0`} />
           </>
         ) : selectedShape === 'table' ? (
           <div className="overflow-hidden rounded-lg border border-[var(--theme-border-well)] bg-[var(--theme-bg-tertiary)]">
@@ -450,16 +446,20 @@ export const LoadingState: React.FC<LoadingStateProps> = ({
           </>
         ) : selectedShape === 'rows' ? (
           Array.from({ length: rows }, (_, i) => (
-            <div
-              key={i}
-              className="min-h-20 rounded-lg border border-[var(--theme-border-well)] bg-[var(--theme-bg-tertiary)] p-4 flex items-center gap-3"
-            >
-              <div className={`${block} h-9 w-9 flex-shrink-0`} />
-              <div className="flex-1 min-w-0 flex flex-col gap-2">
-                <div className={`${block} h-3.5 ${i % 2 === 0 ? 'w-2/5' : 'w-1/2'}`} />
-                <div className={`${block} h-3 w-3/5`} />
+            <div key={i} className="mgmt-row">
+              <div className="skeleton-shimmer rounded-full h-2 w-2 flex-shrink-0" />
+              {/* On a phone a loaded row's second line wraps, so the row is higher there. */}
+              <div className="mgmt-row__body justify-center max-sm:min-h-[4.7rem]">
+                <p className="mgmt-row__title">
+                  <span
+                    className={`text-skeleton skeleton-shimmer ${i % 2 === 0 ? 'w-2/5' : 'w-1/2'}`}
+                  />
+                </p>
+                <p className="mgmt-row__meta">
+                  <span className="text-skeleton skeleton-shimmer w-3/5" />
+                </p>
               </div>
-              <div className={`${block} h-7 w-20 flex-shrink-0`} />
+              <div className={`${block} h-7 w-7 flex-shrink-0`} />
             </div>
           ))
         ) : (

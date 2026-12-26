@@ -255,6 +255,16 @@ export const ALLOWED_LINES = [
     reason: 'the Service Analytics list keeps a hairline between rows'
   },
   {
+    key: {
+      file: 'components/features/dashboard/ServiceAnalyticsChart/ServiceAnalyticsChart.tsx',
+      component: 'ServiceAnalyticsChart',
+      token: 'divided-list'
+    },
+    selector: '.legend-list.divided-list',
+    side: 'top',
+    reason: 'the loading rows of the Service Analytics list draw the hairline of its loaded rows'
+  },
+  {
     key: { file: 'styles/features/downloads.css', selector: '.downloads-settings-panel-content' },
     selector: '.downloads-settings-panel-content',
     side: 'top',

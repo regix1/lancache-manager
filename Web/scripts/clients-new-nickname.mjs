@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict';
 import { answers, openClients } from './tab-page.mjs';
-import { settle, translator } from './transpile-module.mjs';
+import { server, settle, stripNulls, translator } from './transpile-module.mjs';
 
 // Management > Clients in the built app with two unnamed addresses checked and named with the
-// list's foot button, which opens a new nickname's pane holding both addresses.
+// list's foot button, which opens a new nickname's pane holding both addresses, and a faked server
+// that stores nicknames and rules.
 
 const translate = translator('en');
+const GROUPS = '/api/client-groups';
+const RULES = '/api/stats/exclusions';
 
 export const PICKED = ['192.168.1.60', 'fd00::1a2b'];
 
@@ -36,6 +39,116 @@ export const pickAnswers = () => {
       settings: { resolver: null, guestAccess: false, routerLookup: true, dockerLookup: true }
     }
   };
+};
+
+/**
+ * The faked server's store. `hold` names the request whose answer waits for `release()`; `lose`
+ * names the request whose first save is stored and never answered. The nickname `DESK` has no
+ * change time unless `change` gives it one.
+ */
+export const clientsStore = ({ hold = null, lose = null } = {}) => {
+  const stub = pickAnswers();
+  const gate = Promise.withResolvers();
+  let stamps = 0;
+  let version = 1;
+  let lost = false;
+  const store = {
+    desk: stub[GROUPS][0],
+    groups: stub[GROUPS],
+    rules: stub[RULES].rules,
+    groupReads: 0,
+    ruleReads: 0,
+    saves: 0,
+    release: gate.resolve,
+    change: (group, fields) => {
+      stamps += 1;
+      Object.assign(group, fields, {
+        updatedAtUtc: `2026-12-05T10:00:${String(stamps).padStart(2, '0')}.111111Z`
+      });
+      return group;
+    }
+  };
+  const rulesAnswer = () => ({ ...stub[RULES], rules: store.rules, version: `v${version}` });
+  const checked = (id, body, fields) => {
+    const group = store.groups.find((entry) => entry.id === id);
+    const expected = body.expectedUpdatedAtUtc ?? null;
+    if (expected !== null && expected !== (group.updatedAtUtc ?? group.createdAtUtc)) {
+      return { status: 409, json: { error: 'client-group-changed', currentGroup: group } };
+    }
+    return { status: 200, json: store.change(group, fields) };
+  };
+  const write = {
+    createClientGroup: (body) => {
+      if (store.groups.some((entry) => entry.nickname === body.nickname)) {
+        return {
+          status: 400,
+          json: {
+            stageKey: 'errors.clientGroups.nicknameTaken',
+            error: 'A client group with this nickname already exists'
+          }
+        };
+      }
+      const { initialIps, ...fields } = body;
+      const group = store.change(
+        { id: 100 + store.groups.length, createdAtUtc: new Date().toISOString() },
+        { ...fields, memberIps: initialIps }
+      );
+      store.groups.push(group);
+      return { status: 201, json: { ...group, rejectedIps: [] } };
+    },
+    updateClientGroup: (body, id) =>
+      checked(id, body, {
+        nickname: body.nickname,
+        description: body.description,
+        separateMemberRows: body.separateMemberRows
+      }),
+    setClientGroupMembers: (body, id) => {
+      const answer = checked(id, body, { memberIps: body.clientIps });
+      return answer.status === 200
+        ? { status: 200, json: { group: answer.json, rejectedIps: [] } }
+        : answer;
+    },
+    updateStatsExclusionRules: (body) => {
+      if (body.version !== `v${version}`) {
+        return { status: 409, json: { stageKey: 'errors.conflict.exclusionsChanged' } };
+      }
+      version += 1;
+      store.rules = body.rules;
+      return { status: 200, json: rulesAnswer() };
+    }
+  };
+  const requestOf = (method, path) => {
+    if (path === RULES && method === 'PUT') return 'updateStatsExclusionRules';
+    if (path === GROUPS && method === 'POST') return 'createClientGroup';
+    if (!path.startsWith(`${GROUPS}/`) || method !== 'PUT') return null;
+    return path.endsWith('/members') ? 'setClientGroupMembers' : 'updateClientGroup';
+  };
+  const base = server(stub);
+  store.route = async (route) => {
+    const request = route.request();
+    const method = request.method();
+    const path = new URL(request.url()).pathname;
+    if (method === 'GET' && path === GROUPS) {
+      store.groupReads += 1;
+      return route.fulfill({ json: stripNulls(store.groups) });
+    }
+    if (method === 'GET' && path === RULES) {
+      store.ruleReads += 1;
+      return route.fulfill({ json: rulesAnswer() });
+    }
+    const operation = requestOf(method, path);
+    if (operation === null) return base(route);
+    const { status, json } = write[operation](request.postDataJSON(), Number(path.split('/')[3]));
+    const body = JSON.stringify(stripNulls(json));
+    store.saves += 1;
+    if (operation === lose && !lost) {
+      lost = true;
+      return route.abort();
+    }
+    if (operation === hold) await gate.promise;
+    return route.fulfill({ status, contentType: 'application/json', body });
+  };
+  return store;
 };
 
 /** Runs in the page. Which of `addresses` the list draws checked, and what its foot button says. */

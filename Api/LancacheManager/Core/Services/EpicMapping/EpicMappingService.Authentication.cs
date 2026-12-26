@@ -155,7 +155,7 @@ public partial class EpicMappingService
         var started = _authStorage.RunIntegrationLogin(login, () =>
         {
             // A begin that passed the check above before a code submit marked its sign-in processing is undone here,
-            // under the same lock, so its pending login never blocks refreshes and prefills.
+            // under the store's lock, so its pending login never blocks refreshes and prefills.
             if (_processingLogin is not null)
             {
                 signInRunning = true;
@@ -177,24 +177,18 @@ public partial class EpicMappingService
         };
     }
 
-    public string GetAuthorizationUrl()
-    {
-        var url = _epicApiClient.GetAuthorizationUrl();
-        _logger.LogInformation("Generated Epic authorization URL for mapping login");
-        return url;
-    }
-
     /// <summary>
     /// Exchanges the one-time auth code and saves the sign-in, then returns. The owned game/CDN mapping
     /// runs afterwards in the background and enters the tracked lifecycle before the save, so its card exists
     /// when the browser gets its answer.
     /// </summary>
-    public async Task OnAuthCodeReceivedAsync(string authorizationCode, Guid? ownerAccountId = null,
+    public async Task OnAuthCodeReceivedAsync(string authorizationCode,
         IntegrationCaller? caller = null, Guid? attemptId = null)
     {
-        caller ??= new(ownerAccountId, ownerAccountId, ownerAccountId is not null);
+        caller ??= new(null, null, false);
         var login = _authStorage.ContinueIntegrationLogin(caller, attemptId);
-        if (Interlocked.CompareExchange(ref _isProcessingInt, 1, 0) != 0)
+        // Taken before the wait below, so a second submit of the code is refused while the first one waits.
+        if (Interlocked.CompareExchange(ref _processingLogin, login, null) is not null)
         {
             throw AuthInProgress();
         }
@@ -209,14 +203,29 @@ public partial class EpicMappingService
             authCts = new CancellationTokenSource();
         }
 
-        if (!_authStorage.RunIntegrationLogin(login, () =>
+        // Only a library refresh can hold the flag here. The pending sign-in ends it anyway, but it notices that only after
+        // it read every game, so it is canceled. A cancel, a sign-out or the window's end ends the wait; a shutdown ends
+        // the refresh.
+        bool holdsFlag;
+        while (!(holdsFlag = Interlocked.CompareExchange(ref _isProcessingInt, 1, 0) == 0)
+            && _authStorage.IsIntegrationLoginCurrent(login))
         {
-            _processingLogin = login;
-            _currentRefreshCts = authCts;
-        }))
+            try
+            {
+                _currentRefreshCts?.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+                // A refresh that ended between the read and the cancel has nothing left to stop.
+            }
+            await Task.Delay(100);
+        }
+
+        if (!holdsFlag || !_authStorage.RunIntegrationLogin(login, () => _currentRefreshCts = authCts))
         {
             authCts.Dispose();
-            Interlocked.Exchange(ref _isProcessingInt, 0);
+            if (holdsFlag) Interlocked.Exchange(ref _isProcessingInt, 0);
+            _processingLogin = null;
             // A cancel or the window's end that came between the continue check and this call ends the sign-in here. The
             // window's end is the app's limit, so it ends failed and is refused as the later steps refuse it.
             bool windowEnded = DateTime.UtcNow >= login.ExpiresAtUtc;

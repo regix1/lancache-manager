@@ -7,7 +7,7 @@ import {
   type SetStateAction
 } from 'react';
 import type { ApiError } from '@services/apiError';
-import type { IntegrationAccess } from '../types';
+import type { IntegrationAccess, IntegrationReason } from '../types';
 
 /** What the server allows the caller whose sign-in it just saved. */
 const SAVED_SIGN_IN_ACCESS = {
@@ -66,46 +66,74 @@ export function isOwnSignInSaved(
   );
 }
 
-/** The refusals of a start that say somebody else signs in; Epic has its own while it checks a code or maps the games. */
-const SIGN_IN_RUNNING_KEYS = new Set([
-  'errors.integration.loginInProgress',
-  'errors.epic.authInProgress'
-]);
-
-/** How long such a refusal stays readable when no status answer after it names the other sign-in. */
-const REFUSAL_SHOWN_MS = 5_000;
+/** A sign-in failure as it is shown; `key` is the server's name for its reason, when it sent one. */
+export interface SignInFailure {
+  text: string;
+  key?: string;
+}
 
 /**
- * Drops a shown refusal that names somebody else's sign-in once that sign-in is over; every other failure is left
- * alone. `stored` is the last status answer, null while none could be read, which says nothing. When an answer has
- * named the sign-in since the refusal, the first one that no longer does ends it. When none has, the sign-in ended
- * before it could be read, and the refusal stays for a moment so the click is not left without a reason.
+ * The refusals of a start that are true only while something else uses the login, and what the status and the saved
+ * login's availability call that. Epic has its own refusal while it checks a code or maps the games.
+ */
+export const LOGIN_IN_USE_REASONS: ReadonlyMap<string, IntegrationReason> = new Map([
+  ['errors.integration.loginInProgress', 'login-in-progress'],
+  ['errors.epic.authInProgress', 'login-in-progress'],
+  ['errors.integration.releaseInProgress', 'release-in-progress']
+]);
+
+/** How long such a refusal stays readable when no answer after it says that it is still true. */
+const REFUSAL_SHOWN_MS = 5_000;
+
+/** The shown refusals an answer has confirmed. */
+const confirmedRefusals = new WeakSet<SignInFailure>();
+
+/**
+ * Ends a refusal that is true only for a while, by what the last answer says of it. Once an answer has confirmed it, the
+ * first one that no longer does calls `drop`. When none has, its reason ended before it could be read, and it stays for
+ * a moment so the click is not left without a reason; the returned function stops that wait.
+ */
+export function endPassingRefusal(
+  refusal: SignInFailure,
+  stillTrue: boolean,
+  drop: () => void
+): (() => void) | undefined {
+  if (stillTrue) {
+    confirmedRefusals.add(refusal);
+    return;
+  }
+  if (confirmedRefusals.has(refusal)) {
+    drop();
+    return;
+  }
+  const timer = setTimeout(drop, REFUSAL_SHOWN_MS);
+  return () => clearTimeout(timer);
+}
+
+/**
+ * Drops a shown refusal that names somebody else's sign-in, or the login's sign-out, once that is over; every other
+ * failure is left alone. `stored` is the last status answer, null while none could be read, which says nothing. Returns
+ * whether the shown failure is such a refusal.
  */
 export function useRunningSignInRefusal(
   stored: IntegrationAccess | null,
-  failure: { text: string; key?: string } | null,
-  setFailure: Dispatch<SetStateAction<{ text: string; key?: string } | null>>
-): void {
-  const namedFailureRef = useRef<typeof failure>(null);
+  failure: SignInFailure | null,
+  setFailure: Dispatch<SetStateAction<SignInFailure | null>>
+): boolean {
   const answered = stored !== null;
-  const signInRunning = stored?.ownershipReason === 'login-in-progress';
+  const reason = failure?.key === undefined ? undefined : LOGIN_IN_USE_REASONS.get(failure.key);
+  const stillTrue = stored?.ownershipReason === reason;
 
   // Before the paint, so the refusal goes in the same frame that lets the person sign in again.
   useLayoutEffect(() => {
-    if (!answered || !failure?.key || !SIGN_IN_RUNNING_KEYS.has(failure.key)) return;
-    if (signInRunning) {
-      namedFailureRef.current = failure;
-      return;
-    }
+    if (!answered || failure === null || reason === undefined) return;
     // A newer failure can be stored and not drawn yet, so only this one is taken away.
-    const drop = () => setFailure((shown) => (shown === failure ? null : shown));
-    if (namedFailureRef.current === failure) {
-      drop();
-      return;
-    }
-    const timer = setTimeout(drop, REFUSAL_SHOWN_MS);
-    return () => clearTimeout(timer);
-  }, [answered, signInRunning, failure, setFailure]);
+    return endPassingRefusal(failure, stillTrue, () =>
+      setFailure((shown) => (shown === failure ? null : shown))
+    );
+  }, [answered, reason, stillTrue, failure, setFailure]);
+
+  return reason !== undefined;
 }
 
 /**

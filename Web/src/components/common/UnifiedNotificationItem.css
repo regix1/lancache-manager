@@ -19,6 +19,13 @@
   flex-shrink: 0;
 }
 
+/* The list of full cards scrolls in the bar's own 1rem of right padding, so the cards end where the
+   page's content does, with or without a rail. */
+.csb.csb--rail.csb--outer.notification-cards {
+  --csb-content-gap: 0rem;
+  --csb-outer-space: 1rem;
+}
+
 .background-task-control-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto 6rem;

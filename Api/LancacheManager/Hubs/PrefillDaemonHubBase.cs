@@ -276,7 +276,7 @@ public abstract class PrefillDaemonHubBase<TDaemon> : Hub where TDaemon : Prefil
         }
 
         // A subscriber of a persistent session gets its sign-in challenges, so the role "user" may not subscribe.
-        var isAdmin = Context.Items.TryGetValue("IsAdmin", out var value)
+        bool isAdmin = Context.Items.TryGetValue("IsAdmin", out object? value)
             && value is true;
         var hasAccess = s.IsPersistent
             ? allowPersistentAdmin && isAdmin

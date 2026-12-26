@@ -385,9 +385,12 @@ public sealed class PrefillLoginStateTests
         }
         else
         {
-            Assert.Equal("errors.prefill.loginInProgress", Assert.IsType<ConflictException>(refusal).StageKey);
+            string stageKey = ending == "the account is refused while the status cannot be read"
+                ? "prefill.persistent.loginDisconnected"
+                : "errors.prefill.loginInProgress";
+            Assert.Equal(stageKey, Assert.IsType<ConflictException>(refusal).StageKey);
             Assert.Equal(OperationStatus.Failed, run.Status);
-            Assert.Equal("errors.prefill.loginInProgress", run.FailureReason?.StageKey);
+            Assert.Equal(stageKey, run.FailureReason?.StageKey);
         }
         Assert.Equal(DaemonAuthState.NotAuthenticated, session.AuthState);
         Assert.Equal(0, client.StartLoginCallCount);
@@ -558,7 +561,7 @@ public sealed class PrefillLoginStateTests
     }
 
     // An always-on session of the platform whose client's status pushes and questions reach it as a live one's do.
-    private static (PrefillDaemonServiceBase Daemon, DaemonSession Session, RecordingNotificationProxy Sent) NewSession(
+    internal static (PrefillDaemonServiceBase Daemon, DaemonSession Session, RecordingNotificationProxy Sent) NewSession(
         PrefillPlatform platform, ScriptedLoginDaemonClient client, IUnifiedOperationTracker tracker)
     {
         ISignalRNotificationService notifications = DispatchProxy.Create<ISignalRNotificationService, RecordingNotificationProxy>();

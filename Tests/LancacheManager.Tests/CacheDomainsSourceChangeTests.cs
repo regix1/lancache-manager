@@ -6,7 +6,6 @@ using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services.StatusCheck;
 using LancacheManager.Models;
 using Microsoft.Extensions.Logging;
-using Xunit;
 
 namespace LancacheManager.Tests;
 

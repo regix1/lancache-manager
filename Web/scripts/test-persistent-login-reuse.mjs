@@ -66,6 +66,11 @@ const loadStore = async (nonce, context) => {
       '@utils/storage': `${await compileToUrl('../src/utils/storage.ts')}#${nonce}`,
       '@hooks/authStage': authStageUrl,
       '@hooks/loginAttemptTimeout': timeoutUrl,
+      '@hooks/useEndedAttemptAccess': await compileToUrl('../src/hooks/useEndedAttemptAccess.ts', {
+        react: moduleUrl(
+          'export const useCallback = undefined, useLayoutEffect = undefined, useRef = undefined, useState = undefined;'
+        )
+      }),
       './typeGuards': guardsUrl
     }
   )}#${nonce}`;
@@ -86,9 +91,6 @@ const loadHost = async (storeUrl, nonce) => {
     {
       react: reactUrl,
       'react-i18next': i18nUrl,
-      '@hooks/useHeldValue': await compileToUrl('../src/hooks/useHeldValue.ts', {
-        react: reactUrl
-      }),
       '../persistentLoginStore': storeUrl
     }
   );
@@ -137,7 +139,7 @@ test('a pending reuse hides manual prompting, then rejection permits a manual re
   store.updatePersistentLoginState('Steam', (current) => ({
     ...current,
     loading: false,
-    error: 'integration login rejected'
+    error: { text: 'integration login rejected' }
   }));
 
   assert.equal(store.isPersistentLoginIntegrationReuse('Steam'), false);
@@ -149,6 +151,24 @@ test('a pending reuse hides manual prompting, then rejection permits a manual re
     sessionId: 'manual-session',
     reuseIntegration: false
   });
+});
+
+test('a refusal an update confirms is written once and goes when nobody listens for its end', async (context) => {
+  const store = await loadStore('confirmed-refusal', context);
+  const refusal = { text: 'another sign-in runs', key: 'errors.prefill.loginInProgress' };
+  store.updatePersistentLoginState('Steam', (current) => ({ ...current, error: refusal }));
+  const refused = store.getPersistentLoginState('Steam');
+
+  store.notePersistentLoginSession('Steam', { authState: 'LoggingIn', loginAttempt: 8 });
+  store.notePersistentLoginSession('Steam', { authState: 'PasswordRequired', loginAttempt: 8 });
+  assert.equal(
+    store.getPersistentLoginState('Steam'),
+    refused,
+    'a new entry would add the failure to the activity log again'
+  );
+
+  store.notePersistentLoginSession('Steam', null);
+  assert.equal(store.getPersistentLoginState('Steam').error, null);
 });
 
 test('a reset invalidates stale reuse before a new manual attempt owns the service', async (context) => {
@@ -310,6 +330,7 @@ test('an availability response from a prior account cannot populate the new acco
       integrationLoginErrorsIdentityRef: { current: '' },
       canUseSavedLogin: true,
       requiresIndividualAccount: false,
+      noteSavedLogin: (_service, value) => availabilityWrites.push(value),
       setIntegrationLoginAvailabilityByService: (value) => availabilityWrites.push(value),
       setIntegrationLoginAvailabilityIdentity: (value) => availabilityIdentityWrites.push(value),
       setIntegrationLoginErrors: (value) => availabilityWrites.push(value),
@@ -397,6 +418,7 @@ function availabilitySession() {
     failedAttempt,
     canUseSavedLogin: true,
     requiresIndividualAccount: false,
+    noteSavedLogin: () => undefined,
     setIntegrationLoginAvailabilityByService: (values) => {
       state.values = typeof values === 'function' ? values(state.values) : values;
     },

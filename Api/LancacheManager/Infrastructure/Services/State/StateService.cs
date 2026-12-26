@@ -643,6 +643,33 @@ public class StateService : IStateService
     }
 
     /// <summary>
+    /// Drops the saved positions of a datasource the first start seeded, so it is seeded again from the stored start
+    /// moment. A position of 0 stays: it skips no line, and a reset to the beginning stores it. An install that never
+    /// listed a datasource to seed keeps its position, since nothing would count the log again.
+    /// </summary>
+    public void UnsetLogStart(string datasourceName)
+    {
+        lock (_lock)
+        {
+            if (GetLogPosition(datasourceName) == 0 || GetState().LogProcessing.SeedPendingDatasources == null)
+            {
+                return;
+            }
+            UpdateState(state =>
+            {
+                state.LogProcessing.DatasourceSourcePositions.Remove(datasourceName);
+                state.LogProcessing.DatasourcePositions.Remove(datasourceName);
+                if (datasourceName == "default")
+                {
+                    state.LogProcessing.Position = 0;
+                }
+                state.LogProcessing.SeedPendingDatasources?.Add(datasourceName);
+                state.LogProcessing.LastUpdated = DateTime.UtcNow;
+            });
+        }
+    }
+
+    /// <summary>
     /// Subtracts purge-removed line counts (per source stem) from a datasource's saved log
     /// positions and total-line count. A log purge rewrites the access log in place, so every
     /// line index past the removed lines shifts down by the removed count; left unadjusted,

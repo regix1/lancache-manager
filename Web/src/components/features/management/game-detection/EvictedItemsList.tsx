@@ -1,6 +1,7 @@
 import React, { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Database } from 'lucide-react';
+import { HeldHeight } from '@components/ui/HeldHeight';
 import { LoadingState, EmptyState } from '@components/ui/ManagerCard';
 import GamesList from './GamesList';
 import ServicesList from './ServicesList';
@@ -17,6 +18,8 @@ interface EvictedItemsListProps {
   onRemoveGame: (game: GameCacheInfo) => void;
   onRemoveService: (service: ServiceCacheInfo) => void;
   loading?: boolean;
+  /** The box of a failed read: above the rows a read already brought, else in their place. */
+  failure: React.ReactNode;
   servicesSelection?: SelectionAdapter;
   gamesSelection?: SelectionAdapter;
 }
@@ -30,6 +33,7 @@ const EvictedItemsList: React.FC<EvictedItemsListProps> = ({
   onRemoveGame,
   onRemoveService,
   loading = false,
+  failure,
   servicesSelection,
   gamesSelection
 }) => {
@@ -39,18 +43,25 @@ const EvictedItemsList: React.FC<EvictedItemsListProps> = ({
 
   const evictedServices = useMemo(() => getEvictedServices(services), [services]);
 
-  if (loading) {
-    return (
-      <LoadingState message={t('management.gameDetection.loadingEvictedGames')} shape="cards" />
-    );
-  }
+  const loadingCards = (
+    <LoadingState message={t('management.gameDetection.loadingEvictedGames')} shape="cards" />
+  );
+
+  if (loading && !failure) return loadingCards;
 
   if (evictedGames.length === 0 && evictedServices.length === 0) {
-    return <EmptyState icon={Database} title={t('management.gameDetection.noEvictedItems')} />;
+    return (
+      <HeldHeight loading={loadingCards}>
+        {failure || (
+          <EmptyState icon={Database} title={t('management.gameDetection.noEvictedItems')} />
+        )}
+      </HeldHeight>
+    );
   }
 
   return (
     <div className="space-y-4">
+      {failure}
       {evictedServices.length > 0 && (
         <ServicesList
           services={evictedServices}

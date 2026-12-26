@@ -70,6 +70,20 @@ export const EpicAuthStep: React.FC<EpicAuthStepProps> = ({
         ? 'errors.integration.recovery'
         : null;
   const reason = reasonKey && t(reasonKey);
+  // The box that gives the reason alone also carries its Retry. The server's refusal comes before the status that turns
+  // signing in off, so its box keeps the button's room until then and does not grow.
+  const blocked = state.canAuthenticate === false;
+  const retryInBox = !reason && (blocked || state.loginInUse) && (
+    <Button
+      variant="filled"
+      color="secondary"
+      size="sm"
+      className={blocked ? 'pointer-target-44' : 'pointer-target-44 invisible'}
+      onClick={() => void refreshStatus()}
+    >
+      {t('common.retry')}
+    </Button>
+  );
   useEffect(() => {
     setError(null);
   }, [identity]);
@@ -253,7 +267,7 @@ export const EpicAuthStep: React.FC<EpicAuthStepProps> = ({
           />
         )}
         {shownError && (
-          <Alert color="error" key={shownError.attempt}>
+          <Alert color="error" key={shownError.attempt} action={retryInBox}>
             {shownError.text}
           </Alert>
         )}
@@ -311,7 +325,7 @@ export const EpicAuthStep: React.FC<EpicAuthStepProps> = ({
         />
       )}
       {shownError && (
-        <Alert color="error" key={shownError.attempt}>
+        <Alert color="error" key={shownError.attempt} action={retryInBox}>
           {shownError.text}
         </Alert>
       )}

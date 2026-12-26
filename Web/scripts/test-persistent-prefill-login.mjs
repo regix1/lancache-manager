@@ -345,6 +345,7 @@ test('availability responses from a previous LANCache account are discarded', as
             finish = resolve;
           })
       },
+      noteSavedLogin: () => undefined,
       setIntegrationLoginAvailabilityByService: (value) => {
         visible = typeof value === 'function' ? value(visible) : value;
       },
@@ -401,6 +402,7 @@ test('same-account availability keeps settled services and reports only failed r
           return { available: true, account: 'current-epic', reason: null };
         }
       },
+      noteSavedLogin: () => undefined,
       setIntegrationLoginAvailabilityByService: (value) => {
         visible = typeof value === 'function' ? value(visible) : value;
       },
@@ -578,7 +580,7 @@ test('a cancel the server did not confirm shows its sentence without "Failed to 
   const SIGN_IN_FAILED = translate('common.errors.signInFailed', {
     platform: translate('prefill.persistent.services.steam')
   });
-  const canceled = { error: NOT_CANCELED, endReason: 'cancelFailed' };
+  const canceled = { error: { text: NOT_CANCELED }, endReason: 'cancelFailed' };
   const running = { error: null, endReason: null };
   const timedOut = {
     title: translate('prefill.persistent.loginTimedOutTitle'),
@@ -594,10 +596,11 @@ test('a cancel the server did not confirm shows its sentence without "Failed to 
     );
 
     const refused = { title: SIGN_IN_FAILED, text: 'Wrong password' };
-    assert.deepEqual(account.failure({ error: 'Wrong password', endReason: null }), refused);
+    const wrongPassword = { error: { text: 'Wrong password' }, endReason: null };
+    assert.deepEqual(account.failure(wrongPassword), refused);
     assert.deepEqual(account.failure(running, true), refused, 'held during the next sign-in');
 
-    const expired = { error: 'Signed out', endReason: 'timedOut' };
+    const expired = { error: { text: 'Signed out' }, endReason: 'timedOut' };
     assert.deepEqual(account.failure(expired), timedOut);
     assert.deepEqual(account.failure(running, true), timedOut, 'held during the next sign-in');
   } finally {

@@ -7,7 +7,6 @@ using LancacheManager.Infrastructure.Services;
 using LancacheManager.Infrastructure.Services.Scheduling;
 using LancacheManager.Models;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Logging.Abstractions;
 
 namespace LancacheManager.Tests;
 

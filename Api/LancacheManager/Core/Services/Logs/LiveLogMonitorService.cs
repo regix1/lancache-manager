@@ -313,6 +313,8 @@ public class LiveLogMonitorService : ScheduledBackgroundService
                                     ds.Name, stem, sinceUtc.Value.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture));
                             }
                         }
+                        // A log counted again can have a resume record from before its rewrite.
+                        _rustLogProcessorService.ClearResume(ds.Name);
                         _stateService.SetLogSourcePositions(ds.Name, positions);
                         _stateService.SetLogTotalLines(ds.Name, count.LinesProcessed);
                         // Remember -1 so the next tick sees growth even when rotation left the current

@@ -210,12 +210,7 @@ public abstract partial class PrefillDaemonServiceBase
                         // because the daemon reads its own file first. The Steam daemon names too many attempts the same
                         // way. The automatic sign-in has no operation and stays silent, and a cancel owns its own Canceled
                         // ending.
-                        string? reasonKey = status.ReasonCode switch
-                        {
-                            "login-file-unreadable" => "errors.prefill.loginFileUnreadable",
-                            "too-many-attempts" => "errors.steam.tooManyAttempts",
-                            _ => null
-                        };
+                        string? reasonKey = LoginFailureReasonKey(status.ReasonCode);
                         if (reasonKey is not null
                             && session.LoginOperationId is not null
                             && !session.LoginCanceling)
@@ -906,7 +901,7 @@ public abstract partial class PrefillDaemonServiceBase
             // A cancel the database refused is saved before the daemon is asked, so a container that does not answer does
             // not hold it up, and before the check's time starts, so a slow database is not counted against the
             // container. A step that holds the run's work leaves its cancel to the next pass.
-            foreach (var run in session.Runs.Values.Where(run => run.CancelUnsaved && run.TerminalCompletedFlag == 0))
+            foreach (DaemonRun run in session.Runs.Values.Where(run => run.CancelUnsaved && run.TerminalCompletedFlag == 0))
             {
                 if (!await run.PrefillWork.WaitAsync(0, cancellationToken)) continue;
                 try { await RecordRunCancellationAsync(run, run.CancelReason); }

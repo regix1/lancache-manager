@@ -1112,15 +1112,7 @@ public class RustLogRemovalService
     }
 
     /// <summary>
-    /// Forwards a per-datasource Rust progress tick to the UI. The Rust log_manager reports
-    /// <see cref="RustProgressBase.PercentComplete"/> as 0-100 for the CURRENT datasource only, so when
-    /// removing across multiple datasources the raw value would reset to a low number at every
-    /// datasource boundary (a visible jump). To keep the outer card moving smoothly we scale the inner
-    /// percent into this datasource's band: datasource <paramref name="datasourceIndex"/> of
-    /// <paramref name="datasourceCount"/> maps inner 0-100% into
-    /// [index/count, (index+1)/count] * <paramref name="ceiling"/>. For the single-datasource path
-    /// (index 0, count 1) the band is [0, ceiling] with ceiling 100, so the inner percent passes
-    /// through unchanged.
+    /// Forwards a Rust progress tick to the UI.
     /// </summary>
     private Task SendProgressAsync(
         Guid operationId,
@@ -1131,10 +1123,7 @@ public class RustLogRemovalService
         string datasourceName,
         int completedFiles,
         long completedLines,
-        long completedRemoved,
-        int datasourceIndex = 0,
-        int datasourceCount = 1,
-        double ceiling = 100.0)
+        long completedRemoved)
     {
         // The Rust log_manager binary doesn't receive the datasource name (only the
         // log directory + service), so its progress JSON context omits `datasourceName`.
@@ -1157,7 +1146,9 @@ public class RustLogRemovalService
             enrichedContext["service"] = service;
         }
 
-        var scaledPercent = ScaleIntoBand(progress.PercentComplete, datasourceIndex, datasourceCount, ceiling);
+        double percentComplete = double.IsFinite(progress.PercentComplete)
+            ? Math.Clamp(progress.PercentComplete, 0.0, 100.0)
+            : 0.0;
         var cumulative = AddCumulativeCounters(
             completedFiles,
             completedLines,
@@ -1169,7 +1160,7 @@ public class RustLogRemovalService
             string.IsNullOrWhiteSpace(progress.StageKey)
                 ? "signalr.logRemoval.removing"
                 : progress.StageKey,
-            scaledPercent,
+            percentComplete,
             enrichedContext,
             cumulative.Files,
             cumulative.Lines,
@@ -1288,28 +1279,6 @@ public class RustLogRemovalService
                 Datasource = datasource
             });
         });
-    }
-
-    /// <summary>
-    /// Maps an inner 0-100 percent for datasource <paramref name="index"/> of <paramref name="count"/>
-    /// into that datasource's slice of the overall [0, <paramref name="ceiling"/>] range:
-    /// [index/count, (index+1)/count] * ceiling. Guards against a zero/negative count and clamps the
-    /// inner percent to 0-100 so a stray Rust value can't push the outer bar outside its band.
-    /// </summary>
-    internal static double ScaleIntoBand(double innerPercent, int index, int count, double ceiling)
-    {
-        var clampedInner = double.IsFinite(innerPercent)
-            ? Math.Clamp(innerPercent, 0.0, 100.0)
-            : 0.0;
-
-        if (count <= 1)
-        {
-            return clampedInner / 100.0 * ceiling;
-        }
-
-        var bandStart = (double)index / count * ceiling;
-        var bandWidth = ceiling / count;
-        return bandStart + (clampedInner / 100.0 * bandWidth);
     }
 
     /// <summary>

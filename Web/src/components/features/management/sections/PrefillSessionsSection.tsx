@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { Button } from '@components/ui/Button';
 import { ErrorBlock } from '@components/ui/ErrorBlock';
+import { HeldHeight } from '@components/ui/HeldHeight';
 import { GroupHeading } from '@components/ui/GroupHeading';
 import { TabPanel } from '@components/features/management/TabPanel';
 import { RowActionsMenu } from '@components/ui/RowActionsMenu';
@@ -1404,6 +1405,70 @@ const PrefillSessionsSection: React.FC<PrefillSessionsSectionProps> = ({
     </HelpPopover>
   );
 
+  const liveLoading = (
+    <LoadingState message={t('management.prefillSessions.loadingSessions')} shape="rows" rows={4} />
+  );
+  const persistentLoading = (
+    <LoadingState
+      message={t('management.prefillSessions.persistentSessions.loading')}
+      shape="rows"
+      rows={3}
+    />
+  );
+  const historyLoading = (
+    <LoadingState message={t('management.prefillSessions.loading')} shape="rows" rows={5} />
+  );
+  const bansLoading = (
+    <LoadingState
+      message={t('management.prefillSessions.bannedUsers.loadingBans')}
+      shape="rows"
+      rows={3}
+    />
+  );
+
+  const liveErrorBlock = sessionsError && (
+    <ErrorBlock
+      title={t('management.prefillSessions.errors.loadSessions')}
+      message={sessionsError}
+      retryLabel={t('common.retry')}
+      onRetry={loadSessions}
+      retrying={loadingSessions}
+      className="mb-4 last:mb-0"
+    />
+  );
+  const persistentErrorBlock = persistentError && (
+    <ErrorBlock
+      title={t('management.prefillSessions.persistentSessions.errors.load')}
+      message={persistentError}
+      retryLabel={t('common.retry')}
+      onRetry={loadPersistentContainers}
+      retrying={loadingPersistent}
+      className="mb-4 last:mb-0"
+    />
+  );
+  // Live Sessions and History come from one read, so while Live Sessions is open its box is the
+  // one that reports the failure.
+  const historyErrorBlock = sessionsError && !liveSessionsExpanded && (
+    <ErrorBlock
+      title={t('management.prefillSessions.errors.loadHistory')}
+      message={sessionsError}
+      retryLabel={t('common.retry')}
+      onRetry={loadSessions}
+      retrying={loadingSessions}
+      className="mb-4 last:mb-0"
+    />
+  );
+  const bansErrorBlock = bansError && (
+    <ErrorBlock
+      title={t('management.prefillSessions.errors.loadBans')}
+      message={bansError}
+      retryLabel={t('common.retry')}
+      onRetry={loadBans}
+      retrying={loadingBans}
+      className="mb-4 last:mb-0"
+    />
+  );
+
   return (
     <TabPanel tabId="prefill-sessions" className="prefill-sessions-section">
       {/* ==================== SESSIONS ==================== */}
@@ -1480,61 +1545,46 @@ const PrefillSessionsSection: React.FC<PrefillSessionsSectionProps> = ({
             }
           >
             {loadingSessions && !hasLoadedSessions && !sessionsError ? (
-              <div className="w-full">
-                <LoadingState
-                  message={t('management.prefillSessions.loadingSessions')}
-                  shape="rows"
-                  rows={4}
-                />
-              </div>
-            ) : (
-              <>
-                {sessionsError && (
-                  <ErrorBlock
-                    title={t('management.prefillSessions.errors.loadSessions')}
-                    message={sessionsError}
-                    retryLabel={t('common.retry')}
-                    onRetry={loadSessions}
-                    retrying={loadingSessions}
-                    className="mb-4 last:mb-0"
+              liveLoading
+            ) : guestActiveSessions.length === 0 ? (
+              <HeldHeight loading={liveLoading}>
+                {liveErrorBlock || (
+                  <EmptyState
+                    icon={Container}
+                    title={t('management.prefillSessions.noActiveSessions')}
+                    subtitle={t('management.prefillSessions.noActiveSessionsDesc')}
                   />
                 )}
-                {guestActiveSessions.length === 0 ? (
-                  sessionsError ? null : (
-                    <EmptyState
-                      icon={Container}
-                      title={t('management.prefillSessions.noActiveSessions')}
-                      subtitle={t('management.prefillSessions.noActiveSessionsDesc')}
+              </HeldHeight>
+            ) : (
+              <>
+                {liveErrorBlock}
+                <div className="mgmt-list divided-list">
+                  {guestActiveSessions.map((session) => (
+                    <SessionCard
+                      key={session.id}
+                      session={session}
+                      isLive={true}
+                      isAdmin={isAdmin}
+                      historyData={historyData[session.id] || []}
+                      isHistoryExpanded={expandedHistory.has(session.id)}
+                      isLoadingHistory={loadingHistory.has(session.id)}
+                      onToggleHistory={() => toggleHistory(session.id)}
+                      onTerminate={() => handleTerminateSession(session.id)}
+                      onBan={
+                        session.id
+                          ? () => setBanConfirm({ sessionId: session.id, reason: '' })
+                          : undefined
+                      }
+                      isTerminating={terminatingSession === session.id}
+                      isBanning={banningSession === session.id}
+                      historyPage={historyPage[session.id] || 1}
+                      onHistoryPageChange={(p) =>
+                        setHistoryPage((prev) => ({ ...prev, [session.id]: p }))
+                      }
                     />
-                  )
-                ) : (
-                  <div className="mgmt-list divided-list">
-                    {guestActiveSessions.map((session) => (
-                      <SessionCard
-                        key={session.id}
-                        session={session}
-                        isLive={true}
-                        isAdmin={isAdmin}
-                        historyData={historyData[session.id] || []}
-                        isHistoryExpanded={expandedHistory.has(session.id)}
-                        isLoadingHistory={loadingHistory.has(session.id)}
-                        onToggleHistory={() => toggleHistory(session.id)}
-                        onTerminate={() => handleTerminateSession(session.id)}
-                        onBan={
-                          session.id
-                            ? () => setBanConfirm({ sessionId: session.id, reason: '' })
-                            : undefined
-                        }
-                        isTerminating={terminatingSession === session.id}
-                        isBanning={banningSession === session.id}
-                        historyPage={historyPage[session.id] || 1}
-                        onHistoryPageChange={(p) =>
-                          setHistoryPage((prev) => ({ ...prev, [session.id]: p }))
-                        }
-                      />
-                    ))}
-                  </div>
-                )}
+                  ))}
+                </div>
               </>
             )}
           </AccordionSection>
@@ -1550,47 +1600,32 @@ const PrefillSessionsSection: React.FC<PrefillSessionsSectionProps> = ({
             }
           >
             {loadingPersistent && persistentContainers.length === 0 && !persistentError ? (
-              <div className="w-full">
-                <LoadingState
-                  message={t('management.prefillSessions.persistentSessions.loading')}
-                  shape="cards"
-                  rows={3}
-                />
-              </div>
-            ) : (
-              <>
-                {persistentError && (
-                  <ErrorBlock
-                    title={t('management.prefillSessions.persistentSessions.errors.load')}
-                    message={persistentError}
-                    retryLabel={t('common.retry')}
-                    onRetry={loadPersistentContainers}
-                    retrying={loadingPersistent}
-                    className="mb-4 last:mb-0"
+              persistentLoading
+            ) : persistentContainers.length === 0 ? (
+              <HeldHeight loading={persistentLoading}>
+                {persistentErrorBlock || (
+                  <EmptyState
+                    icon={Server}
+                    title={t('management.prefillSessions.persistentSessions.noContainers')}
+                    subtitle={t('management.prefillSessions.persistentSessions.noContainersDesc')}
                   />
                 )}
-                {persistentContainers.length === 0 ? (
-                  persistentError ? null : (
-                    <EmptyState
-                      icon={Server}
-                      title={t('management.prefillSessions.persistentSessions.noContainers')}
-                      subtitle={t('management.prefillSessions.persistentSessions.noContainersDesc')}
+              </HeldHeight>
+            ) : (
+              <>
+                {persistentErrorBlock}
+                <div className="mgmt-list divided-list">
+                  {persistentContainers.map((container) => (
+                    <PersistentContainerCard
+                      key={container.sessionId}
+                      container={container}
+                      schedules={persistentContainerSchedules(
+                        scheduledPrefillConfig,
+                        container.service
+                      )}
                     />
-                  )
-                ) : (
-                  <div className="mgmt-list divided-list">
-                    {persistentContainers.map((container) => (
-                      <PersistentContainerCard
-                        key={container.sessionId}
-                        container={container}
-                        schedules={persistentContainerSchedules(
-                          scheduledPrefillConfig,
-                          container.service
-                        )}
-                      />
-                    ))}
-                  </div>
-                )}
+                  ))}
+                </div>
               </>
             )}
           </AccordionSection>
@@ -1680,81 +1715,64 @@ const PrefillSessionsSection: React.FC<PrefillSessionsSectionProps> = ({
               />
             </div>
             {loadingSessions && !hasLoadedSessions && !sessionsError ? (
-              <div className="w-full">
-                <LoadingState
-                  message={t('management.prefillSessions.loading')}
-                  shape="rows"
-                  rows={5}
-                />
-              </div>
-            ) : (
-              <>
-                {/* Live Sessions and History come from one read, so while Live Sessions is open
-                    its box is the one that reports the failure. */}
-                {sessionsError && !liveSessionsExpanded && (
-                  <ErrorBlock
-                    title={t('management.prefillSessions.errors.loadHistory')}
-                    message={sessionsError}
-                    retryLabel={t('common.retry')}
-                    onRetry={loadSessions}
-                    retrying={loadingSessions}
-                    className="mb-4 last:mb-0"
+              historyLoading
+            ) : sessions.length === 0 ? (
+              <HeldHeight loading={historyLoading}>
+                {sessionsError ? (
+                  historyErrorBlock
+                ) : (
+                  <EmptyState
+                    icon={Clock}
+                    title={t('management.prefillSessions.noSessionsFound')}
+                    subtitle={t('management.prefillSessions.noSessionsFoundDesc')}
                   />
                 )}
-                {sessions.length === 0 ? (
-                  sessionsError ? null : (
-                    <EmptyState
-                      icon={Clock}
-                      title={t('management.prefillSessions.noSessionsFound')}
-                      subtitle={t('management.prefillSessions.noSessionsFoundDesc')}
+              </HeldHeight>
+            ) : (
+              <>
+                {historyErrorBlock}
+                <div className="mgmt-list divided-list">
+                  {sessions.map((session) => (
+                    <SessionCard
+                      key={session.id}
+                      session={session}
+                      isLive={session.isLive}
+                      isAdmin={isAdmin}
+                      historyData={historyData[session.sessionId] || []}
+                      isHistoryExpanded={expandedHistory.has(session.sessionId)}
+                      isLoadingHistory={loadingHistory.has(session.sessionId)}
+                      onToggleHistory={() => toggleHistory(session.sessionId)}
+                      onTerminate={
+                        session.isLive && !session.isPersistent
+                          ? () => handleTerminateSession(session.sessionId)
+                          : undefined
+                      }
+                      onBan={
+                        session.isLive && !session.isPersistent && session.sessionId
+                          ? () => setBanConfirm({ sessionId: session.sessionId, reason: '' })
+                          : undefined
+                      }
+                      isTerminating={terminatingSession === session.sessionId}
+                      isBanning={banningSession === session.sessionId}
+                      historyPage={historyPage[session.sessionId] || 1}
+                      onHistoryPageChange={(p) =>
+                        setHistoryPage((prev) => ({ ...prev, [session.sessionId]: p }))
+                      }
                     />
-                  )
-                ) : (
-                  <>
-                    <div className="mgmt-list divided-list">
-                      {sessions.map((session) => (
-                        <SessionCard
-                          key={session.id}
-                          session={session}
-                          isLive={session.isLive}
-                          isAdmin={isAdmin}
-                          historyData={historyData[session.sessionId] || []}
-                          isHistoryExpanded={expandedHistory.has(session.sessionId)}
-                          isLoadingHistory={loadingHistory.has(session.sessionId)}
-                          onToggleHistory={() => toggleHistory(session.sessionId)}
-                          onTerminate={
-                            session.isLive && !session.isPersistent
-                              ? () => handleTerminateSession(session.sessionId)
-                              : undefined
-                          }
-                          onBan={
-                            session.isLive && !session.isPersistent && session.sessionId
-                              ? () => setBanConfirm({ sessionId: session.sessionId, reason: '' })
-                              : undefined
-                          }
-                          isTerminating={terminatingSession === session.sessionId}
-                          isBanning={banningSession === session.sessionId}
-                          historyPage={historyPage[session.sessionId] || 1}
-                          onHistoryPageChange={(p) =>
-                            setHistoryPage((prev) => ({ ...prev, [session.sessionId]: p }))
-                          }
-                        />
-                      ))}
-                    </div>
+                  ))}
+                </div>
 
-                    {totalPages > 1 && (
-                      <div className="prefill-pagination">
-                        <Pagination
-                          currentPage={page}
-                          totalPages={totalPages}
-                          totalItems={totalCount}
-                          itemsPerPage={pageSize}
-                          onPageChange={setPage}
-                          itemLabel={t('management.prefillSessions.labels.sessions')}
-                        />
-                      </div>
-                    )}
-                  </>
+                {totalPages > 1 && (
+                  <div className="prefill-pagination">
+                    <Pagination
+                      currentPage={page}
+                      totalPages={totalPages}
+                      totalItems={totalCount}
+                      itemsPerPage={pageSize}
+                      onPageChange={setPage}
+                      itemLabel={t('management.prefillSessions.labels.sessions')}
+                    />
+                  </div>
                 )}
               </>
             )}
@@ -1785,48 +1803,33 @@ const PrefillSessionsSection: React.FC<PrefillSessionsSectionProps> = ({
             }
           >
             {loadingBans && !hasVisibleBans && !bansError ? (
-              <div className="w-full">
-                <LoadingState
-                  message={t('management.prefillSessions.bannedUsers.loadingBans')}
-                  shape="rows"
-                  rows={3}
-                />
-              </div>
-            ) : (
-              <>
-                {bansError && (
-                  <ErrorBlock
-                    title={t('management.prefillSessions.errors.loadBans')}
-                    message={bansError}
-                    retryLabel={t('common.retry')}
-                    onRetry={loadBans}
-                    retrying={loadingBans}
-                    className="mb-4 last:mb-0"
+              bansLoading
+            ) : !hasVisibleBans ? (
+              <HeldHeight loading={bansLoading}>
+                {bansErrorBlock || (
+                  <EmptyState
+                    icon={Shield}
+                    title={t('management.prefillSessions.bannedUsers.noBannedUsers')}
+                    subtitle={t('management.prefillSessions.bannedUsers.noBannedUsersDesc')}
                   />
                 )}
-                {!hasVisibleBans ? (
-                  bansError ? null : (
-                    <EmptyState
-                      icon={Shield}
-                      title={t('management.prefillSessions.bannedUsers.noBannedUsers')}
-                      subtitle={t('management.prefillSessions.bannedUsers.noBannedUsersDesc')}
+              </HeldHeight>
+            ) : (
+              <>
+                {bansErrorBlock}
+                <div
+                  className={`mgmt-list divided-list ${loadingBans ? 'opacity-60 pointer-events-none' : ''}`}
+                >
+                  {visibleBans.map((ban) => (
+                    <BannedUserCard
+                      key={ban.id}
+                      ban={ban}
+                      isAdmin={isAdmin}
+                      onLiftBan={() => setLiftBanConfirm(ban)}
+                      isLifting={liftingBan === ban.id}
                     />
-                  )
-                ) : (
-                  <div
-                    className={`mgmt-list divided-list ${loadingBans ? 'opacity-60 pointer-events-none' : ''}`}
-                  >
-                    {visibleBans.map((ban) => (
-                      <BannedUserCard
-                        key={ban.id}
-                        ban={ban}
-                        isAdmin={isAdmin}
-                        onLiftBan={() => setLiftBanConfirm(ban)}
-                        isLifting={liftingBan === ban.id}
-                      />
-                    ))}
-                  </div>
-                )}
+                  ))}
+                </div>
               </>
             )}
           </AccordionSection>

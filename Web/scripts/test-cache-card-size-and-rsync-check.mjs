@@ -3,6 +3,7 @@ import test from 'node:test';
 import React from 'react';
 import { hookStore, turn } from './component-hooks.mjs';
 import { elementsIn, featureTree, ofType } from './component-tree.mjs';
+import { savedScan } from './tab-page.mjs';
 import {
   englishI18n,
   loadNotificationModules,
@@ -32,26 +33,6 @@ const CARD = 'src/components/features/management/cache/CacheManager.tsx';
 const SIZE_STATE = 'src/contexts/CacheSizeContext.tsx';
 const translate = translator('en');
 const storeModules = await loadNotificationModules(englishI18n);
-
-/** A saved Cache Size scan, as GET /api/cache/size returns it. */
-const savedScan = {
-  totalBytes: 4096,
-  totalFiles: 18,
-  totalDirectories: 3,
-  hexDirectories: 2,
-  scanDurationMs: 40,
-  formattedSize: '4 KB',
-  timestamp: '2026-11-19T12:00:00Z',
-  isCached: true,
-  estimatedDeletionTimes: {
-    preserveSeconds: 1,
-    fullSeconds: 1,
-    rsyncSeconds: 1,
-    preserveFormatted: '1s',
-    fullFormatted: '1s',
-    rsyncFormatted: '1s'
-  }
-};
 
 const typeName = (element) =>
   typeof element.type === 'string' ? element.type : element.type?.name || 'anonymous';

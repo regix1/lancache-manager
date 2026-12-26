@@ -304,7 +304,7 @@ const states = [
     stored: LIVE,
     stub: base(),
     hold: under('/api/events'),
-    shown: 'main .skeleton-shimmer'
+    shown: 'main .skeleton-shimmer >> visible=true'
   },
   {
     name: 'Users page',
@@ -312,7 +312,7 @@ const states = [
     stored: LIVE,
     stub: base(),
     hold: under('/api/sessions'),
-    shown: 'main .skeleton-shimmer',
+    shown: 'main .skeleton-shimmer >> visible=true',
     loaded: base()
   },
   ...managementSections.map((section) => ({
@@ -360,7 +360,8 @@ const states = [
     stored: PREFILL_PAGE,
     stub: prefillStub(),
     hold: (url) => url.pathname.startsWith('/hubs/steam-daemon'),
-    shown: 'main .animate-spin'
+    // The Dashboard stands there first, with a spinner of its own.
+    shown: 'main .max-w-2xl .animate-spin'
   },
   {
     name: 'Prefill game picker loading list',
@@ -700,15 +701,16 @@ const activeLoading = {
 };
 
 // The Recent Downloads well's height in px, by width, while the Recent tab loads, and the card's and
-// the well's heights while the Active tab loads ([card, well]), as the cards' set height held them
-// before the placeholder rows' room was evened. Measured with `getBoundingClientRect()` on the
-// built app in the two states below. The Recent tab's card height is `LOADING_HEIGHTS`.
-const RECENT_WELL_HEIGHTS = { 320: 416, 390: 352, 1024: 335, 1440: 406.2 };
+// the well's heights while the Active tab loads ([card, well]). Measured with
+// `getBoundingClientRect()` on the built app in the two states below. The Recent tab's card height is
+// `LOADING_HEIGHTS`; from 1024 px it follows Service Analytics beside it. In the Active state the
+// Dashboard's own read has failed, and the row of its range chip keeps its room.
+const RECENT_WELL_HEIGHTS = { 320: 416, 390: 352, 1024: 545.5, 1440: 348.3 };
 const ACTIVE_HELD_HEIGHTS = {
-  320: [672, 518],
-  390: [608, 454],
-  1024: [822, 672],
-  1440: [610, 460]
+  320: [672, 465],
+  390: [608, 401],
+  1024: [875, 672],
+  1440: [652, 457]
 };
 
 // Both tabs of the Recent Downloads card draw their placeholder rows in the same well, and the

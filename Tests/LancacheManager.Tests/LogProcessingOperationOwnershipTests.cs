@@ -1049,6 +1049,81 @@ public sealed class LogProcessingOperationOwnershipTests
         Assert.Equal(expected, await read.WaitAsync(TimeSpan.FromSeconds(10)));
     }
 
+    // A removal's redone log step drops the start position of a log an import already waits for. Reading from line 1
+    // would import the lines from before the install.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task APassWhoseStartPositionWentWhileItWaitedReadsNothingAsync(bool readToEnd)
+    {
+        await using var fixture = new ProcessorFixture();
+        fixture.State.StartLogSeed(["default"]);
+        fixture.State.SetLogSourcePositions("default", new Dictionary<string, long>
+        {
+            [LogSourceLayout.MonolithicStem] = 5
+        });
+        Task<LogReadOutcome>? read = null;
+        Task<bool>? run = null;
+        Guid passId;
+        await using (await fixture.HoldLogsAsync())
+        {
+            if (readToEnd)
+            {
+                read = fixture.Track(fixture.Processor.ReadToEndAsync(
+                    new ResolvedDatasource { Name = "default", LogPath = fixture.LogFolder }, CancellationToken.None));
+            }
+            else
+            {
+                run = fixture.Track(fixture.Processor.StartProcessingAsync(fixture.LogFolder));
+            }
+            passId = await fixture.WaitForWaitingPassAsync();
+            fixture.State.UnsetLogStart("default");
+        }
+
+        if (read is not null)
+        {
+            Assert.Equal(LogReadOutcome.SomethingElseLeft, await read.WaitAsync(TimeSpan.FromSeconds(10)));
+        }
+        else
+        {
+            Assert.True(await run!.WaitAsync(TimeSpan.FromSeconds(10)));
+        }
+        Assert.False(fixture.PassReachedTheLog("default"), "the pass started at line 1");
+        Assert.True(fixture.State.IsLogStartUnset("default"));
+        Assert.Equal(OperationStatus.Completed, fixture.Tracker.GetOperation(passId)!.Status);
+        Assert.Empty(fixture.RepairOwner.GetPendingRepairs());
+        Assert.False(fixture.Processor.IsProcessing);
+    }
+
+    // A log that had no start position when the person started the run is read from its first line; one that lost its
+    // start position while the run was busy with an earlier log is not.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ABatchReadsFromTheFirstLineOnlyWhatHadNoStartWhenItBeganAsync(bool unsetWhenItBegan)
+    {
+        await using var fixture = new ProcessorFixture(datasourceCount: 2);
+        fixture.State.StartLogSeed(["default", "secondary"]);
+        foreach (string name in unsetWhenItBegan ? new[] { "default" } : ["default", "secondary"])
+        {
+            fixture.State.SetLogSourcePositions(name, new Dictionary<string, long>
+            {
+                [LogSourceLayout.MonolithicStem] = 5
+            });
+        }
+        Task<bool> run;
+        await using (await fixture.HoldLogsAsync())
+        {
+            run = fixture.Track(fixture.Processor.StartProcessingAsync());
+            await fixture.WaitForWaitingPassAsync();
+            fixture.State.UnsetLogStart("secondary");
+        }
+
+        await run.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.True(fixture.PassReachedTheLog("default"));
+        Assert.Equal(unsetWhenItBegan, fixture.PassReachedTheLog("secondary"));
+    }
+
     // The live monitor keeps the log sizes it remembers when the answer is false, so it starts the next pass without
     // a new line in any log and reads the refused log once its rights are corrected. The positions are saved either way.
     [Theory]
@@ -2387,6 +2462,27 @@ public sealed class LogProcessingOperationOwnershipTests
         public OperationStateService RepairOwner => _repairOwner;
         public OperationRepairTests.FailingStateService State { get; }
         public LogPipe? Pipe { get; }
+
+        /// <summary>Holds the logs as a removal's log step does, so every pass waits.</summary>
+        public Task<LogFileLock> HoldLogsAsync() =>
+            _repairOwner.LockLogFilesAsync(null, OperationType.LogRemoval, LogFileLockKind.Rewrite, CancellationToken.None);
+
+        public async Task<Guid> WaitForWaitingPassAsync()
+        {
+            Guid passId = Guid.Empty;
+            await OperationRepairTests.WaitForAsync(() =>
+            {
+                OperationInfo? waiting = Tracker.GetActiveOperations(OperationType.LogProcessing)
+                    .FirstOrDefault(operation => operation.WaitingForLogLock || operation.BlockedByType is not null);
+                passId = waiting?.Id ?? Guid.Empty;
+                return waiting is not null;
+            });
+            return passId;
+        }
+
+        /// <summary>A pass writes the positions it starts at just before it launches the processor.</summary>
+        public bool PassReachedTheLog(string datasource) =>
+            File.Exists(Path.Combine(_root, "GetOperationsDirectory", $"rust_positions_{datasource}.json"));
 
         /// <summary>The logs controller over this processor, for a position reset beside an import.</summary>
         public LogsController CreateController(Func<string, CancellationToken, Task<LogLineCountResult>> countLines) =>

@@ -195,6 +195,7 @@ test('a refresh whose whole batch failed after good data leaves the dot to the p
 test('no ErrorBlock sits alone in a wrapper that stays behind when the box hides', () => {
   // ErrorBlock renders nothing under the connection banner. Spacing passed as its className hides
   // with it; a wrapper around it keeps its margin, padding or full-screen height as a blank area.
+  // A chart's placeholder is no leftover: it holds the room its card had while it loaded.
   const leftovers = [];
   for (const file of [
     'src/components/features/clients/ClientsTab.tsx',
@@ -222,7 +223,7 @@ test('no ErrorBlock sits alone in a wrapper that stays behind when the box hides
       if (
         children.length === 1 &&
         onlyTheBox(children[0]) &&
-        !parent.openingElement.getText(sourceFile).includes('empty:hidden')
+        !/empty:hidden|dash-line-chart-placeholder/.test(parent.openingElement.getText(sourceFile))
       ) {
         const { line } = sourceFile.getLineAndCharacterOfPosition(parent.getStart(sourceFile));
         leftovers.push(`${file}:${line + 1}`);
@@ -308,6 +309,7 @@ test('Cache Growth shows one failure message: its box when only it failed, none 
         ErrorBlock: 'ErrorBlock',
         LoadingSpinner: 'LoadingSpinner',
         EmptyState: 'EmptyState',
+        HeldHeight: 'HeldHeight',
         TrendingUp: 'TrendingUp',
         TrendingDown: 'TrendingDown'
       },

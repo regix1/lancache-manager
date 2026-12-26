@@ -14,7 +14,7 @@ const SELECTION = 'src/hooks/useSelectionSet.ts';
 const UNKNOWN = 'management.datasources.position.unknown';
 const PROGRESS = 'management.datasources.position.progress';
 
-const LoadingState = inert('LoadingState');
+const DatasourceListSkeleton = inert('DatasourceListSkeleton');
 const ErrorBlock = inert('ErrorBlock');
 
 const source = {
@@ -46,7 +46,7 @@ export const mountSection = (connectedAtMount, bindings = {}) => {
     withStubs(COMPONENT, {
       React: { ...React, ...hooks },
       ...hooks,
-      LoadingState,
+      DatasourceListSkeleton,
       ErrorBlock,
       useTranslation: () => ({ t: (key) => key }),
       useConfig: () => ({
@@ -84,7 +84,7 @@ export const mountSection = (connectedAtMount, bindings = {}) => {
     const tree = drawOnce();
     const texts = textsIn(tree);
     return {
-      skeleton: elementsIn(tree).some((element) => element.type === LoadingState),
+      skeleton: elementsIn(tree).some((element) => element.type === DatasourceListSkeleton),
       unknownRows: texts.filter((text) => text === UNKNOWN).length,
       positionRows: texts.filter((text) => text === PROGRESS).length
     };

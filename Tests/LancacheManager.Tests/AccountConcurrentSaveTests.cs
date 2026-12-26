@@ -2,7 +2,6 @@ using System.Data.Common;
 using LancacheManager.Controllers;
 using LancacheManager.Infrastructure.Data;
 using LancacheManager.Models;
-using LancacheManager.Security;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;

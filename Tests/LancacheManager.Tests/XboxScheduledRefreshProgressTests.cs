@@ -287,7 +287,7 @@ public partial class XboxScheduledRefreshProgressTests
         using var auth = new StubDeviceCodeHandler();
         using var harness = new Harness(authHandler: auth);
 
-        await harness.Service.StartLoginAsync(null, caller: new IntegrationCaller(null, null, false));
+        await harness.Service.StartLoginAsync(caller: new IntegrationCaller(null, null, false));
         await WaitForAsync(() => harness.Service.AwaitingSignIn);
 
         // The device code is on screen and Microsoft has not been told anything yet. Nobody is signed
@@ -358,11 +358,11 @@ public partial class XboxScheduledRefreshProgressTests
         var key = signer.ExportPkcs8Base64();
         harness.AuthStorage.SaveSavedLogin(owner.AccountId!.Value, new XboxAuthData { RefreshToken = "refresh-a", DeviceKeyPkcs8 = key });
         harness.AuthStorage.SaveSavedLogin(other.AccountId!.Value, new XboxAuthData { RefreshToken = "refresh-b" });
-        var challenge = await harness.Service.StartLoginAsync(null, caller: owner);
+        var challenge = await harness.Service.StartLoginAsync(caller: owner);
         await auth.FirstHarvestReached.WaitAsync(TimeSpan.FromSeconds(20));
         var requests = auth.DeviceRequests;
         var savedA = File.ReadAllBytes(Path.Combine(harness.AuthStorage.GetAuthDirectory(), "saved", $"{owner.AccountId:N}.json"));
-        await Assert.ThrowsAsync<ConflictException>(() => harness.Service.StartLoginAsync(null, caller: other));
+        await Assert.ThrowsAsync<ConflictException>(() => harness.Service.StartLoginAsync(caller: other));
         Assert.Throws<ForbiddenException>(() => harness.Service.CancelLogin(other, challenge.AttemptId));
         Assert.Equal(requests, auth.DeviceRequests);
         Assert.Equal(savedA, File.ReadAllBytes(Path.Combine(harness.AuthStorage.GetAuthDirectory(), "saved", $"{owner.AccountId:N}.json")));
@@ -435,7 +435,7 @@ public partial class XboxScheduledRefreshProgressTests
         using var harness = new Harness(authHandler: auth);
         var owner = new IntegrationCaller(Guid.NewGuid(), Guid.NewGuid(), true);
 
-        await harness.Service.StartLoginAsync(null, caller: owner);
+        await harness.Service.StartLoginAsync(caller: owner);
         await WaitForAsync(() => !harness.Service.GetAuthStatus().LoginInProgress);
         await WaitForAsync(() => harness.Notifications.EventsFor(SignalREvents.XboxMappingAuthStateChanged).Count >= 2);
 
@@ -458,7 +458,7 @@ public partial class XboxScheduledRefreshProgressTests
         using var harness = new Harness(authHandler: auth);
         var owner = new IntegrationCaller(Guid.NewGuid(), Guid.NewGuid(), true);
 
-        var challenge = await harness.Service.StartLoginAsync(null, caller: owner);
+        var challenge = await harness.Service.StartLoginAsync(caller: owner);
         await auth.FirstHarvestReached.WaitAsync(TimeSpan.FromSeconds(20));
         // Release only after the code's own limit has passed, so the harvest's next check finds the sign-in over.
         while (DateTime.UtcNow <= challenge.ExpiresAtUtc.AddMilliseconds(200))
@@ -503,7 +503,7 @@ public partial class XboxScheduledRefreshProgressTests
             }
         };
 
-        var challenge = await harness.Service.StartLoginAsync(null, caller: owner);
+        var challenge = await harness.Service.StartLoginAsync(caller: owner);
         expiry = challenge.ExpiresAtUtc;
         await WaitForAsync(() => !harness.Service.GetAuthStatus().LoginInProgress);
         await WaitForAsync(() => harness.Notifications.EventsFor(SignalREvents.XboxMappingAuthStateChanged).Count >= 2);
@@ -529,7 +529,7 @@ public partial class XboxScheduledRefreshProgressTests
             }
         };
 
-        await harness.Service.StartLoginAsync(null, caller: owner);
+        await harness.Service.StartLoginAsync(caller: owner);
         await WaitForAsync(() => !harness.Service.GetAuthStatus().LoginInProgress);
         await WaitForAsync(() => harness.Notifications.EventsFor(SignalREvents.XboxMappingAuthStateChanged).Count >= 2);
 
@@ -552,7 +552,7 @@ public partial class XboxScheduledRefreshProgressTests
             }
         };
 
-        await harness.Service.StartLoginAsync(null, caller: owner, attemptId: attempt);
+        await harness.Service.StartLoginAsync(caller: owner, attemptId: attempt);
         await WaitForAsync(() => !harness.Service.GetAuthStatus().LoginInProgress);
         await WaitForAsync(() => harness.Notifications.EventsFor(SignalREvents.XboxMappingAuthStateChanged).Count >= 2);
 
@@ -590,10 +590,10 @@ public partial class XboxScheduledRefreshProgressTests
         }
         var owner = new IntegrationCaller(Guid.NewGuid(), Guid.NewGuid(), true);
 
-        await harness.Service.StartLoginAsync(null, caller: owner);
+        await harness.Service.StartLoginAsync(caller: owner);
         // The first sign-in saved its account and waits on a banner lookup the test holds.
         await catalog.FirstReached.WaitAsync(TimeSpan.FromSeconds(20));
-        await harness.Service.StartLoginAsync(null, caller: owner);
+        await harness.Service.StartLoginAsync(caller: owner);
         try
         {
             await WaitForAsync(() => SignInStates(harness.Notifications).Count(authState => authState == OperationStatus.Queued) >= 2);
@@ -939,7 +939,7 @@ public partial class XboxScheduledRefreshProgressTests
         }
         var owner = new IntegrationCaller(Guid.NewGuid(), Guid.NewGuid(), true);
 
-        await harness.Service.StartLoginAsync(null, caller: owner);
+        await harness.Service.StartLoginAsync(caller: owner);
         await harness.Notifications.TerminalRecorded.Task.WaitAsync(TimeSpan.FromSeconds(20));
         await WaitForAsync(() => !harness.Service.GetAuthStatus().LoginInProgress);
 
@@ -972,7 +972,7 @@ public partial class XboxScheduledRefreshProgressTests
                 : answers.SendAsync(request, cancellationToken));
         using var catalog = new StubCatalogHandler(CatalogWithoutBanners);
         using var harness = new Harness(catalog, auth);
-        await harness.Service.StartLoginAsync(null, caller: new IntegrationCaller(Guid.NewGuid(), Guid.NewGuid(), true));
+        await harness.Service.StartLoginAsync(caller: new IntegrationCaller(Guid.NewGuid(), Guid.NewGuid(), true));
         await harness.Notifications.TerminalRecorded.Task.WaitAsync(TimeSpan.FromSeconds(30));
         await WaitForAsync(() => !harness.Service.GetAuthStatus().LoginInProgress);
         Assert.Equal(3, harness.AuthStorage.GetAuthData().GamesDiscovered);
@@ -1093,7 +1093,7 @@ public partial class XboxScheduledRefreshProgressTests
         using var rig = new RenewalRig();
         rig.Storage.FailNextSave(accountCopy: true);
 
-        XboxDeviceCodeChallenge start = await rig.Service.StartLoginAsync(null, caller: rig.Owner).WaitAsync(RenewalRig.Limit);
+        XboxDeviceCodeChallenge start = await rig.Service.StartLoginAsync(caller: rig.Owner).WaitAsync(RenewalRig.Limit);
         await WaitForAsync(() => !rig.Service.GetAuthStatus().LoginInProgress);
 
         XboxMappingAuthStatus status = rig.Service.GetAuthStatus(rig.Owner, start.AttemptId);
@@ -1145,7 +1145,7 @@ public partial class XboxScheduledRefreshProgressTests
         else if (ending == "sign-out") await rig.Service.LogoutAsync(rig.Owner).WaitAsync(RenewalRig.Limit);
         else
         {
-            await rig.Service.StartLoginAsync(null, caller: rig.Owner).WaitAsync(RenewalRig.Limit);
+            await rig.Service.StartLoginAsync(caller: rig.Owner).WaitAsync(RenewalRig.Limit);
             await WaitForAsync(() => !rig.Service.GetAuthStatus().LoginInProgress);
         }
 
@@ -1347,7 +1347,7 @@ public partial class XboxScheduledRefreshProgressTests
             titlesRead.TrySetResult();
             await titles.Task;
         };
-        await rig.Service.StartLoginAsync(null, caller: rig.Owner);
+        await rig.Service.StartLoginAsync(caller: rig.Owner);
         await titlesRead.Task.WaitAsync(RenewalRig.Limit);
         rig.Handler.Hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Task<string> reconnect = rig.RunAsync("reconnect");

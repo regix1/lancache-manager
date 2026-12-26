@@ -1,5 +1,4 @@
 using System.Globalization;
-using LancacheManager.Core.Services.Xbox;
 using LancacheManager.Hubs;
 using LancacheManager.Models;
 
@@ -25,7 +24,7 @@ public partial class XboxScheduledRefreshProgressTests
         var owner = new IntegrationCaller(Guid.NewGuid(), Guid.NewGuid(), true);
         var attempt = Guid.NewGuid();
 
-        await harness.Service.StartLoginAsync(null, caller: owner, attemptId: attempt);
+        await harness.Service.StartLoginAsync(caller: owner, attemptId: attempt);
         // Microsoft approved and the account checks passed; the read of the owned titles is held here.
         await auth.FirstHarvestReached.WaitAsync(TimeSpan.FromSeconds(20));
         try
@@ -66,7 +65,7 @@ public partial class XboxScheduledRefreshProgressTests
         using var harness = new Harness(catalog, auth);
         var owner = new IntegrationCaller(Guid.NewGuid(), Guid.NewGuid(), true);
 
-        await harness.Service.StartLoginAsync(null, caller: owner);
+        await harness.Service.StartLoginAsync(caller: owner);
         await harness.Notifications.TerminalRecorded.Task.WaitAsync(TimeSpan.FromSeconds(30));
 
         AssertTheCardCountedThreeTitles(harness);

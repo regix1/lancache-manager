@@ -38,7 +38,6 @@ const corruptionValidation = await import(
 );
 
 const t = (key, values) => (values ? `${key} ${JSON.stringify(values)}` : key);
-const never = () => new Promise(() => undefined);
 const SLOW_ANSWER_MS = 60_000;
 
 const sharedHooksOn = (hooks) => ({
@@ -747,8 +746,7 @@ const runStorageEvictionFlow = async () => {
         }
       },
       ApiService: {
-        updateEvictionSettings: () => heldCall.promise,
-        loadCachedDetection: never
+        updateEvictionSettings: () => heldCall.promise
       }
     })
   );

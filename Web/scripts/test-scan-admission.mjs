@@ -201,6 +201,7 @@ test('an older eviction settings read that fails after a newer one succeeded sho
     liftHookCallback(EVICTION_MODE_HOOK, 'useCallback', 'getEvictionSettings'),
     {
       mockMode: false,
+      isAdmin: true,
       requestRef: { current: 0 },
       ApiService: {
         getEvictionSettings: () =>

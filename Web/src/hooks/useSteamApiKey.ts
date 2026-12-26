@@ -28,6 +28,8 @@ interface UseSteamApiKeyOptions {
 interface UseSteamApiKeyResult {
   canManage: boolean;
   ownershipReason: string | null;
+  /** Reads again who may change the key. */
+  refresh: () => void;
   apiKey: string;
   setApiKey: (key: string) => void;
   testing: boolean;
@@ -267,6 +269,7 @@ export function useSteamApiKey(options: UseSteamApiKeyOptions = {}): UseSteamApi
   return {
     canManage,
     ownershipReason,
+    refresh,
     apiKey: formIdentityRef.current === identity ? apiKey : '',
     setApiKey,
     testing: formIdentityRef.current === identity && testing,

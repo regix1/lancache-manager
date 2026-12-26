@@ -16,6 +16,7 @@ import {
 import LoadingSpinner from '@components/common/LoadingSpinner';
 import { EmptyState } from '@components/ui/ManagerCard';
 import { ErrorBlock } from '@components/ui/ErrorBlock';
+import { HeldHeight } from '@components/ui/HeldHeight';
 import { EnhancedDropdown } from '@components/ui/EnhancedDropdown';
 import { WidgetPanel } from '../WidgetPanel';
 import { hourlyMetricValue, type PeakUsageMetric } from './peakUsageMetric';
@@ -234,6 +235,57 @@ const PeakUsageHours: React.FC<PeakUsageHoursProps> = memo(({ glassmorphism = fa
     }
   };
 
+  const skeleton = (
+    <div className="peak-usage-skeleton">
+      {/* Period totals bar */}
+      <div className="peak-usage-skeleton-bar skeleton-shimmer" />
+
+      {/* Two stat cards */}
+      <div className="peak-usage-skeleton-cards">
+        <div className="peak-usage-skeleton-card">
+          <div className="peak-usage-skeleton-card-label skeleton-shimmer" />
+          <div className="peak-usage-skeleton-card-value skeleton-shimmer" />
+        </div>
+        <div className="peak-usage-skeleton-card">
+          <div className="peak-usage-skeleton-card-label skeleton-shimmer" />
+          <div className="peak-usage-skeleton-card-value skeleton-shimmer" />
+        </div>
+      </div>
+
+      {/* Heatmap grid */}
+      <div
+        className={`peak-usage-heatmap-block${use24HourFormat ? ' peak-usage-heatmap-block--24hour' : ''}`}
+      >
+        {use24HourFormat ? (
+          <PeakUsageAxisSkeleton position="first" />
+        ) : (
+          <div className="peak-usage-skeleton-row-label peak-usage-skeleton-row-label--am skeleton-shimmer" />
+        )}
+        <div className="peak-usage-heatmap peak-usage-heatmap--am">
+          {Array.from({ length: PEAK_USAGE_ROW_HOURS }).map((_, i) => (
+            <div key={`am-${i}`} className="peak-usage-skeleton-cell skeleton-shimmer" />
+          ))}
+        </div>
+        {use24HourFormat ? null : (
+          <div className="peak-usage-skeleton-row-label peak-usage-skeleton-row-label--pm skeleton-shimmer" />
+        )}
+        <div className="peak-usage-heatmap peak-usage-heatmap--pm">
+          {Array.from({ length: PEAK_USAGE_ROW_HOURS }).map((_, i) => (
+            <div key={`pm-${i}`} className="peak-usage-skeleton-cell skeleton-shimmer" />
+          ))}
+        </div>
+        <PeakUsageAxisSkeleton position={use24HourFormat ? 'second' : undefined} />
+      </div>
+
+      {/* Legend */}
+      <div className="peak-usage-skeleton-legend">
+        <div className="peak-usage-skeleton-legend-item skeleton-shimmer" />
+        <div className="peak-usage-skeleton-legend-item skeleton-shimmer" />
+        <div className="peak-usage-skeleton-legend-item skeleton-shimmer" />
+      </div>
+    </div>
+  );
+
   // Loading state — skeleton only on initial load (no prior data); SWR refetch keeps existing chart
   if (loading && !displayData) {
     return (
@@ -241,54 +293,7 @@ const PeakUsageHours: React.FC<PeakUsageHoursProps> = memo(({ glassmorphism = fa
         <div className="flex items-center gap-2 mb-3">
           <h3 className="dash-panel-title">{t('widgets.peakUsageHours.title')}</h3>
         </div>
-        <div className="peak-usage-skeleton">
-          {/* Period totals bar */}
-          <div className="peak-usage-skeleton-bar skeleton-shimmer" />
-
-          {/* Two stat cards */}
-          <div className="peak-usage-skeleton-cards">
-            <div className="peak-usage-skeleton-card">
-              <div className="peak-usage-skeleton-card-label skeleton-shimmer" />
-              <div className="peak-usage-skeleton-card-value skeleton-shimmer" />
-            </div>
-            <div className="peak-usage-skeleton-card">
-              <div className="peak-usage-skeleton-card-label skeleton-shimmer" />
-              <div className="peak-usage-skeleton-card-value skeleton-shimmer" />
-            </div>
-          </div>
-
-          {/* Heatmap grid */}
-          <div
-            className={`peak-usage-heatmap-block${use24HourFormat ? ' peak-usage-heatmap-block--24hour' : ''}`}
-          >
-            {use24HourFormat ? (
-              <PeakUsageAxisSkeleton position="first" />
-            ) : (
-              <div className="peak-usage-skeleton-row-label peak-usage-skeleton-row-label--am skeleton-shimmer" />
-            )}
-            <div className="peak-usage-heatmap peak-usage-heatmap--am">
-              {Array.from({ length: PEAK_USAGE_ROW_HOURS }).map((_, i) => (
-                <div key={`am-${i}`} className="peak-usage-skeleton-cell skeleton-shimmer" />
-              ))}
-            </div>
-            {use24HourFormat ? null : (
-              <div className="peak-usage-skeleton-row-label peak-usage-skeleton-row-label--pm skeleton-shimmer" />
-            )}
-            <div className="peak-usage-heatmap peak-usage-heatmap--pm">
-              {Array.from({ length: PEAK_USAGE_ROW_HOURS }).map((_, i) => (
-                <div key={`pm-${i}`} className="peak-usage-skeleton-cell skeleton-shimmer" />
-              ))}
-            </div>
-            <PeakUsageAxisSkeleton position={use24HourFormat ? 'second' : undefined} />
-          </div>
-
-          {/* Legend */}
-          <div className="peak-usage-skeleton-legend">
-            <div className="peak-usage-skeleton-legend-item skeleton-shimmer" />
-            <div className="peak-usage-skeleton-legend-item skeleton-shimmer" />
-            <div className="peak-usage-skeleton-legend-item skeleton-shimmer" />
-          </div>
-        </div>
+        {skeleton}
         {badge ? <div className="dash-range-footer">{badge}</div> : null}
       </WidgetPanel>
     );
@@ -301,23 +306,25 @@ const PeakUsageHours: React.FC<PeakUsageHoursProps> = memo(({ glassmorphism = fa
         <div className="flex items-center gap-2 mb-3">
           <h3 className="dash-panel-title">{t('widgets.peakUsageHours.title')}</h3>
         </div>
-        {batchFailed ? (
-          <div className="well-surface dash-well p-3 flex-1 flex flex-col">
-            <EmptyState
-              variant="panel"
-              icon={Clock}
+        <HeldHeight loading={skeleton}>
+          {batchFailed ? (
+            <div className="well-surface dash-well mb-4 p-3 flex-1 flex flex-col">
+              <EmptyState
+                variant="panel"
+                icon={Clock}
+                title={t('widgets.peakUsageHours.loadFailed')}
+              />
+            </div>
+          ) : (
+            <ErrorBlock
               title={t('widgets.peakUsageHours.loadFailed')}
+              message={loadError}
+              retryLabel={t('common.retry')}
+              onRetry={retryBatch}
+              retrying={batchRetrying}
             />
-          </div>
-        ) : (
-          <ErrorBlock
-            title={t('widgets.peakUsageHours.loadFailed')}
-            message={loadError}
-            retryLabel={t('common.retry')}
-            onRetry={retryBatch}
-            retrying={batchRetrying}
-          />
-        )}
+          )}
+        </HeldHeight>
         {badge ? <div className="dash-range-footer">{badge}</div> : null}
       </WidgetPanel>
     );
@@ -330,14 +337,16 @@ const PeakUsageHours: React.FC<PeakUsageHoursProps> = memo(({ glassmorphism = fa
         <div className="flex items-center gap-2 mb-3">
           <h3 className="dash-panel-title">{t('widgets.peakUsageHours.title')}</h3>
         </div>
-        <div className="well-surface dash-well p-3 flex-1 flex flex-col">
-          <EmptyState
-            variant="panel"
-            icon={Clock}
-            title={t('widgets.peakUsageHours.noDataTitle')}
-            subtitle={t('widgets.peakUsageHours.noDataAvailable')}
-          />
-        </div>
+        <HeldHeight loading={skeleton}>
+          <div className="well-surface dash-well mb-4 p-3 flex-1 flex flex-col">
+            <EmptyState
+              variant="panel"
+              icon={Clock}
+              title={t('widgets.peakUsageHours.noDataTitle')}
+              subtitle={t('widgets.peakUsageHours.noDataAvailable')}
+            />
+          </div>
+        </HeldHeight>
         {badge ? <div className="dash-range-footer">{badge}</div> : null}
       </WidgetPanel>
     );

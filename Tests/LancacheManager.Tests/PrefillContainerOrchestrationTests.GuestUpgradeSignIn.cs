@@ -2,7 +2,6 @@ using System.Security.Cryptography;
 using System.Text;
 using LancacheManager.Controllers;
 using LancacheManager.Core.Services;
-using LancacheManager.Infrastructure.Services.ScheduledPrefill;
 using LancacheManager.Models;
 using LancacheManager.Security;
 using Microsoft.AspNetCore.Http;

@@ -13,6 +13,7 @@ import type { CredentialField } from '@components/ui/CredentialFields.types';
 import { LoginServiceButtons } from '@components/features/auth/LoginServiceButtons';
 import { ConfirmationModal } from '@components/common/ConfirmationModal';
 import { ApiKeyRotatedModal } from '@components/modals/auth/ApiKeyRotatedModal';
+import { HeldHeight } from '@components/ui/HeldHeight';
 import { LoadingState } from '@components/ui/ManagerCard';
 import { useGuestConfig } from '@contexts/useGuestConfig';
 import { useAuth } from '@contexts/useAuth';
@@ -329,13 +330,19 @@ const AuthenticationManager: React.FC<AuthenticationManagerProps> = ({ onError, 
     }
   };
 
-  if (authChecking) {
-    return <LoadingState message={t('management.auth.checkingStatus')} shape="settings" rows={1} />;
-  }
+  // The check keeps the box of the state the page already knows, hidden, so nothing below moves.
+  const whenChecked = (statusBox: React.ReactElement) =>
+    authChecking ? (
+      <HeldHeight loading={statusBox}>
+        <LoadingState message={t('management.auth.checkingStatus')} shape="panel" />
+      </HeldHeight>
+    ) : (
+      statusBox
+    );
 
   // Open access permits management without establishing an account identity.
   if (!authenticationEnabled) {
-    return (
+    return whenChecked(
       <Alert color="info" icon={<Lock className="w-5 h-5" />}>
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-2">
@@ -402,99 +409,101 @@ const AuthenticationManager: React.FC<AuthenticationManagerProps> = ({ onError, 
 
   return (
     <>
-      <Alert
-        color={getAlertColor()}
-        icon={getAlertIcon()}
-        action={
-          <>
-            {authMode === 'authenticated' && (
-              <>
-                {/* Rotating signs everyone out and hands the new key to whoever asked, so only the
-                    account that owns the installation gets the control. The server refuses anyone
-                    else as well - a hidden button is a courtesy, not a permission. */}
-                {isMainAdmin && (
-                  <DisabledActionGate
-                    disabled={mockMode}
-                    reason={mockMode ? t('management.sections.settings.mockModeActive') : ''}
-                    label={t('management.auth.regenerate')}
-                  >
-                    <Button
-                      variant="filled"
-                      color="destructive"
-                      size="sm"
-                      onClick={() => {
-                        setRegenerateError(null);
-                        setShowRegenerateConfirm(true);
-                      }}
-                      disabled={authLoading || mockMode}
-                      className="pointer-target-44"
+      {whenChecked(
+        <Alert
+          color={getAlertColor()}
+          icon={getAlertIcon()}
+          action={
+            <>
+              {authMode === 'authenticated' && (
+                <>
+                  {/* Rotating signs everyone out and hands the new key to whoever asked, so only the
+                      account that owns the installation gets the control. The server refuses anyone
+                      else as well - a hidden button is a courtesy, not a permission. */}
+                  {isMainAdmin && (
+                    <DisabledActionGate
+                      disabled={mockMode}
+                      reason={mockMode ? t('management.sections.settings.mockModeActive') : ''}
+                      label={t('management.auth.regenerate')}
                     >
-                      {t('management.auth.regenerate')}
-                    </Button>
-                  </DisabledActionGate>
-                )}
-                <Button
-                  variant="filled"
-                  color="secondary"
-                  size="sm"
-                  onClick={handleLogout}
-                  loading={authLoading}
-                  className="pointer-target-44"
-                >
-                  <span className="hidden sm:inline">{t('management.auth.logout')}</span>
-                  <span className="sm:hidden">{t('management.auth.logout')}</span>
-                </Button>
-              </>
-            )}
-
-            {authMode === 'unauthenticated' && (
-              <>
-                {isGuestModeAvailable && (
+                      <Button
+                        variant="filled"
+                        color="destructive"
+                        size="sm"
+                        onClick={() => {
+                          setRegenerateError(null);
+                          setShowRegenerateConfirm(true);
+                        }}
+                        disabled={authLoading || mockMode}
+                        className="pointer-target-44"
+                      >
+                        {t('management.auth.regenerate')}
+                      </Button>
+                    </DisabledActionGate>
+                  )}
                   <Button
                     variant="filled"
                     color="secondary"
-                    onClick={handleStartGuestMode}
-                    disabled={authLoading}
+                    size="sm"
+                    onClick={handleLogout}
+                    loading={authLoading}
+                    className="pointer-target-44"
+                  >
+                    <span className="hidden sm:inline">{t('management.auth.logout')}</span>
+                    <span className="sm:hidden">{t('management.auth.logout')}</span>
+                  </Button>
+                </>
+              )}
+
+              {authMode === 'unauthenticated' && (
+                <>
+                  {isGuestModeAvailable && (
+                    <Button
+                      variant="filled"
+                      color="secondary"
+                      onClick={handleStartGuestMode}
+                      disabled={authLoading}
+                      size="sm"
+                      className="pointer-target-44"
+                    >
+                      <span className="hidden sm:inline">{t('management.auth.guestMode')}</span>
+                      <span className="sm:hidden">{t('management.auth.guest')}</span>
+                    </Button>
+                  )}
+                  <Button
+                    variant="filled"
+                    color="primary"
+                    onClick={openAuthModal}
                     size="sm"
                     className="pointer-target-44"
                   >
-                    <span className="hidden sm:inline">{t('management.auth.guestMode')}</span>
-                    <span className="sm:hidden">{t('management.auth.guest')}</span>
+                    <span className="hidden sm:inline">{t('management.auth.authenticate')}</span>
+                    <span className="sm:hidden">{t('management.auth.auth')}</span>
                   </Button>
-                )}
+                </>
+              )}
+
+              {authMode === 'guest' && (
                 <Button
                   variant="filled"
                   color="primary"
-                  onClick={openAuthModal}
                   size="sm"
+                  onClick={openAuthModal}
                   className="pointer-target-44"
                 >
-                  <span className="hidden sm:inline">{t('management.auth.authenticate')}</span>
+                  <span className="hidden sm:inline">{t('management.auth.fullAccess')}</span>
                   <span className="sm:hidden">{t('management.auth.auth')}</span>
                 </Button>
-              </>
-            )}
-
-            {authMode === 'guest' && (
-              <Button
-                variant="filled"
-                color="primary"
-                size="sm"
-                onClick={openAuthModal}
-                className="pointer-target-44"
-              >
-                <span className="hidden sm:inline">{t('management.auth.fullAccess')}</span>
-                <span className="sm:hidden">{t('management.auth.auth')}</span>
-              </Button>
-            )}
-          </>
-        }
-      >
-        <div className="flex items-center gap-2">
-          <span className="font-medium text-sm sm:text-base">{getStatusText()}</span>
-        </div>
-        <p className="text-xs mt-1 opacity-75">{getDescriptionText()}</p>
-      </Alert>
+              )}
+            </>
+          }
+        >
+          <div className="flex items-center gap-2">
+            <span className="font-medium text-sm sm:text-base">{getStatusText()}</span>
+          </div>
+          <p className="text-xs mt-1 opacity-75">{getDescriptionText()}</p>
+        </Alert>
+      )}
 
       <Modal
         opened={showAuthModal}

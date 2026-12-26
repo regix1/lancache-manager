@@ -519,9 +519,13 @@ const Dashboard: React.FC = () => {
     [t]
   );
 
+  // A failed read has no range to name, but the chip's row keeps its room so no card gets shorter.
   const periodBadge = useMemo(
-    () =>
-      failedSections.dashboard ? undefined : <Badge variant="neutral">{getTimeRangeChip()}</Badge>,
+    () => (
+      <Badge variant="neutral" className={failedSections.dashboard ? 'invisible' : undefined}>
+        {getTimeRangeChip()}
+      </Badge>
+    ),
     [failedSections.dashboard, getTimeRangeChip]
   );
 

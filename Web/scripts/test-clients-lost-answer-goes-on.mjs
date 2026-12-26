@@ -11,7 +11,7 @@ import { ApiError } from './failure-attempt.mjs';
 
 const PREFILL = 'management.sections.clients.list.prefillTraffic';
 const NO_ANSWER = /The save got no answer/;
-const REFUSED = /errors\.changedElsewhere/;
+const REFUSED = /common\.changedElsewhere/;
 
 const noAnswer = () => Object.assign(new Error('The save got no answer'), { name: 'TimeoutError' });
 

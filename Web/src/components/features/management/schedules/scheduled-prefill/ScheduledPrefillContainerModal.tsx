@@ -93,6 +93,7 @@ export function ScheduledPrefillContainerModal({
                   onStop={() => void containers.handleStopPersistent(serviceKey)}
                   onLogout={onLogout}
                   onLogin={(reuse) => void containers.handlePersistentLogin(serviceKey, reuse)}
+                  onReadSavedLogin={() => void containers.loadIntegrationLoginAvailability()}
                 />
               )}
             </div>

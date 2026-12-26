@@ -6,6 +6,7 @@ import { Alert } from '@components/ui/Alert';
 import { Button } from '@components/ui/Button';
 import FormField from '@components/ui/FormField';
 import { StepHeader } from '@components/initialization/StepHeader';
+import { SignInReason } from '@components/initialization/SignInReason';
 import { storage } from '@utils/storage';
 import { useSteamApiKey } from '@hooks/useSteamApiKey';
 
@@ -19,6 +20,7 @@ export const SteamApiKeyStep: React.FC<SteamApiKeyStepProps> = ({ onComplete }) 
   const {
     canManage,
     ownershipReason,
+    refresh,
     apiKey,
     setApiKey,
     testing,
@@ -41,11 +43,7 @@ export const SteamApiKeyStep: React.FC<SteamApiKeyStepProps> = ({ onComplete }) 
 
   return (
     <div className="space-y-5">
-      {ownershipReason && (
-        <p className="text-sm text-themed-muted" role="status">
-          {ownershipReason}
-        </p>
-      )}
+      {ownershipReason && <SignInReason reason={ownershipReason} onRetry={() => refresh()} />}
       <StepHeader
         icon={<Key className="w-7 h-7 icon-primary" />}
         iconBackground="bg-themed-primary-subtle"

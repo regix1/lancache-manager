@@ -1,4 +1,3 @@
-using System.Text.Json;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
 using LancacheManager.Infrastructure.Services;
@@ -93,11 +92,7 @@ public sealed class LogRemovalBeforeTheStartPositionTests
                 }
 
                 Assert.True(File.Exists(importStart), $"{action}, {order}: no import began, so this case proves nothing");
-                using JsonDocument import = JsonDocument.Parse(
-                    await File.ReadAllTextAsync(importStart, CancellationToken.None));
-                long startLine = import.RootElement.GetProperty("sources").TryGetProperty("access.log", out JsonElement line)
-                    ? line.GetInt64()
-                    : 0;
+                long startLine = await RemovalInTheRetryMinuteTests.ReadImportStartAsync(importStart);
                 if (startLine < OldLines)
                 {
                     wrong.Add($"{action}, {order}: the import starts at line {startLine} of access.log and reads "

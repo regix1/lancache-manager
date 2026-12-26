@@ -39,9 +39,11 @@ interface SteamAuthModalProps {
    *  governs THIS mount: the login store or `useSteamLoginFlow`'s request timeout. `null`/unset
    *  renders no countdown. */
   loginDeadline?: number | null;
-  /** Persistent-container flow only: set when the attempt ended before Steam asked for anything.
-   *  The prompt keeps its error on screen and offers a new attempt instead of a form that has no
-   *  attempt to answer. */
+  /** Persistent-container flow: set when the attempt ended before Steam asked for anything. The
+   *  prompt keeps its error on screen and offers a new attempt instead of a form that has no
+   *  attempt to answer.
+   *  Mapping sign-in: set while `canAuthenticate` is false. The step stays, disabled, and its button
+   *  reads the sign-in status again. */
   onRetry?: () => void;
 }
 
@@ -210,6 +212,9 @@ export const SteamAuthModal: React.FC<SteamAuthModalProps> = ({
     shown.waitingForMobileConfirmation && actions.switchToManualCode !== undefined;
   const isPhoneStage = !shown.awaitingChallenge && shown.waitingForMobileConfirmation;
   const accessReason = accessReasonKey(shown);
+  // Retry reads the status again and has no attempt of its own, so the step on screen stays.
+  const canReadAgain = shown.onRetry !== undefined && shown.canAuthenticate === false;
+  const showsForm = !shown.onRetry || canReadAgain;
 
   return (
     <Modal
@@ -254,7 +259,7 @@ export const SteamAuthModal: React.FC<SteamAuthModalProps> = ({
                 variant="filled"
                 color="primary"
                 onClick={onRetry}
-                aria-disabled={shown.loading}
+                aria-disabled={shown.loading && !canReadAgain}
                 className="min-h-[44px] sm:min-h-10"
               >
                 {t('common.retry')}
@@ -319,9 +324,9 @@ export const SteamAuthModal: React.FC<SteamAuthModalProps> = ({
             })}
           />
 
-          {/* A retry has nothing to fill in: the status row above carries its error and the
+          {/* A new attempt has nothing to fill in: the status row above carries its error and the
               footer its Retry, so no heading is left standing over an empty step. */}
-          {!shown.onRetry && (
+          {showsForm && (
             <div>
               <h3 className="text-base font-semibold text-themed-primary">
                 {shown.needsEmailCode
@@ -360,7 +365,7 @@ export const SteamAuthModal: React.FC<SteamAuthModalProps> = ({
               !shown.needsEmailCode &&
               !shown.waitingForMobileConfirmation &&
               !shown.awaitingChallenge &&
-              !shown.onRetry && (
+              showsForm && (
                 <>
                   <div>
                     <FormField label={t('modals.steamAuth.labels.username')}>

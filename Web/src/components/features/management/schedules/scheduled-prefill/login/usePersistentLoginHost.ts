@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { PersistentPrefillServiceId } from '@components/features/prefill/persistentPrefillTypes';
-import { useHeldValue } from '@hooks/useHeldValue';
 import {
   consumeLoginAttemptNonce,
   ensurePersistentLoginTimeout,
@@ -37,7 +36,7 @@ interface PersistentLoginHostView {
   /** An attempt ended before the service asked for anything, so the prompt offers a new one. It
    *  lasts through that new attempt until the service asks for something or the sign-in ends. */
   retrying: boolean;
-  /** The error to draw: while a retry runs, the one it is retrying, so the prompt keeps its size. */
+  /** The error to draw. The store keeps it while a retry runs, so the prompt keeps its size. */
   error: string | null;
 }
 
@@ -77,7 +76,6 @@ export function usePersistentLoginHost({
   const [interactive, setInteractive] = useState(false);
   if (!open && interactive) setInteractive(false);
   const [retrying, setRetrying] = useState(false);
-  const heldError = useHeldValue(state.error);
 
   useEffect(() => {
     if (!state.authenticated) {
@@ -150,14 +148,14 @@ export function usePersistentLoginHost({
   const opened =
     open && !state.dismissed && !state.authenticated && (state.hasChallenge || requested);
   // Retry mode starts when an attempt fails before the service asks for anything. It lasts through
-  // the reset and the new attempt a Retry starts, so the prompt keeps its error and its Retry
-  // button until the service asks for something, the sign-in ends or the prompt closes.
+  // the new attempt a Retry starts, so the prompt keeps its Retry button until the service asks
+  // for something, the sign-in ends or the prompt closes.
   const failedBeforeChallenge = !state.loading && !state.hasChallenge && state.error !== null;
   const nextRetrying = opened && !state.hasChallenge && (failedBeforeChallenge || retrying);
   if (nextRetrying !== retrying) setRetrying(nextRetrying);
   return {
     opened,
     retrying: nextRetrying,
-    error: state.error ?? (nextRetrying ? heldError : null)
+    error: state.error
   };
 }

@@ -1,5 +1,4 @@
 using LancacheManager.Core.Services;
-using LancacheManager.Infrastructure.Data;
 using LancacheManager.Models;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;

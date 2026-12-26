@@ -2053,18 +2053,19 @@ class ThemeService {
     }
     const request = ++this.repaintRequest;
     let theme: Theme | null = null;
+    let failed = false;
     try {
-      theme = await this.getTheme(themeId);
+      theme = await this.getThemeToRestore(themeId);
     } catch (error) {
       console.error('[ThemeService] Failed to read the edited theme:', error);
+      failed = true;
     }
     // A theme painted during the download (another window's choice, an editor's draft) is newer, and
     // so is the read of a later edit
     if (request !== this.repaintRequest || this.getCurrentThemeId() !== themeId) return;
-    if (!theme) {
-      notifyThemeError('management.themes.notifications.updateFailed');
-      return;
-    }
+    if (failed) notifyThemeError('management.themes.notifications.updateFailed');
+    // A deleted theme has nothing to paint; the delete paints the theme that takes its place
+    if (!theme) return;
     // Do not overwrite the saved theme cache when repainting a live preview
     this.applyTheme(theme, { persist: this.getPreviewTheme() !== themeId });
   }

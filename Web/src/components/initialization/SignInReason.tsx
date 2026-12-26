@@ -4,12 +4,12 @@ import { Button } from '@components/ui/Button';
 
 interface SignInReasonProps {
   reason: string;
-  /** Reads the sign-in status again; set while the reason keeps the step's sign-in controls disabled. */
+  /** Reads the sign-in status again; set while the reason keeps the sign-in controls disabled. */
   onRetry?: () => void;
 }
 
-// Why a setup step cannot sign in. A status read that failed while the connection stayed up brings no event that
-// would read it again, so the person can.
+// Why nobody can sign in on a setup step or a card. A status read that failed while the connection
+// stayed up brings no event that would read it again, so the person can.
 export const SignInReason: React.FC<SignInReasonProps> = ({ reason, onRetry }) => {
   const { t } = useTranslation();
   return (

@@ -23,12 +23,13 @@ const PUSH = 'EvictionSettingsChanged';
 /**
  * The shipped hook, mounted.
  *
- * @param {{ mockMode?: boolean }} [options] Whether the app runs on generated data.
+ * @param {{ mockMode?: boolean, isAdmin?: boolean }} [options] Whether the app runs on generated data,
+ *   and whether an account reads the page.
  * @returns {object} The hook's `heldPage` (its `reads` are the held settings reads), `shown()`,
  *   which draws it once and returns what it hands the page, the `hub`, `push(mode)` (the server's
  *   push), `saveHere(mode)` (the in-tab event) and `setConnected(up)`.
  */
-const mountEvictionMode = ({ mockMode = false } = {}) => {
+const mountEvictionMode = ({ mockMode = false, isAdmin = true } = {}) => {
   const { hooks, draw, unmount } = hookStore();
   const hub = eventHub();
   const window = new EventTarget();
@@ -38,7 +39,8 @@ const mountEvictionMode = ({ mockMode = false } = {}) => {
     hub,
     window,
     api: { getEvictionSettings: (...args) => page.held('getEvictionSettings')(...args) },
-    mockMode
+    mockMode,
+    isAdmin
   });
   const shown = () => draw(() => useEvictionMode());
   page = heldPage(shown, unmount);
@@ -176,6 +178,24 @@ test('mock mode sends no read, leaves the mode null and still follows pushes', a
     eviction.push('hide');
     await eviction.settle();
     assert.equal(eviction.shown().mode, 'hide', 'mock mode stopped following the push');
+  } finally {
+    eviction.unmount();
+  }
+});
+
+test("a guest's page sends no read, also after a reconnect, and still follows pushes", async () => {
+  const eviction = mountEvictionMode({ isAdmin: false });
+  try {
+    await eviction.settle();
+    eviction.setConnected(false);
+    await eviction.settle();
+    eviction.setConnected(true);
+    await eviction.settle();
+    assert.equal(eviction.reads.length, 0, 'a guest sent a settings read');
+    assert.deepEqual(drawn(eviction.shown()), { mode: null, loading: false, error: null });
+    eviction.push('hide');
+    await eviction.settle();
+    assert.equal(eviction.shown().mode, 'hide', 'a guest stopped following the push');
   } finally {
     eviction.unmount();
   }

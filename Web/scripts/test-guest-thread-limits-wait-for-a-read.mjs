@@ -147,7 +147,9 @@ test(
           send(hub);
           await page.evaluate(settle);
           await pickRow(page, translate, GUEST);
-          if ((await sharpCornersRow(page, translate).count()) > 0) {
+          // Until a read answers, rows with the default values stand hidden and hold the pane's height.
+          const drawn = sharpCornersRow(page, translate).filter({ visible: true });
+          if ((await drawn.count()) > 0) {
             wrong.push(`after ${name} the guest's rows were drawn from what was held before`);
           }
           if (

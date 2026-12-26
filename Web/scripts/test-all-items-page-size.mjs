@@ -427,9 +427,6 @@ const switchToRetro = (stored) => {
   bindLifted(liftHookCallback(DOWNLOADS_TAB, 'useEffect', 'Cap at 100 when switching to retro'), {
     prevViewModeRef: { current: 'normal' },
     settings,
-    compactEverMounted: { current: false },
-    cardEverMounted: { current: false },
-    normalEverMounted: { current: true },
     retroEverMounted: { current: false },
     previousNonRetroItemsPerPage: { current: 50 },
     storage,

@@ -262,6 +262,21 @@ public sealed class DatasourceFoundAtALaterStartTests : IDisposable
         Assert.Equal(10, StartLine(second.State, OnlyName(second)));
     }
 
+    // A log step that runs again makes the start count a log an import has read before. The record of that import names
+    // files the step replaced.
+    [Fact]
+    public async Task TheCountOfALogRemovesItsResumeRecordAsync()
+    {
+        AddLogs("");
+        SetRootCache(_root, found: false);
+        using LogsControllerRustFileOperationsTests.ControllerFixture start = LogFolderRefusedAtTheFirstStartTests.NewStart(_root);
+        start.WriteResume(OnlyName(start), "record from before the rewrite");
+        await RunStartAsync(start, start.State);
+
+        Assert.Equal(OldLines, StartLine(start.State, OnlyName(start)));
+        Assert.False(File.Exists(start.ResumePath(OnlyName(start))), "the record of the replaced log is still there");
+    }
+
     // Repairs start before the live monitor, so a killed removal can redo its log step first.
     [Fact]
     public async Task ALogStepRedoneBeforeTheNamesAreListedLowersTheLineAsync()

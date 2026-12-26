@@ -361,8 +361,9 @@ public abstract class PathResolverBase : IPathResolver
     /// Finds a small sample of files near the directory root.
     /// Avoids recursive enumeration, which can block for minutes on large cache trees.
     /// </summary>
-    protected List<string> FindSampleFiles(string directoryPath, int maxFiles = 5)
+    protected List<string> FindSampleFiles(string directoryPath)
     {
+        const int maxFiles = 5;
         var results = new List<string>(maxFiles);
 
         try

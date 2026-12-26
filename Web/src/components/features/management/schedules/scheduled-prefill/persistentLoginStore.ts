@@ -1,12 +1,20 @@
 import { useSyncExternalStore } from 'react';
 import ApiService from '@services/api.service';
-import type { LoginKey } from '@components/features/prefill/persistentPrefillTypes';
+import type {
+  LoginKey,
+  PersistentIntegrationLoginAvailability
+} from '@components/features/prefill/persistentPrefillTypes';
 import { splitLoginKey } from '@components/features/prefill/persistentPrefillConstants';
 import { getAuthStage, type AuthStage, type AuthStep } from '@hooks/authStage';
 import {
   loginAttemptTimeoutMs,
   STEAM_DEVICE_CONFIRMATION_TIMEOUT_MS
 } from '@hooks/loginAttemptTimeout';
+import {
+  endPassingRefusal,
+  LOGIN_IN_USE_REASONS,
+  type SignInFailure
+} from '@hooks/useEndedAttemptAccess';
 import { sessionStore } from '@utils/storage';
 import type { TFunction } from 'i18next';
 import type { CredentialChallenge, PrefillLoginEnding } from '@/types';
@@ -28,7 +36,7 @@ import { isRecord } from './typeGuards';
  */
 interface PersistentLoginStoreState {
   loading: boolean;
-  error: string | null;
+  error: SignInFailure | null;
   authenticated: boolean;
   pendingChallenge: CredentialChallenge | null;
   /**
@@ -587,7 +595,7 @@ function acknowledgeDeviceConfirmation(
         return;
       updatePersistentLoginState(service, (current) => ({
         ...current,
-        error: confirmationSendFailed,
+        error: { text: confirmationSendFailed },
         confirmationErrorChallengeId: challenge.challengeId
       }));
     }
@@ -737,7 +745,7 @@ export function armPersistentLoginTimeout(
         loginDeadline: null,
         phoneDeadline: null,
         step: null,
-        error: messages.noResult,
+        error: { text: messages.noResult },
         endReason: null
       }));
       return false;
@@ -798,13 +806,13 @@ export function armPersistentLoginTimeout(
     // The same reason the server uses when it gives up on a sign-in nobody is answering. Omitting it
     // would store this clock as the person's Cancel.
     void endPersistentLogin(service, undefined, 'common.notifications.warnings.signInExpired');
-    const error =
+    const text =
       phoneDeadline !== null && phoneDeadline <= deadline
         ? messages.approvalTimedOut
         : messages.timedOut;
     updatePersistentLoginState(service, () => ({
       ...INITIAL_PERSISTENT_LOGIN_STATE,
-      error,
+      error: { text },
       endReason: 'timedOut'
     }));
   };
@@ -842,7 +850,7 @@ export function ensurePersistentLoginTimeout(
       loginDeadline: null,
       phoneDeadline: null,
       step: null,
-      error: messages.noResult
+      error: { text: messages.noResult }
     }));
     return false;
   }
@@ -888,7 +896,7 @@ if (typeof window !== 'undefined') {
           loading: false,
           loginDeadline: null,
           step: null,
-          error: messages.noResult
+          error: { text: messages.noResult }
         }));
       }
     }
@@ -1054,7 +1062,7 @@ export function resetPersistentLoginSessionReplaced(service: LoginKey, message: 
   clearPersistentLoginClock(service);
   clearPersistentLoginTimeout(service);
   invalidateInFlightLogin(service);
-  states.set(service, { ...INITIAL_PERSISTENT_LOGIN_STATE, error: message });
+  states.set(service, { ...INITIAL_PERSISTENT_LOGIN_STATE, error: { text: message } });
   notify(service);
 }
 
@@ -1214,7 +1222,7 @@ export function applyPersistentLoginChallenge(
       loginDeadline: null,
       phoneDeadline: null,
       step: null,
-      error: messages.noResult
+      error: { text: messages.noResult }
     }));
     return false;
   }
@@ -1355,7 +1363,93 @@ export function usePersistentLoginStoreState(service: LoginKey | null): Persiste
 
 /** The error that makes the account read "Login failed"; a failed cancel shows its text but is not one. */
 export function getPersistentLoginFailure(state: PersistentLoginStoreState): string | null {
-  return state.endReason === 'cancelFailed' ? null : state.error;
+  return state.endReason === 'cancelFailed' || state.error === null ? null : state.error.text;
+}
+
+/** What a session's update says that can keep a refused Log in true. */
+export interface LoginSessionState {
+  authState: string;
+  loginAttempt: number;
+  loginEnding?: PrefillLoginEnding;
+  activeRunCount?: number;
+}
+
+/** The last update of each login's session, kept so a refusal that comes after it can be weighed too. */
+export const lastLoginSessions = new Map<LoginKey, LoginSessionState>();
+const lastSavedLogins = new Map<LoginKey, PersistentIntegrationLoginAvailability>();
+// The wait of a refusal nothing has confirmed. One per refusal: another answer that does not confirm it either
+// must not start its few seconds again.
+const refusalWaits = new WeakMap<SignInFailure, () => void>();
+
+const CONTAINER_BUSY_KEY = 'errors.prefill.persistentContainerBusy';
+
+/** Whether the last answers confirm the refusal `key`; undefined when it is not one that ends by itself. */
+function isRefusalConfirmed(service: LoginKey, key: string): boolean | undefined {
+  const session = lastLoginSessions.get(service);
+  switch (key) {
+    case 'errors.prefill.loginInProgress':
+      // The server keeps the last ending while the next attempt runs, so only this attempt's own ending counts.
+      return (
+        session !== undefined &&
+        session.authState !== 'NotAuthenticated' &&
+        session.authState !== 'Authenticated' &&
+        session.loginEnding?.loginAttempt !== session.loginAttempt
+      );
+    case 'errors.prefill.prefillRunning':
+      return (session?.activeRunCount ?? 0) > 0;
+    // A sign-out of the container: no update names it, and one that fails sends none.
+    case CONTAINER_BUSY_KEY:
+      return false;
+  }
+  const reason = LOGIN_IN_USE_REASONS.get(key);
+  return reason === undefined ? undefined : lastSavedLogins.get(service)?.reason === reason;
+}
+
+function dropPersistentLoginError(service: LoginKey, refusal: SignInFailure): void {
+  // Only the failure this was about: a newer one can have taken its place.
+  if (getPersistentLoginState(service).error !== refusal) return;
+  updatePersistentLoginState(service, (current) => ({ ...current, error: null }));
+}
+
+/**
+ * Ends the shown refusal once what it names is over. Runs after a refusal is written and after each answer that can
+ * confirm one. An answer that confirms it writes nothing: every new entry adds the failure to the activity log again.
+ */
+export function settlePersistentLoginRefusal(service: LoginKey): void {
+  const refusal = getPersistentLoginState(service).error;
+  if (!refusal?.key) return;
+  const confirmed = isRefusalConfirmed(service, refusal.key);
+  if (confirmed === undefined) return;
+  if (confirmed) {
+    refusalWaits.get(refusal)?.();
+    refusalWaits.delete(refusal);
+  } else if (refusalWaits.has(refusal)) return;
+  const stop = endPassingRefusal(refusal, confirmed, () =>
+    dropPersistentLoginError(service, refusal)
+  );
+  if (stop) refusalWaits.set(refusal, stop);
+}
+
+/** Notes the update of a login's session, or null once nobody listens for the next one. */
+export function notePersistentLoginSession(
+  service: LoginKey,
+  session: LoginSessionState | null
+): void {
+  if (session === null) lastLoginSessions.delete(service);
+  else lastLoginSessions.set(service, session);
+  const refusal = getPersistentLoginState(service).error;
+  if (session?.authState === 'NotAuthenticated' && refusal?.key === CONTAINER_BUSY_KEY)
+    dropPersistentLoginError(service, refusal);
+  settlePersistentLoginRefusal(service);
+}
+
+/** Notes what the server says of the app's own login, which "Use saved login" signs in with. */
+export function noteSavedLogin(
+  service: LoginKey,
+  availability: PersistentIntegrationLoginAvailability
+): void {
+  lastSavedLogins.set(service, availability);
+  settlePersistentLoginRefusal(service);
 }
 
 /**

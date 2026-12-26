@@ -343,7 +343,7 @@ public class ServiceScheduleRegistry : IServiceScheduleRegistry
             // with the reason the service cannot run.
             if (FindScheduleLoop(heldKey) is ScheduledBackgroundService { DisabledInConfiguration: true } disabledLoop)
             {
-                _ = EmitSkippedRunAsync(heldKey, operation.Id, reason: null, disabledLoop.DisabledStageKey);
+                _ = EmitSkippedRunAsync(heldKey, operation.Id, disabledLoop.DisabledStageKey);
                 return;
             }
 
@@ -382,7 +382,6 @@ public class ServiceScheduleRegistry : IServiceScheduleRegistry
             _ = EmitSkippedRunAsync(
                 declinedKey,
                 operation.Id,
-                reason: null,
                 SkippedBeforeStartStageKey);
         }
     }
@@ -1223,17 +1222,13 @@ public class ServiceScheduleRegistry : IServiceScheduleRegistry
         });
 
     /// <summary>
-    /// Announces a refused run on the schedule's own terminal event: a translation key for the card
-    /// to render, and the gate's own sentence beside it for anything that reports the raw reason.
-    /// A stage key with a placeholder in it needs <paramref name="context"/> filled, or the card
-    /// shows the placeholder; a key that reads on its own leaves it null.
+    /// Announces a refused run on the schedule's own terminal event, with a translation key for the card
+    /// to render.
     /// </summary>
     private async Task EmitSkippedRunAsync(
         string serviceKey,
         Guid operationId,
-        string? reason,
-        string stageKey,
-        Dictionary<string, object?>? context = null)
+        string stageKey)
     {
         if (!_runCompleteEvents.TryGetValue(serviceKey, out var completeEvent))
         {
@@ -1247,8 +1242,8 @@ public class ServiceScheduleRegistry : IServiceScheduleRegistry
             StageKey: stageKey,
             // A run that was refused did nothing, so there is no progress to claim.
             PercentComplete: 0,
-            Error: reason,
-            Context: context,
+            Error: null,
+            Context: null,
             Canceled: false,
             Status: OperationStatus.Skipped);
 

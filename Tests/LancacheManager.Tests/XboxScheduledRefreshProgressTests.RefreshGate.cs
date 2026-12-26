@@ -6,7 +6,6 @@ using LancacheManager.Infrastructure.Services;
 using LancacheManager.Infrastructure.Services.Base;
 using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Models;
-using LancacheManager.Security;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace LancacheManager.Tests;
@@ -95,7 +94,7 @@ public partial class XboxScheduledRefreshProgressTests
         using var catalog = new StubCatalogHandler(CatalogWithoutBanners);
         using var harness = new Harness(catalog, auth);
 
-        await harness.Service.StartLoginAsync(null, caller: new IntegrationCaller(Guid.NewGuid(), Guid.NewGuid(), true));
+        await harness.Service.StartLoginAsync(caller: new IntegrationCaller(Guid.NewGuid(), Guid.NewGuid(), true));
         // The sign-in is saved and its read of the owned titles is held here.
         await auth.FirstHarvestReached.WaitAsync(TimeSpan.FromSeconds(20));
         try

@@ -1,7 +1,6 @@
 using System.Text.Json;
 using LancacheManager.Controllers;
 using LancacheManager.Core.Services;
-using LancacheManager.Infrastructure.Services;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;

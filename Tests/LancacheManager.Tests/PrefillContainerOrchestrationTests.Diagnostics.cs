@@ -1,7 +1,6 @@
 using System.Reflection;
 using LancacheManager.Core.Services;
 using LancacheManager.Core.Services.SteamPrefill;
-using LancacheManager.Infrastructure.Services;
 using LancacheManager.Models;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;

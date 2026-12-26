@@ -1,6 +1,5 @@
 using System.Reflection;
 using System.Text.Json;
-using LancacheManager.Configuration;
 using LancacheManager.Controllers;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;

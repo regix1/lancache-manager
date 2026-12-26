@@ -1,7 +1,6 @@
 using System.Net;
 using LancacheManager.Core.Services.Xbox;
 using LancacheManager.Hubs;
-using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Models;
 
 namespace LancacheManager.Tests;
@@ -45,14 +44,14 @@ public partial class XboxScheduledRefreshProgressTests
                     using var catalog = new StubCatalogHandler(CatalogWithoutBanners);
                     using var harness = new Harness(catalog, auth);
                     var owner = new IntegrationCaller(Guid.NewGuid(), Guid.NewGuid(), true);
-                    await harness.Service.StartLoginAsync(null, caller: owner);
+                    await harness.Service.StartLoginAsync(caller: owner);
                     await harness.Notifications.TerminalRecorded.Task.WaitAsync(TimeSpan.FromSeconds(30));
                     await WaitForAsync(() => !harness.Service.GetAuthStatus().LoginInProgress);
                     Assert.Equal(3, harness.AuthStorage.GetAuthData().GamesDiscovered);
                     Assert.Empty(Assert.Single(harness.Tracker.GetRuns().Runs).Warnings);
 
                     refusing = true;
-                    if (signIn) await harness.Service.StartLoginAsync(null, caller: owner);
+                    if (signIn) await harness.Service.StartLoginAsync(caller: owner);
                     else await harness.Service.RefreshNowAsync();
                     await WaitForAsync(() => harness.Notifications.EventsFor(SignalREvents.XboxMappingComplete).Count == 2);
 

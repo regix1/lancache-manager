@@ -243,7 +243,6 @@ const BUSY_BUTTON_SITES = [
     state: {
       isAdmin: true,
       isImporting: true,
-      isImported: false,
       isInstalled: false,
       theme: {},
       mockMode: false

@@ -107,7 +107,9 @@ for (const width of [390, 320]) {
         try {
           const measuredWidth = await page.evaluate(() => globalThis.innerWidth);
           assert.equal(measuredWidth, width, 'dashboard viewport width');
-          await scrollBottomAbove(page.locator(gearSelector), 120);
+          // Low enough that seven services, two more than the loading chart holds room for, push the
+          // gear off the screen.
+          await scrollBottomAbove(page.locator(gearSelector), 20);
           await clickTriggerCenter(page, gearSelector);
           const before = await readState(page, gearSelector, '.am-dropdown');
           assert.equal(before.open, true, 'gear menu opens while batch is held');

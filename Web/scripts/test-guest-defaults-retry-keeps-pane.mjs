@@ -92,17 +92,12 @@ const guestAccessScreen = () => {
         GuestConfiguration: GuestSettings,
         PaneSkeleton: () => React.createElement('div', null, 'loading skeleton'),
         handleUpdateDuration: () => undefined,
-        updatingDuration: false,
-        updatingGuestLock: false,
         handleToggleGuestLock: () => undefined,
         sessionsState: { loaded: true, reload: async () => undefined },
         guestSessions: [],
         handleUpdateGuestTheme: () => undefined,
-        updatingGuestTheme: false,
         handleUpdateGuestRefreshRate: () => undefined,
-        updatingGuestRefreshRate: false,
-        handleUpdateGuestRefreshRateLock: () => undefined,
-        updatingGuestRefreshRateLock: false
+        handleUpdateGuestRefreshRateLock: () => undefined
       },
       { jsx: ts.JsxEmit.React }
     );

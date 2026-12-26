@@ -28,8 +28,10 @@ import { Button } from '@components/ui/Button';
 import { Checkbox } from '@components/ui/Checkbox';
 import { Alert } from '@components/ui/Alert';
 import { ErrorBlock } from '@components/ui/ErrorBlock';
+import { HeldHeight } from '@components/ui/HeldHeight';
 import { ConfirmationModal } from '@components/common/ConfirmationModal';
-import { DatasourceListItem } from '@components/ui/DatasourceListItem';
+import LoadingSpinner from '@components/common/LoadingSpinner';
+import { DatasourceListItem, DatasourceListSkeleton } from '@components/ui/DatasourceListItem';
 import { SectionActionsMenu } from '@components/ui/SectionActionsMenu';
 import {
   SectionErrorChip,
@@ -38,7 +40,7 @@ import {
 } from '@components/ui/SectionHeaderActions';
 import { ActionMenuItem, ActionMenuDangerItem, ActionMenuDivider } from '@components/ui/ActionMenu';
 import { formatCount } from '@utils/formatters';
-import { LoadingState, EmptyState } from '@components/ui/ManagerCard';
+import { EmptyState } from '@components/ui/ManagerCard';
 import { DisabledActionGate } from '@components/features/management/DisabledActionGate';
 import type { DatasourceInfo, DatasourceServiceCounts } from '@/types';
 import { getNginxReopenGate } from '@utils/nginxReopenAvailability';
@@ -708,6 +710,30 @@ const LogRemovalManager: React.FC<LogRemovalManagerProps> = ({ authMode, mockMod
     </HelpPopover>
   );
 
+  const hasList = hasAnyLogEntries || hasCountFailure || hasCountQueued || hasUnreadLog;
+  const loadErrorBlock = loadError && (
+    <ErrorBlock
+      title={t('management.logRemoval.errors.loadFailed')}
+      message={loadError}
+      retryLabel={t('common.retry')}
+      onRetry={() => loadData(true)}
+      retrying={isLoading || isRefreshing}
+      className={hasList ? 'mb-4' : undefined}
+    />
+  );
+  const loadingRows = (
+    <DatasourceListSkeleton
+      message={t('management.logRemoval.loading.scanning')}
+      count={configuredDatasources.length}
+      note={
+        <div className="flex items-center gap-2 text-sm text-themed-secondary">
+          <LoadingSpinner inline size="xs" />
+          <span>{t('management.logRemoval.loading.mayTakeMinutes')}</span>
+        </div>
+      }
+    />
+  );
+
   return (
     <>
       <AccordionSection
@@ -718,29 +744,14 @@ const LogRemovalManager: React.FC<LogRemovalManagerProps> = ({ authMode, mockMod
         onToggle={() => setSectionExpanded((prev) => !prev)}
         badge={headerBadge}
       >
-        {/* No spacing wrapper: the section body hides itself only when nothing renders in it, and
-            this box renders nothing under the connection banner. */}
         <>
-          {loadError && (
-            <ErrorBlock
-              title={t('management.logRemoval.errors.loadFailed')}
-              message={loadError}
-              retryLabel={t('common.retry')}
-              onRetry={() => loadData(true)}
-              retrying={isLoading || isRefreshing}
-              className={hasAnyLogEntries ? 'mb-4' : undefined}
-            />
-          )}
+          {hasList && loadErrorBlock}
 
           {/* Content */}
           <>
             {isLoading && !loadError ? (
-              <LoadingState
-                variant="spinner"
-                message={t('management.logRemoval.loading.scanning')}
-                submessage={t('management.logRemoval.loading.mayTakeMinutes')}
-              />
-            ) : hasAnyLogEntries || hasCountFailure || hasCountQueued || hasUnreadLog ? (
+              loadingRows
+            ) : hasList ? (
               <div className="space-y-3">
                 {selectableKeys.length > 0 && (
                   <div className="flex flex-wrap items-center gap-2">
@@ -1003,12 +1014,16 @@ const LogRemovalManager: React.FC<LogRemovalManagerProps> = ({ authMode, mockMod
                   );
                 })}
               </div>
-            ) : !loadError ? (
-              <EmptyState
-                title={t('management.logRemoval.emptyState.title')}
-                subtitle={t('management.logRemoval.emptyState.subtitle')}
-              />
-            ) : null}
+            ) : (
+              <HeldHeight loading={loadingRows}>
+                {loadErrorBlock || (
+                  <EmptyState
+                    title={t('management.logRemoval.emptyState.title')}
+                    subtitle={t('management.logRemoval.emptyState.subtitle')}
+                  />
+                )}
+              </HeldHeight>
+            )}
           </>
         </>
       </AccordionSection>

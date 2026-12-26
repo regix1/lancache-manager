@@ -1313,7 +1313,6 @@ public partial class CacheManagementService
         {
             long generation = Interlocked.Read(ref _serviceCountsGeneration);
             RustExecutionResult result = await _rustProcessHelper.RunLogManagerAsync(
-                "count",
                 logDir,
                 progressFile: progressFile,
                 cancellationToken: cancellationToken);

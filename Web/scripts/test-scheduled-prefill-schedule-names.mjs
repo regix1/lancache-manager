@@ -148,7 +148,6 @@ test('blank names stop Save before the request', () => {
       message = shownText(value);
     },
     failedAttempt,
-    setOverwriteEnabledConfirmOpen: assert.fail,
     commitSave: assert.fail
   })();
   assert.equal(message, translate(baseKey + '.records.nameRequired'));

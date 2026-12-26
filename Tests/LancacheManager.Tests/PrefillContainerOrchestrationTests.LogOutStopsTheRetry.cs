@@ -1,6 +1,5 @@
 using LancacheManager.Core.Services;
 using LancacheManager.Core.Services.SteamPrefill;
-using LancacheManager.Models;
 
 namespace LancacheManager.Tests;
 

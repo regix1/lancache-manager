@@ -37,6 +37,7 @@ import {
   resetPersistentLoginState,
   setPersistentLoginCanceled,
   setPersistentLoginStartPromise,
+  settlePersistentLoginRefusal,
   updatePersistentLoginState,
   usePersistentLoginStoreState,
   waitForPersistentLoginChange
@@ -238,17 +239,18 @@ export function usePersistentPrefillAuth({
   }, [loginKey, onSuccess]);
 
   const fail = useCallback(
-    (message: string) => {
+    (message: string, key?: string) => {
       if (loginKey === null) return;
       const step = getPersistentLoginState(loginKey).step;
       if (step) finishPersistentLoginStep(loginKey, step.actionId);
       clearPersistentLoginIntegrationReuse(loginKey);
       updatePersistentLoginState(loginKey, (current) => ({
         ...current,
-        error: message,
+        error: { text: message, key },
         confirmationErrorChallengeId: null,
         loading: false
       }));
+      settlePersistentLoginRefusal(loginKey);
       onError?.(message);
     },
     [loginKey, onError]
@@ -531,6 +533,7 @@ export function usePersistentPrefillAuth({
           resetPersistentLoginState(loginKey);
           return null;
         }
+        const refusalKey = err instanceof ApiError ? err.body?.stageKey : undefined;
         // A page's sign-in is its own session's, so the server's sentence says it.
         if (!isPageKey && isPersistentLoginBusyError(err)) {
           // A retryable ending, not a broken login: another attempt already holds this session's
@@ -541,12 +544,12 @@ export function usePersistentPrefillAuth({
           // retry - the server already waits before refusing, so a click that gets here has
           // genuinely lost the race and the wait could be a long one.
           endPersistentLoginClock(loginKey);
-          fail(t('prefill.persistent.loginBusy'));
+          fail(t('prefill.persistent.loginBusy'), refusalKey);
           return null;
         }
         const message = getErrorMessage(err);
         endPersistentLoginClock(loginKey);
-        fail(message);
+        fail(message, refusalKey);
         return null;
       }
     })();
@@ -606,15 +609,17 @@ export function usePersistentPrefillAuth({
     if (!ended) {
       updatePersistentLoginState(loginKey, (current) => ({
         ...current,
-        error: isTimeoutError(refusal)
-          ? t('common.errors.changeNoAnswer')
-          : refusal instanceof ApiError && refusal.body?.stageKey
-            ? getErrorMessage(refusal)
-            : t(
-                isPageKey
-                  ? 'prefill.errors.cancelLoginFailed'
-                  : 'prefill.persistent.loginNotCanceled'
-              ),
+        error: {
+          text: isTimeoutError(refusal)
+            ? t('common.errors.changeNoAnswer')
+            : refusal instanceof ApiError && refusal.body?.stageKey
+              ? getErrorMessage(refusal)
+              : t(
+                  isPageKey
+                    ? 'prefill.errors.cancelLoginFailed'
+                    : 'prefill.persistent.loginNotCanceled'
+                )
+        },
         endReason: 'cancelFailed'
       }));
       return false;
@@ -788,7 +793,7 @@ export function usePersistentPrefillAuth({
     authorizationCode,
     // The sign-in window shows a refused code here too; the store keeps it apart from its own `error`, so the
     // scheduled card's alert shows only a sign-in that failed.
-    error: stored.error ?? stored.refusedCodeError,
+    error: stored.error === null ? stored.refusedCodeError : stored.error.text,
     authenticated: stored.authenticated,
     hasChallenge: stored.pendingChallenge !== null,
     dismissed: stored.dismissed

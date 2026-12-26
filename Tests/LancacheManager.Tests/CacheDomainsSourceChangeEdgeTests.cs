@@ -2,7 +2,6 @@ using System.Net;
 using System.Text.Json;
 using LancacheManager.Core.Services.StatusCheck;
 using LancacheManager.Models;
-using Xunit;
 
 namespace LancacheManager.Tests;
 

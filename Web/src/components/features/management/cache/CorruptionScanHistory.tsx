@@ -17,6 +17,7 @@ import { CollapsibleRegion } from '@components/ui/CollapsibleRegion';
 import { Alert } from '@components/ui/Alert';
 import { Button } from '@components/ui/Button';
 import { ErrorBlock } from '@components/ui/ErrorBlock';
+import { HeldHeight } from '@components/ui/HeldHeight';
 import { SectionErrorChip } from '@components/ui/SectionHeaderActions';
 import { Modal } from '@components/ui/Modal';
 import Badge from '@components/ui/Badge';
@@ -423,6 +424,38 @@ const CorruptionScanHistory: React.FC<CorruptionScanHistoryProps> = ({
     </HelpPopover>
   );
 
+  const loadErrorBlock =
+    listError === null ? null : (
+      <ErrorBlock
+        title={t('management.corruption.history.loadError')}
+        message={listError}
+        retryLabel={t('common.retry')}
+        onRetry={() => startHistoryLoad()}
+      />
+    );
+  const loadingRows = (
+    <div role="status" aria-live="polite" aria-busy="true">
+      <span className="sr-only">{t('management.corruption.history.loading')}</span>
+      <div className="mgmt-list" aria-hidden="true">
+        {Array.from({ length: 4 }).map((_, i) => (
+          <div key={i} className="mgmt-row flex-wrap">
+            <div className="mgmt-row__body">
+              <div
+                className={`skeleton-shimmer rounded h-3.5 ${i % 2 === 0 ? 'w-2/5' : 'w-1/2'}`}
+              />
+              <div className="skeleton-shimmer rounded h-3 w-3/5 mt-1.5" />
+            </div>
+            <div className="mgmt-row__actions mgmt-corruption-actions flex-wrap justify-end">
+              <div className="skeleton-shimmer rounded-full h-5 w-16" />
+              <div className="skeleton-shimmer rounded h-7 w-14" />
+              <div className="skeleton-shimmer rounded h-7 w-24" />
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+
   return (
     <>
       <AccordionSection
@@ -434,51 +467,22 @@ const CorruptionScanHistory: React.FC<CorruptionScanHistoryProps> = ({
         surface="well"
         badge={listError !== null && !expanded && <SectionErrorChip />}
       >
-        {/* No spacing wrapper: the section body hides itself only when nothing renders in it, and
-            this box renders nothing under the connection banner. */}
-        <>
-          {listError !== null && (
-            <ErrorBlock
-              title={t('management.corruption.history.loadError')}
-              message={listError}
-              retryLabel={t('common.retry')}
-              onRetry={() => startHistoryLoad()}
-              className={entries !== null && entries.length > 0 ? 'mb-3' : undefined}
-            />
-          )}
-          {listLoading && entries === null && !listError ? (
-            <div role="status" aria-live="polite" aria-busy="true">
-              <span className="sr-only">{t('management.corruption.history.loading')}</span>
-              <div className="mgmt-list" aria-hidden="true">
-                {Array.from({ length: 4 }).map((_, i) => (
-                  <div key={i} className="mgmt-row flex-wrap">
-                    <div className="mgmt-row__body">
-                      <div
-                        className={`skeleton-shimmer rounded h-3.5 ${i % 2 === 0 ? 'w-2/5' : 'w-1/2'}`}
-                      />
-                      <div className="skeleton-shimmer rounded h-3 w-3/5 mt-1.5" />
-                    </div>
-                    <div className="mgmt-row__actions mgmt-corruption-actions flex-wrap justify-end">
-                      <div className="skeleton-shimmer rounded-full h-5 w-16" />
-                      <div className="skeleton-shimmer rounded h-7 w-14" />
-                      <div className="skeleton-shimmer rounded h-7 w-24" />
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          ) : entries !== null && entries.length > 0 ? (
-            <div className="space-y-4">
-              {renderGroup(
-                'management.corruption.methods.repeatedMiss.label',
-                grouped.repeatedMiss
-              )}
-              {renderGroup('management.corruption.methods.structural.label', grouped.structural)}
-            </div>
-          ) : entries !== null && listError === null ? (
-            <EmptyState variant="text" title={t('management.corruption.history.empty')} />
-          ) : null}
-        </>
+        {listLoading && entries === null && !listError ? (
+          loadingRows
+        ) : entries !== null && entries.length > 0 ? (
+          <div className="space-y-4">
+            {loadErrorBlock}
+            {renderGroup('management.corruption.methods.repeatedMiss.label', grouped.repeatedMiss)}
+            {renderGroup('management.corruption.methods.structural.label', grouped.structural)}
+          </div>
+        ) : (
+          <HeldHeight loading={loadingRows}>
+            {loadErrorBlock ??
+              (entries !== null && (
+                <EmptyState variant="text" title={t('management.corruption.history.empty')} />
+              ))}
+          </HeldHeight>
+        )}
       </AccordionSection>
 
       <Modal

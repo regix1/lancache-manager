@@ -63,7 +63,7 @@ public sealed class XboxCatalogMappingServiceCancelTests
         await authSessionLock.WaitAsync();
         try
         {
-            XboxDeviceCodeChallenge challenge = await service.StartLoginAsync(null, caller: logins.Owner);
+            XboxDeviceCodeChallenge challenge = await service.StartLoginAsync(caller: logins.Owner);
             await started.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
             service.CancelLogin(logins.Owner, challenge.AttemptId);
@@ -101,7 +101,7 @@ public sealed class XboxCatalogMappingServiceCancelTests
         rig.Handler.OnTitles = () =>
             rig.Storage.ClearAccountLoginsAsync(new HashSet<Guid> { rig.Owner.AccountId!.Value }, CancellationToken.None);
 
-        if (run == "sign-in") await rig.Service.StartLoginAsync(null, caller: rig.Owner);
+        if (run == "sign-in") await rig.Service.StartLoginAsync(caller: rig.Owner);
         else await Assert.ThrowsAnyAsync<OperationCanceledException>(() => rig.Service.RefreshNowAsync());
         await rig.Harness.Notifications.TerminalRecorded.Task.WaitAsync(TimeSpan.FromSeconds(20));
 

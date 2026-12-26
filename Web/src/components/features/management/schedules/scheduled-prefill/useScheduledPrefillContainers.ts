@@ -41,6 +41,7 @@ import {
   isPersistentLoginIntegrationReuse,
   isPersistentLoginDismissed,
   markPersistentLoginAuthenticated,
+  noteSavedLogin,
   persistentLoginMessages,
   readPersistentLoginClock,
   reconcilePersistentLoginFromServer,
@@ -83,7 +84,7 @@ export function useScheduledPrefillContainers(activeService: ScheduledPrefillSer
     isLoading: authLoading
   } = useAuth();
   const { revision } = useSteamAuth();
-  const { isConnected } = useSignalR();
+  const { on, off, isConnected } = useSignalR();
 
   const opened = true;
   const [persistentContainers, setPersistentContainers] = useState<
@@ -303,6 +304,10 @@ export function useScheduledPrefillContainers(activeService: ScheduledPrefillSer
           })
         );
         if (isCurrent()) {
+          for (const entry of availability) {
+            if (entry.result !== undefined)
+              noteSavedLogin(getPersistentServiceId(entry.serviceKey), entry.result);
+          }
           setIntegrationLoginAvailabilityByService((current) => {
             const next =
               integrationLoginAvailabilityIdentityRef.current === requestIdentity
@@ -425,6 +430,21 @@ export function useScheduledPrefillContainers(activeService: ScheduledPrefillSer
       integrationLoginRequestRef.current?.abort();
     };
   }, [opened, privateAvailabilityIdentity, revision, loadIntegrationLoginAvailability]);
+
+  // `revision` follows the Steam login and every other sign-in that ends with IntegrationLoginEnded. An Xbox
+  // sign-in has its own event, and so has the sign-out of Epic and of Xbox.
+  useEffect(() => {
+    if (!opened) return;
+    const reload = () => void loadIntegrationLoginAvailability();
+    on('XboxMappingAuthStateChanged', reload);
+    on('XboxAuthStatusChanged', reload);
+    on('EpicAuthStatusChanged', reload);
+    return () => {
+      off('XboxMappingAuthStateChanged', reload);
+      off('XboxAuthStatusChanged', reload);
+      off('EpicAuthStatusChanged', reload);
+    };
+  }, [opened, on, off, loadIntegrationLoginAvailability]);
 
   const persistentContainerByService = useMemo(
     () =>

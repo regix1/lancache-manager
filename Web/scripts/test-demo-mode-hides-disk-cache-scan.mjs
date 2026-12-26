@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { turnOnDemo } from './downloads-demo.mjs';
 import { schedulesAnswers } from './live-refetch-harness.mjs';
-import { answerGet, answers, openSection, openTab, sectionToggle } from './tab-page.mjs';
+import { answerGet, answers, openSection, openTab, savedScan, sectionToggle } from './tab-page.mjs';
 import { ordersOf, server, settle, translator, withBrowser } from './transpile-module.mjs';
 
 /**
@@ -23,26 +23,7 @@ const REFUSAL = 'A client download is writing to the cache.';
 /** What the server answers the cache size read with, and the text the card shows for it. */
 const ANSWERS = {
   'the figures': {
-    reply: {
-      json: {
-        totalBytes: 5_000_000_000,
-        totalFiles: 123_457,
-        totalDirectories: 3,
-        hexDirectories: 2,
-        scanDurationMs: 40,
-        formattedSize: '4.66 GB',
-        timestamp: '2026-11-19T12:00:00Z',
-        isCached: true,
-        estimatedDeletionTimes: {
-          preserveSeconds: 1,
-          fullSeconds: 1,
-          rsyncSeconds: 1,
-          preserveFormatted: '1s',
-          fullFormatted: '1s',
-          rsyncFormatted: '1s'
-        }
-      }
-    },
+    reply: { json: { ...savedScan, totalFiles: 123_457 } },
     text: '123,457'
   },
   'the error': {

@@ -171,7 +171,7 @@ public sealed class CheckDeadlineBetweenDaemonReadsTests
             {
                 if (mover.TryMove(DeadlineStep.WhileAPageReadWaits))
                 {
-                    var token = (CancellationToken)args[4]!;
+                    var token = (CancellationToken)args[3]!;
                     return token.IsCancellationRequested
                         ? Task.FromCanceled<DaemonOperationPage>(token)
                         : base.Invoke(targetMethod, args);

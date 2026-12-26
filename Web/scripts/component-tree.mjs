@@ -98,7 +98,8 @@ export const withStubs = (file, bindings, standIn = inert) => ({
 /**
  * Every element in a drawn tree, children and other element props included. Given `field`, a
  * render-prop child (`children` that is a function, as `FormField` takes) is called with it and
- * what it returns is walked too; left out, such a child is skipped.
+ * what it returns is walked too; left out, such a child is skipped. The loading layer of a
+ * `HeldHeight` is hidden and only holds its room, so it is left out.
  */
 export const elementsIn = (node, field = undefined) => {
   const found = [];
@@ -107,6 +108,7 @@ export const elementsIn = (node, field = undefined) => {
     else if (React.isValidElement(value)) {
       found.push(value);
       for (const [prop, child] of Object.entries(value.props)) {
+        if (prop === 'loading' && value.type?.name === 'HeldHeight') continue;
         if (prop === 'children' && typeof child === 'function' && field !== undefined)
           walk(child(field));
         else walk(child);

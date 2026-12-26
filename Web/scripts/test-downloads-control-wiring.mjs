@@ -324,7 +324,6 @@ test('the stored eviction mode hides evicted rows on its own', async () => {
 test('the service dropdown offers one Xbox entry and sends its folded key', async () => {
   const options = bindLifted(serviceOptionsSource, {
     availableServices: ['steam', 'xbox', 'xboxlive', 'microsoft', 'wsus'],
-    filteredAvailableServices: ['steam', 'xbox', 'xboxlive', 'microsoft', 'wsus'],
     getServiceFilterKey,
     formatServiceLabel,
     t

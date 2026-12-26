@@ -12,6 +12,7 @@ import { Button } from '../../ui/Button';
 import { Tooltip } from '../../ui/Tooltip';
 import { Alert } from '../../ui/Alert';
 import { ErrorBlock } from '../../ui/ErrorBlock';
+import { HeldHeight } from '../../ui/HeldHeight';
 import { ConfirmationModal } from '@components/common/ConfirmationModal';
 import { CustomScrollbar } from '@components/ui/CustomScrollbar';
 import LoadingSpinner from '@components/common/LoadingSpinner';
@@ -1315,8 +1316,8 @@ function ServicePrefillPanel({
     if (authenticated) return;
     if (ended) addLog('info', t('prefill.log.loginCanceled'));
     else if (error !== null) {
-      if (isAdmin) notifyError(error);
-      else addLog('error', error);
+      if (isAdmin) notifyError(error.text);
+      else addLog('error', error.text);
     }
   }, [
     loginKey,
@@ -1783,6 +1784,38 @@ function ServicePrefillPanel({
         a.snapshot.startedAt.localeCompare(b.snapshot.startedAt) || a.runId.localeCompare(b.runId)
     );
 
+  const runSettings = (
+    <PrefillCommandButtons
+      serviceId={serviceId}
+      isLoggedIn={isReadyForCommands}
+      isExecuting={isExecuting}
+      isPrefillActive={signalR.isPrefillActive || signalR.runs.some(isPrefillRunActive)}
+      canStart={signalR.canStart}
+      activeRunCount={signalR.runs.filter(isPrefillRunActive).length}
+      maxConcurrentRuns={
+        supportsConcurrentPrefill(signalR.session) ? signalR.session.maxConcurrentRuns : undefined
+      }
+      isSessionActive={isSessionActive && !mockMode}
+      isUserAuthenticated={isAdmin && sessionType !== 'user'}
+      selectedAppIds={selectedAppIds}
+      selectedOS={selectedOS}
+      maxConcurrency={maxConcurrency}
+      maxThreadLimit={maxThreadLimit}
+      autoMaxConcurrency={autoMaxConcurrency}
+      mode={serviceId === 'steam' && isAdmin && sessionType !== 'user' ? mode : null}
+      languages={serviceId === 'riot' && isAdmin && sessionType !== 'user' ? languages : null}
+      supportedCommands={serviceConfig.prefillCommands}
+      supportedOperatingSystems={serviceConfig.supportedOperatingSystems}
+      cachedAppIds={currentCachedAppIds(cachedAppIds, outdatedAppIds, unknownAppIds)}
+      estimatedSize={shownSize}
+      onCommandClick={handleCommandClick}
+      onSelectedOSChange={handleOSChange}
+      onMaxConcurrencyChange={handleConcurrencyChange}
+      onModeChange={handleModeChange}
+      onLanguagesChange={handleLanguagesChange}
+    />
+  );
+
   return (
     <div className="space-y-4">
       {/* Auth Modal - Battle.net and Riot are anonymous, so no modal */}
@@ -2148,46 +2181,16 @@ function ServicePrefillPanel({
               {/* A failed settings read replaces the settings, so no run starts with platforms
                   and connections nobody saved. */}
               {defaultsError ? (
-                <ErrorBlock
-                  title={t('prefill.errors.failedLoadSettings')}
-                  message={defaultsError}
-                  retryLabel={t('common.retry')}
-                  onRetry={() => loadPrefillDefaults()}
-                />
+                <HeldHeight loading={runSettings}>
+                  <ErrorBlock
+                    title={t('prefill.errors.failedLoadSettings')}
+                    message={defaultsError}
+                    retryLabel={t('common.retry')}
+                    onRetry={() => loadPrefillDefaults()}
+                  />
+                </HeldHeight>
               ) : (
-                <PrefillCommandButtons
-                  serviceId={serviceId}
-                  isLoggedIn={isReadyForCommands}
-                  isExecuting={isExecuting}
-                  isPrefillActive={signalR.isPrefillActive || signalR.runs.some(isPrefillRunActive)}
-                  canStart={signalR.canStart}
-                  activeRunCount={signalR.runs.filter(isPrefillRunActive).length}
-                  maxConcurrentRuns={
-                    supportsConcurrentPrefill(signalR.session)
-                      ? signalR.session.maxConcurrentRuns
-                      : undefined
-                  }
-                  isSessionActive={isSessionActive && !mockMode}
-                  isUserAuthenticated={isAdmin && sessionType !== 'user'}
-                  selectedAppIds={selectedAppIds}
-                  selectedOS={selectedOS}
-                  maxConcurrency={maxConcurrency}
-                  maxThreadLimit={maxThreadLimit}
-                  autoMaxConcurrency={autoMaxConcurrency}
-                  mode={serviceId === 'steam' && isAdmin && sessionType !== 'user' ? mode : null}
-                  languages={
-                    serviceId === 'riot' && isAdmin && sessionType !== 'user' ? languages : null
-                  }
-                  supportedCommands={serviceConfig.prefillCommands}
-                  supportedOperatingSystems={serviceConfig.supportedOperatingSystems}
-                  cachedAppIds={currentCachedAppIds(cachedAppIds, outdatedAppIds, unknownAppIds)}
-                  estimatedSize={shownSize}
-                  onCommandClick={handleCommandClick}
-                  onSelectedOSChange={handleOSChange}
-                  onMaxConcurrencyChange={handleConcurrencyChange}
-                  onModeChange={handleModeChange}
-                  onLanguagesChange={handleLanguagesChange}
-                />
+                runSettings
               )}
             </div>
           </Card>

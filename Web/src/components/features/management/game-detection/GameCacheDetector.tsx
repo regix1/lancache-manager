@@ -1231,19 +1231,18 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
     isLoadingInitialCache || (filteredGames.length === 0 && filteredServices.length === 0);
   const showBlockingLoader =
     isDetectionFromNotification || isStartingDetection || (isLoadingData && !hasResults);
-  // True when the section body below the load box renders at least one child: the datasource
-  // filter, the blocking loader, kept results, the unmapped list or the empty state. The shared
-  // section body hides itself only when nothing renders in it.
-  const hasBodyContent =
-    showBlockingLoader ||
-    (cacheExist &&
-      (datasources.length > 1 ||
-        hasResults ||
-        unmappedServices !== null ||
-        (!loading && !loadError)));
-  // Without results the body ends in the loading rows, the empty text or the scan spinner; only a
-  // failed read leaves none of them.
-  const holdsLoadingHeight = !hasResults && (loading || !loadError);
+  // True when the section draws a body: the scan spinner, or the room of a cache that can be listed.
+  const hasBodyContent = showBlockingLoader || cacheExist;
+  const loadErrorBlock = loadError && (
+    <ErrorBlock
+      title={t('management.gameDetection.errors.syncFailed')}
+      message={loadError}
+      retryLabel={t('common.retry')}
+      onRetry={() => setInitialLoadRetry((current) => current + 1)}
+      retrying={isLoadingInitialCache}
+      className={hasResults || (!cacheExist && hasBodyContent) ? 'mb-3' : undefined}
+    />
+  );
   const scanSpinner = showBlockingLoader && (
     <LoadingState
       variant="spinner"
@@ -1814,16 +1813,7 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
         onToggle={() => setSectionExpanded((prev) => !prev)}
         badge={headerActions}
       >
-        {loadError && (
-          <ErrorBlock
-            title={t('management.gameDetection.errors.syncFailed')}
-            message={loadError}
-            retryLabel={t('common.retry')}
-            onRetry={() => setInitialLoadRetry((current) => current + 1)}
-            retrying={isLoadingInitialCache}
-            className={hasBodyContent ? 'mb-3' : undefined}
-          />
-        )}
+        {(hasResults || !cacheExist) && loadErrorBlock}
 
         {hasBodyContent && (
           <div className="space-y-3">
@@ -1858,9 +1848,7 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
             {(hasResults || !cacheExist) && scanSpinner}
 
             {cacheExist && (
-              <div
-                className={holdsLoadingHeight ? 'detection-placeholder' : 'space-y-3 empty:hidden'}
-              >
+              <div className={hasResults ? 'space-y-3' : 'detection-placeholder'}>
                 {/* Previous Results Summary */}
                 {lastDetectionTime && hasResults && (
                   <div className="space-y-2">
@@ -2028,7 +2016,8 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
                   />
                 )}
 
-                {/* Without results the spinner stands where the text does */}
+                {/* Without results the failure and the spinner stand where the text does */}
+                {!hasResults && loadErrorBlock}
                 {!hasResults && scanSpinner}
               </div>
             )}

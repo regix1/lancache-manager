@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { sourceFiles, tokens } from './source-contracts.mjs';
-import { answers, openTab, pickOption, resize } from './tab-page.mjs';
-import { builtAppOrigin, server, settle } from './transpile-module.mjs';
+import { answerGet, answers, GUEST, openTab, pickOption, resize } from './tab-page.mjs';
+import { builtAppOrigin, operationRunRow, server, settle } from './transpile-module.mjs';
 
 /**
  * Shared by the browser tests that check what an open page does when the server tells it, over the
@@ -301,8 +301,7 @@ export const dashboardAnswers = () => ({
       serviceSizes: { steam: 700 * GB },
       hasCacheScan: true,
       cacheScanTimestampUtc: '2026-12-20T10:00:00Z',
-      cacheScanTotalBytes: 850 * GB,
-      cacheScanStale: false
+      cacheScanTotalBytes: 850 * GB
     },
     dashboard: {
       totalBandwidthSaved: 500 * GB,
@@ -578,6 +577,51 @@ export const makeBaseStub = (runs) => ({
   '/api/operations/runs': { runs, revision: 999 }
 });
 
+/** Twelve game removals that wait their turn, more notification cards than a window holds. */
+export const TWELVE_RUNS = Array.from({ length: 12 }, (_, index) =>
+  operationRunRow(`op-many-${index}`, {
+    operationType: 'gameRemoval',
+    name: `Game Cache Removal (Game ${index})`,
+    target: `Game ${index}`,
+    status: 'queued'
+  })
+);
+
+/**
+ * How often the page `tab` of the built app reads `path` while it opens (until `shown`), and after
+ * `act` ran on the open page. An account is given `answer`; with `guest` the reader is a guest, whom
+ * the server refuses.
+ */
+export const countReads = async (browser, { tab, shown, path, answer, guest = false, act }) => {
+  const stub = makeBaseStub([]);
+  if (guest) stub['/api/auth/status'] = { ...stub['/api/auth/status'], ...GUEST };
+  let reads = 0;
+  const { context, page, hub } = await openTab(browser, {
+    width: 1440,
+    language: 'en',
+    tab,
+    shown,
+    route: answerGet(
+      path,
+      (route) => {
+        reads += 1;
+        return route.fulfill(guest ? { status: 403, json: {} } : { json: answer });
+      },
+      stub
+    )
+  });
+  try {
+    await hub.handshakesReach(1);
+    await page.evaluate(settle);
+    const opened = reads;
+    await act(hub);
+    await page.waitForTimeout(1000);
+    return { opened, after: reads - opened };
+  } finally {
+    await context.close();
+  }
+};
+
 /** The stored answer of one finished repeated-miss corruption scan that flagged `chunks` Steam chunks. */
 export const cachedCorruptionScan = (chunks, scanId = '11111111-1111-4111-8111-111111111111') => ({
   hasCachedResults: true,
@@ -636,13 +680,14 @@ export const EMPTY_HEIGHTS = {
   1440: [602, 602]
 };
 
-// The height in px each card drew, by width, while loading when the cards had a set height:
-// [Service Analytics, Downloads]. The empty heights are `EMPTY_HEIGHTS`.
+// The height in px each card draws, by width, while loading: [Service Analytics, Downloads]. Service
+// Analytics is as high as with five services loaded, and from 1024 px the two cards are level.
+// The empty heights are `EMPTY_HEIGHTS`.
 export const LOADING_HEIGHTS = {
-  320: [717, 672],
-  390: [717, 608],
-  1024: [587, 587],
-  1440: [647, 647]
+  320: [768, 672],
+  390: [838, 608],
+  1024: [798, 798],
+  1440: [589, 589]
 };
 
 /** How far under its earlier height a card may draw, in px. */
@@ -734,7 +779,6 @@ export const buildBatch = ({ servicesCount = 7, downloadsCount = 5, gamesCount =
   });
 
   const games = Array.from({ length: gamesCount }, (_, index) => ({
-    game_app_id: 1000 + index,
     game_name: BATCH_GAMES[index % BATCH_GAMES.length],
     service: BATCH_SERVICES[index % Math.min(servicesCount || 1, 6)],
     cache_files_found: 50,

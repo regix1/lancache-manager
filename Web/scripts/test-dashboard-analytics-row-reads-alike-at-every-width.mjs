@@ -288,7 +288,12 @@ test(
           assert.equal(await page.evaluate(() => globalThis.innerWidth), width, 'viewport');
           loading[width] = await page.evaluate(downloadsCardHeight, DOWNLOADS_CARD);
         }
-        await held.release(loadedBatch());
+        // From 1024 px the card stretches to Service Analytics beside it, which loads at the height
+        // of five services.
+        await held.release({
+          ...loadedBatch(),
+          '/api/dashboard/batch': buildBatch({ servicesCount: 5 })
+        });
         await page.locator(`${DOWNLOADS_CARD} .recent-downloads-skeleton`).waitFor({
           state: 'detached'
         });
@@ -300,11 +305,7 @@ test(
           await page.evaluate(settle);
           loaded[width] = await page.evaluate(downloadsCardHeight, DOWNLOADS_CARD);
         }
-        // At 1024 px the loaded card stretches to the taller Service Analytics card beside it, whose
-        // donut sits above its list there, so only its own height is compared at the other widths.
-        const shorter = WIDTHS.filter(
-          (width) => width !== 1024 && loading[width] < loaded[width] - READ_SLACK_PX
-        );
+        const shorter = WIDTHS.filter((width) => loading[width] < loaded[width] - READ_SLACK_PX);
         assert.deepEqual(
           shorter.map(
             (width) => `${width} px: ${loading[width]} px loading, ${loaded[width]} px loaded`

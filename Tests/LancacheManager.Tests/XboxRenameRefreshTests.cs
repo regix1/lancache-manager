@@ -2,7 +2,6 @@ using System.Net;
 using System.Text;
 using LancacheManager.Core.Services.Xbox;
 using LancacheManager.Infrastructure.Data;
-using LancacheManager.Models;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 

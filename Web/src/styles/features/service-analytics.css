@@ -288,15 +288,17 @@
   overflow: hidden;
 }
 
+/* The loading picture, drawn in the boxes of the donut view with five rows, which need no cap. */
+.service-analytics-loading {
+  display: flex;
+  flex-direction: column;
+  margin-bottom: 1rem;
+}
+
 .service-analytics-body.service-analytics-body--placeholder {
   flex: 1 1 auto;
   height: var(--service-analytics-body-max-height);
   max-height: none;
-}
-
-/* With no range chip after it (the stats section failed), the card ends on its own padding. */
-.service-analytics-body:last-child {
-  margin-bottom: 0;
 }
 
 /* A donut view holds the donut and its list at content height, shrinking inside a held row. */
@@ -318,7 +320,7 @@
   min-width: 0;
 }
 
-.service-analytics-body[data-show-list='false'] .service-analytics-chart-row {
+[data-show-list='false'] .service-analytics-chart-row {
   flex-direction: column;
   align-items: stretch;
 }
@@ -338,11 +340,11 @@
 }
 
 /* With the list hidden the donut takes its square box up to the body cap. */
-.service-analytics-body[data-show-list='false'] .analytics-chart-container {
+[data-show-list='false'] .analytics-chart-container {
   flex: 0 1 auto;
 }
 
-.service-analytics-body[data-show-list='false'] .chart-wrapper {
+[data-show-list='false'] .chart-wrapper {
   width: min(100%, 22rem);
   height: auto;
 }
@@ -723,7 +725,7 @@
 
   /* With the list hidden the stacked donut is a square from the panel's width, at the body's
      middle. */
-  .service-analytics-body[data-show-list='false'] .chart-wrapper {
+  [data-show-list='false'] .chart-wrapper {
     width: 100%;
     height: auto;
   }
@@ -991,27 +993,10 @@
   color: var(--theme-text-muted);
 }
 
-.service-analytics-loading {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 1.5rem;
-  flex: 1;
-  min-height: 18rem;
-  color: var(--theme-primary);
-}
-
-/* On desktop side-by-side layouts the loading body holds the body cap, and a full body with its 1rem
-   bottom margin fills that same room, so a list long enough to scroll draws the card at the height
-   it held while loading and neither Service Analytics nor the Recent Downloads card beside it
-   grows when the batch arrives. */
+/* On desktop side-by-side layouts a full body with its 1rem bottom margin fills the body cap. */
 @media (min-width: 1180px) {
   .service-analytics-body {
     max-height: calc(var(--service-analytics-body-max-height) - 1rem);
-  }
-
-  .service-analytics-loading {
-    min-height: var(--service-analytics-body-max-height);
   }
 }
 

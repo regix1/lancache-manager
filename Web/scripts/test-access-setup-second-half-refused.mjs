@@ -49,7 +49,7 @@ test('a password typed again after the refusal is not sent a second time', async
 
   assert.notEqual(
     form.shown.error,
-    'Local credentials are already set; use the password change screen'
+    'Local credentials are already set; to change the password, run ./data/scripts/reset-main-admin-password.sh on the host'
   );
   assert.deepEqual(form.requests.slice(2), [['mode', undefined]]);
   assert.equal(form.closed(), 1);

@@ -121,18 +121,13 @@ test('BulkRemovalContext owns unmapped_file_removal, sends limits, and moves pro
     },
     warned: 0,
     needsCount: 0,
-    refusedCount: 0,
-    isSameGameKey: () => false
+    refusedCount: 0
   });
 
   const ctx = {
     isCanceled: () => false,
     onProgress: noop,
-    setOperationId: noop,
-    onItemOperation: noop,
-    onItemRequestStarted: noop,
-    onItemRequestSettled: noop,
-    ownsOperation: () => true
+    setOperationId: noop
   };
 
   // No-log service entry: passes limits, subscribes to OperationUpdated, ignores queued rows,

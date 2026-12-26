@@ -176,14 +176,12 @@ public partial class RustProcessHelper
     public Task<ProcessExecutionResult> ExecuteTrackedProcessAsync(
         ProcessStartInfo startInfo,
         Guid? operationId,
-        CancellationToken cancellationToken,
-        string processLabel = "rust") =>
+        CancellationToken cancellationToken) =>
         ExecuteTrackedProcessWithProgressAsync<object>(
             startInfo,
             operationId,
             progressFilePath: null,
             onProgress: null,
-            processLabel,
             cancellationToken: cancellationToken);
 
     /// <summary>
@@ -288,7 +286,6 @@ public partial class RustProcessHelper
         string? progressFilePath,
         Func<TProgress, Task>? onProgress,
         string processLabel = "rust",
-        int pollIntervalMs = DefaultProgressPollMs,
         Action<string>? onStderrLine = null,
         int? maxRetainedStderrChars = null,
         CancellationToken cancellationToken = default) where TProgress : class =>
@@ -299,7 +296,6 @@ public partial class RustProcessHelper
                 process,
                 progressFilePath,
                 onProgress,
-                pollIntervalMs,
                 onStderrLine,
                 maxRetainedStderrChars,
                 cancellationToken),
@@ -310,7 +306,6 @@ public partial class RustProcessHelper
         Process process,
         string? progressFilePath,
         Func<TProgress, Task>? onProgress,
-        int pollIntervalMs,
         Action<string>? onStderrLine,
         int? maxRetainedStderrChars,
         CancellationToken cancellationToken) where TProgress : class
@@ -324,7 +319,6 @@ public partial class RustProcessHelper
                     progressFilePath,
                     onProgress,
                     () => !process.HasExited,
-                    pollIntervalMs,
                     pollCts.Token),
                 pollCts.Token);
         }
@@ -474,14 +468,13 @@ public partial class RustProcessHelper
         string progressFilePath,
         Func<T, Task> onProgress,
         Func<bool> shouldContinue,
-        int pollIntervalMs,
         CancellationToken cancellationToken) where T : class
     {
         try
         {
             while (!cancellationToken.IsCancellationRequested && shouldContinue())
             {
-                await Task.Delay(pollIntervalMs, cancellationToken);
+                await Task.Delay(DefaultProgressPollMs, cancellationToken);
 
                 var progressData = await ReadProgressFileAsync<T>(progressFilePath);
                 if (progressData != null)
@@ -945,13 +938,11 @@ public partial class RustProcessHelper
     }
 
     /// <summary>
-    /// Runs the log_manager Rust executable for counting or removing log entries
+    /// Runs the log_manager Rust executable for counting log entries
     /// </summary>
     public async Task<RustExecutionResult> RunLogManagerAsync(
-        string command,
         string logsPath,
         string? progressFile = null,
-        string? service = null,
         CancellationToken cancellationToken = default)
     {
         string? outputFile = null;
@@ -966,17 +957,8 @@ public partial class RustProcessHelper
             // Create temp file path once if not provided
             outputFile = progressFile ?? Path.GetTempFileName();
 
-            // One entry per argument, so the service reaches the child as given.
-            IReadOnlyList<string> arguments = command switch
-            {
-                "count" => ["count", logsPath, outputFile, "--progress"],
-                // The child looks for its flags only before `--`, so a service named like one stays the service.
-                "remove" when !string.IsNullOrEmpty(service) =>
-                    ["--progress", "--", "remove", logsPath, service, outputFile],
-                _ => throw new ArgumentException($"Invalid command or missing parameters: {command}")
-            };
-
-            ProcessStartInfo startInfo = CreateProcessStartInfo(rustBinaryPath, arguments);
+            ProcessStartInfo startInfo = CreateProcessStartInfo(
+                rustBinaryPath, ["count", logsPath, outputFile, "--progress"]);
             // No operationId/UI tracking for this call: it's a synchronous one-shot RPC invoked
             // per datasource from CacheManagementService.GetLogCountsForDatasourceAsync, not a
             // registered IUnifiedOperationTracker operation. The caller's token ends the child
@@ -1138,23 +1120,19 @@ public partial class RustProcessHelper
     /// The scan is read-only and offset-independent (it never touches the live monitor positions);
     /// path/SSRF safety and host DNS validation stay in the C# caller. Caller cancellation remains a
     /// terminal <see cref="OperationCanceledException"/>; a stalled child that overruns
-    /// <paramref name="timeout"/> is killed and surfaced as a <see cref="TimeoutException"/> (never
+    /// <see cref="DefaultContentScanTimeout"/> is killed and surfaced as a <see cref="TimeoutException"/> (never
     /// an empty result), which the Status Check maps to a fail-soft unreadable state.
     /// </summary>
     public virtual async Task<RustContentScanResult> ScanContentSamplesAsync(
         string logDirectory,
-        int maxTailBytes = RustContentScanResult.DefaultMaxTailBytes,
-        int maxSamples = RustContentScanResult.DefaultMaxSamples,
-        TimeSpan? timeout = null,
         CancellationToken cancellationToken = default)
     {
-        var scanTimeout = timeout ?? DefaultContentScanTimeout;
         var outputFile = Path.GetTempFileName();
         // Bound the scan with a linked deadline so a stalled child cannot hang the detached Status
         // Check sweep indefinitely. The linked token kills the child when either the caller cancels
         // or the deadline elapses; the catch below keeps those two outcomes distinct.
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeoutCts.CancelAfter(scanTimeout);
+        timeoutCts.CancelAfter(DefaultContentScanTimeout);
         try
         {
             var rustBinaryPath = _pathResolver.GetRustLogManagerPath();
@@ -1165,8 +1143,8 @@ public partial class RustProcessHelper
             startInfo.ArgumentList.Add("scan-content");
             startInfo.ArgumentList.Add(logDirectory);
             startInfo.ArgumentList.Add(outputFile);
-            startInfo.ArgumentList.Add(maxTailBytes.ToString(CultureInfo.InvariantCulture));
-            startInfo.ArgumentList.Add(maxSamples.ToString(CultureInfo.InvariantCulture));
+            startInfo.ArgumentList.Add(RustContentScanResult.DefaultMaxTailBytes.ToString(CultureInfo.InvariantCulture));
+            startInfo.ArgumentList.Add(RustContentScanResult.DefaultMaxSamples.ToString(CultureInfo.InvariantCulture));
 
             var result = await ExecuteTrackedProcessWithProgressEventsAsync(
                 startInfo,
@@ -1198,9 +1176,9 @@ public partial class RustProcessHelper
             // fail-soft unreadable state, never terminal cancellation.
             _logger.LogWarning(
                 "log_service_manager scan-content exceeded the {TimeoutSeconds:0}s content-scan deadline",
-                scanTimeout.TotalSeconds);
+                DefaultContentScanTimeout.TotalSeconds);
             throw new TimeoutException(
-                $"log_service_manager scan-content exceeded the {scanTimeout.TotalSeconds:0}s content-scan deadline");
+                $"log_service_manager scan-content exceeded the {DefaultContentScanTimeout.TotalSeconds:0}s content-scan deadline");
         }
         finally
         {

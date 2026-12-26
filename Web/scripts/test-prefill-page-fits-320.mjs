@@ -7,7 +7,7 @@ import {
   session,
   steamHubRoute
 } from './prefill-page.mjs';
-import { openTab, resize } from './tab-page.mjs';
+import { openTab, resize, takesPress } from './tab-page.mjs';
 import { server, withBrowser } from './transpile-module.mjs';
 
 // Opens the built app (run `npm run build` first) in Chromium on the Prefill page of a signed-in
@@ -71,14 +71,12 @@ const measurePage = () => {
       };
     }
   );
-  const button = document.querySelector('.prefill-end-session');
-  const box = button.getBoundingClientRect();
-  const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+  const { left, right } = document.querySelector('.prefill-end-session').getBoundingClientRect();
   return {
     rows,
     viewport: globalThis.innerWidth,
     bodyWidth: document.body.scrollWidth,
-    endSession: { left: box.left, right: box.right, tappable: button.contains(hit) }
+    endSession: { left, right }
   };
 };
 
@@ -120,7 +118,7 @@ test(
               problems.push(
                 `${at}: End Session spans ${endSession.left} to ${endSession.right} px, past the page`
               );
-            if (!endSession.tappable)
+            if (!(await page.locator('.prefill-end-session').first().evaluate(takesPress)))
               problems.push(`${at}: a tap on the center of End Session misses it`);
           }
         } finally {

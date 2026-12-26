@@ -9,6 +9,7 @@ interface XboxMappingLoginModalProps {
   actions: XboxAuthActions;
   onCancelLogin?: () => void;
   loginDeadline?: number | null;
+  onRetry?: () => void;
 }
 
 // Thin adapter: gives XboxAuthModal the manager's own Xbox sign-in (useXboxMappingAuth), where a Prefill
@@ -22,7 +23,8 @@ const XboxMappingLoginModal: React.FC<XboxMappingLoginModalProps> = ({
   state,
   actions,
   onCancelLogin,
-  loginDeadline
+  loginDeadline,
+  onRetry
 }) => (
   <XboxAuthModal
     opened={opened}
@@ -31,6 +33,7 @@ const XboxMappingLoginModal: React.FC<XboxMappingLoginModalProps> = ({
     actions={actions}
     onCancelLogin={onCancelLogin}
     loginDeadline={loginDeadline}
+    onRetry={onRetry}
   />
 );
 

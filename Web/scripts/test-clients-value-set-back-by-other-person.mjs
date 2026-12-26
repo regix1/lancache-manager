@@ -33,7 +33,7 @@ const nicknameForm = async () => {
       ];
       await page.settle();
     },
-    refused: /errors\.changedElsewhere/
+    refused: /common\.changedElsewhere/
   };
 };
 
@@ -96,4 +96,31 @@ test('a value someone else set back to an earlier save is kept, and the next sav
     }
   }
   assert.deepEqual(wrong, [], "someone else's change was overwritten or not named");
+});
+
+test('an address picked before a refused save still counts as unsaved, and the typed name comes back on request', async () => {
+  const page = await openPage();
+  const picked = '192.168.1.31';
+  page.picker().props.onLookupNames('desk-tablet', [picked]);
+  page.picker().props.chosen.toggle(picked);
+  await page.typeNickname('Desk PC');
+  page.nicknames.groups = [
+    { ...page.nicknames.groups[0], nickname: 'Study', updatedAtUtc: 'stored by someone else' }
+  ];
+  await page.settle();
+  await page.save();
+  assert.match(page.failureText(), /common\.changedElsewhere/);
+  assert.equal(page.nicknameInput().value, 'Study', 'the field does not show the newer name');
+  assert.equal(page.saveBar().dirty, true, 'the picked address no longer counts as unsaved');
+  assert.equal(page.saveBar().label, 'common.save');
+
+  await page.putBack();
+  assert.equal(page.nicknameInput().value, 'Desk PC', 'the typed name did not come back');
+  assert.equal(page.failureText(), '');
+  await page.save();
+  assert.equal(page.failureText(), '');
+  const [stored] = page.nicknames.groups;
+  assert.equal(stored.nickname, 'Desk PC');
+  assert.deepEqual(stored.memberIps, [DESK_ADDRESS, picked]);
+  assert.equal(page.saveBar().dirty, false);
 });

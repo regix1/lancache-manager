@@ -13,7 +13,8 @@ import {
   attemptAfterRefusal,
   isOwnSignInSaved,
   useEndedAttemptAccess,
-  useRunningSignInRefusal
+  useRunningSignInRefusal,
+  type SignInFailure
 } from './useEndedAttemptAccess';
 import {
   ENDING_STATUS_RETRIES,
@@ -44,6 +45,8 @@ export interface EpicAuthState {
   error: string | null;
   /** The i18n key `error` was translated from, when the hook or the server's refusal named one. */
   errorKey?: string;
+  /** True while `error` says that another sign-in or a sign-out uses the login. */
+  loginInUse?: boolean;
   /** True from the moment the server accepted the code: the account is saved and the games are mapped in the background. */
   codeAccepted?: boolean;
   /** How the mapping after the accepted code is going, or ended. */
@@ -150,8 +153,8 @@ export function useEpicMappingAuth(options: UseEpicMappingAuthOptions = {}) {
   const [needsAuthorizationCode, setNeedsAuthorizationCode] = useState(false);
   const [authorizationUrl, setAuthorizationUrl] = useState('');
   const [authorizationCode, setAuthorizationCode] = useState('');
-  const [error, setError] = useState<{ text: string; key?: string } | null>(null);
-  useRunningSignInRefusal(status, error, setError);
+  const [error, setError] = useState<SignInFailure | null>(null);
+  const loginInUse = useRunningSignInRefusal(status, error, setError);
   const [abortController, setAbortController] = useState<AbortController | null>(null);
 
   const resetAuthForm = useCallback(() => {
@@ -529,6 +532,7 @@ export function useEpicMappingAuth(options: UseEpicMappingAuthOptions = {}) {
     authorizationCode: formCurrent ? authorizationCode : '',
     error: formCurrent && error ? error.text : null,
     errorKey: formCurrent ? error?.key : undefined,
+    loginInUse: formCurrent && loginInUse,
     codeAccepted: formCurrent && codeAccepted,
     mapping
   };

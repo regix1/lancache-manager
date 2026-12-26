@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import type { AuthMode } from '@services/auth.service';
 import { CollapsibleRegion } from '@components/ui/CollapsibleRegion';
+import { CustomScrollbar } from '@components/ui/CustomScrollbar';
 
 interface NavigationProps {
   activeTab: string;
@@ -227,30 +228,33 @@ const Navigation: React.FC<NavigationProps> = React.memo(
 
             {/* Mobile Menu - Animated */}
             <CollapsibleRegion open={mobileMenuOpen}>
-              <div className="border-t py-2 space-y-1 bg-themed-nav-mobile border-themed-nav">
-                {tabs.map((tab, index) => (
-                  <div
-                    key={tab.id}
-                    className="transition-[opacity,transform] duration-300 ease-out"
-                    style={{
-                      opacity: mobileMenuOpen ? 1 : 0,
-                      transform: mobileMenuOpen ? 'translateX(0)' : 'translateX(-10px)',
-                      transitionDelay: mobileMenuOpen ? `${index * 50}ms` : '0ms'
-                    }}
-                  >
-                    <TabButton
-                      tab={tab}
-                      isActive={activeTab === tab.id}
-                      onClick={() => {
-                        setActiveTab(tab.id);
-                        setMobileMenuOpen(false);
+              {/* The bar sticks, so a menu higher than the room under its 3rem scrolls on its own. */}
+              <CustomScrollbar maxHeight="calc(100dvh - 3rem)" variant="float" radius="none">
+                <div className="border-t py-2 space-y-1 bg-themed-nav-mobile border-themed-nav">
+                  {tabs.map((tab, index) => (
+                    <div
+                      key={tab.id}
+                      className="transition-[opacity,transform] duration-300 ease-out"
+                      style={{
+                        opacity: mobileMenuOpen ? 1 : 0,
+                        transform: mobileMenuOpen ? 'translateX(0)' : 'translateX(-10px)',
+                        transitionDelay: mobileMenuOpen ? `${index * 50}ms` : '0ms'
                       }}
-                      onHover={() => onTabHover?.(tab.id)}
-                      className="w-full justify-start"
-                    />
-                  </div>
-                ))}
-              </div>
+                    >
+                      <TabButton
+                        tab={tab}
+                        isActive={activeTab === tab.id}
+                        onClick={() => {
+                          setActiveTab(tab.id);
+                          setMobileMenuOpen(false);
+                        }}
+                        onHover={() => onTabHover?.(tab.id)}
+                        className="w-full justify-start"
+                      />
+                    </div>
+                  ))}
+                </div>
+              </CustomScrollbar>
             </CollapsibleRegion>
           </div>
         </div>

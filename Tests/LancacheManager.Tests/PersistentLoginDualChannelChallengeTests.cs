@@ -2,7 +2,6 @@ using System.Reflection;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services.SteamPrefill;
 using LancacheManager.Hubs;
-using LancacheManager.Models;
 
 namespace LancacheManager.Tests;
 

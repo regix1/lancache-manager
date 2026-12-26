@@ -103,6 +103,9 @@ async function persistent(storage, service = 'Steam', rearm = false, errorUrl = 
     '@hooks/loginAttemptTimeout': timeoutUrl,
     '@utils/storage': storageUrl,
     '@hooks/authStage': authStageUrl,
+    '@hooks/useEndedAttemptAccess': await compileToUrl('../src/hooks/useEndedAttemptAccess.ts', {
+      react: reactUrl
+    }),
     './typeGuards': await compileToUrl(
       '../src/components/features/management/schedules/scheduled-prefill/typeGuards.ts'
     )
@@ -163,9 +166,6 @@ async function persistent(storage, service = 'Steam', rearm = false, errorUrl = 
       {
         react: reactUrl,
         'react-i18next': aliases['react-i18next'],
-        '@hooks/useHeldValue': await compileToUrl('../src/hooks/useHeldValue.ts', {
-          react: reactUrl
-        }),
         '../persistentLoginStore': storeUrl
       }
     )
@@ -418,7 +418,10 @@ const persistentCodeStep = async () => {
   const flow = await persistent(new MemoryStorage());
   flow.reply = { ...challenge('code-1', '2fa'), sessionId: 'session' };
   await flow.start();
-  flow.store.updatePersistentLoginState('Steam', (state) => ({ ...state, error: 'shown failure' }));
+  flow.store.updatePersistentLoginState('Steam', (state) => ({
+    ...state,
+    error: { text: 'shown failure' }
+  }));
   return flow;
 };
 

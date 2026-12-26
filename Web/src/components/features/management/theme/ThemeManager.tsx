@@ -27,7 +27,6 @@ import { Alert } from '@components/ui/Alert';
 import { ErrorBlock } from '@components/ui/ErrorBlock';
 import { Button } from '@components/ui/Button';
 import { GroupHeading } from '@components/ui/GroupHeading';
-import { LoadingState } from '@components/ui/ManagerCard';
 import { EnhancedDropdown } from '@components/ui/EnhancedDropdown';
 import { HelpPopover, HelpSection, HelpNote, HelpDefinition } from '@components/ui/HelpPopover';
 import { API_BASE } from '@utils/constants';
@@ -1190,6 +1189,14 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
                       ? themeLabel(currentThemeData)
                       : t('management.themes.selectTheme')}
                   </p>
+                  {/* On a phone the swatches have a line of their own, held until the themes are read. */}
+                  {!currentThemeData && !hasInitiallyLoaded && (
+                    <div className="flex gap-0.5 flex-shrink-0" aria-hidden="true">
+                      {Array.from({ length: 3 }, (_, i) => (
+                        <div key={i} className="w-5 h-5 rounded skeleton-shimmer" />
+                      ))}
+                    </div>
+                  )}
                   {currentThemeData && (
                     <div className="flex items-center gap-2 flex-shrink-0">
                       {currentThemeData.meta.isDark ? (
@@ -1254,11 +1261,32 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
                   </span>
                 </div>
                 {!hasInitiallyLoaded ? (
-                  <LoadingState
-                    message={t('management.themes.loadingThemes')}
-                    shape="cards"
-                    rows={2}
-                  />
+                  // The slider of `ThemeSlider`, which every install shows, drawn with bars.
+                  <div role="status" aria-live="polite" aria-busy="true">
+                    <span className="sr-only">{t('management.themes.loadingThemes')}</span>
+                    <div className="theme-slider well-surface" aria-hidden="true">
+                      <div className="theme-slider-head">
+                        <span className="text-skeleton skeleton-shimmer w-32" />
+                        <span className="theme-slider-value">
+                          <span className="text-skeleton skeleton-shimmer w-20" />
+                        </span>
+                      </div>
+                      <div className="h-6 rounded skeleton-shimmer" />
+                      <div className="h-11 flex items-center">
+                        <div className="h-1.5 w-full rounded skeleton-shimmer" />
+                      </div>
+                      <div className="theme-slider-stops">
+                        {Array.from({ length: 3 }, (_, i) => (
+                          <span key={i} className="theme-slider-stop">
+                            <span className="text-skeleton skeleton-shimmer w-3/5" />
+                          </span>
+                        ))}
+                      </div>
+                      <p className="theme-slider-hint">
+                        <span className="text-skeleton skeleton-shimmer w-1/2" />
+                      </p>
+                    </div>
+                  </div>
                 ) : (
                   <div className="space-y-3">
                     {sliderStops.length > 0 && (

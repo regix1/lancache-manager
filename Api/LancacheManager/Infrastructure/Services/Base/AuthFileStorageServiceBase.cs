@@ -366,6 +366,16 @@ public abstract class AuthFileStorageServiceBase<TAuthData, TPersistedAuthData>
                 _cachedData = Snapshot(updated);
                 _version++;
                 committed?.Invoke();
+                if (GetOwnerAccountId(updated) is { } owner)
+                {
+                    // The account's copy still holds the spent login.
+                    try { ClearSavedLogin(owner); }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        // The caller gets the save's own error, not this one.
+                        _logger.LogError(ex, "The spent {AuthDataLabel} login could not be removed from the account's saved copy", AuthDataLabel);
+                    }
+                }
                 throw;
             }
             committed?.Invoke();
@@ -422,12 +432,11 @@ public abstract class AuthFileStorageServiceBase<TAuthData, TPersistedAuthData>
         return answer;
     }
 
-    public bool RunIfCurrent(long expectedVersion, Action action, IntegrationLease? lease = null)
+    public bool RunIfCurrent(long expectedVersion, Action action)
     {
         lock (_lock)
         {
-            if (!IsIntegrationCurrent(expectedVersion) || (_dispatching && lease is null)) return false;
-            if (lease is not null) ValidateIntegrationLease(lease);
+            if (!IsIntegrationCurrent(expectedVersion) || _dispatching) return false;
             action();
             return true;
         }
@@ -439,8 +448,7 @@ public abstract class AuthFileStorageServiceBase<TAuthData, TPersistedAuthData>
         {
             if (!IsIntegrationCurrent(expectedVersion) || (_dispatching && lease is null)) return false;
             if (lease is not null) ValidateIntegrationLease(lease);
-            if (lease?.Caller?.AuthenticationEnabled == false) ClearAuthData();
-            else InvalidateAuthData();
+            InvalidateAuthData();
             invalidated?.Invoke();
             return true;
         }
@@ -818,15 +826,13 @@ public abstract class AuthFileStorageServiceBase<TAuthData, TPersistedAuthData>
             if (saveSavedLogin) _version++;
             if (saveSavedLogin && GetOwnerAccountId(data) is { } accountId && HasCredentials(data))
             {
-                string savedPath = GetSavedLoginPath(accountId);
-                try { _savedLogins[accountId] = SaveFile(savedPath, data, savedLogin: true); }
+                try { SaveSavedLogin(accountId, data); }
                 catch (Exception ex)
                 {
                     // The main file holds the login, so the save is done. The older copy goes, or it could bring back an
                     // old login after a sign-out.
                     _logger.LogError(ex, "Active {AuthDataLabel} credentials were saved, but the account's saved copy could not be updated", AuthDataLabel);
-                    DeleteSavedLoginFile(savedPath);
-                    _savedLogins.Remove(accountId);
+                    ClearSavedLogin(accountId);
                 }
             }
         }
@@ -852,7 +858,7 @@ public abstract class AuthFileStorageServiceBase<TAuthData, TPersistedAuthData>
                     return new TAuthData();
                 }
 
-                if (!File.Exists(path))
+                if (!File.Exists(path) || File.Exists(GetReplacedMarkerPath(accountId)))
                 {
                     return new TAuthData();
                 }
@@ -903,17 +909,28 @@ public abstract class AuthFileStorageServiceBase<TAuthData, TPersistedAuthData>
             data = Snapshot(data);
             SetOwnerAccountId(data, accountId);
             _savedLogins[accountId] = SaveFile(GetSavedLoginPath(accountId), data, savedLogin: true);
+            DeleteFile(GetReplacedMarkerPath(accountId));
         }
     }
 
     public bool HasSavedLogin(Guid accountId) => HasCredentials(GetSavedLogin(accountId));
 
+    /// <summary>
+    /// Drops the account's saved copy. A copy whose folder refuses the delete is marked as replaced instead, so it is not
+    /// read again, also after a restart. Throws when the mark is refused too.
+    /// </summary>
     public void ClearSavedLogin(Guid accountId)
     {
         lock (_lock)
         {
-            DeleteFile(GetSavedLoginPath(accountId));
             _savedLogins.Remove(accountId);
+            try { DeleteFile(GetSavedLoginPath(accountId)); }
+            catch (DirectoryNotFoundException) { }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _logger.LogWarning(ex, "The account's saved {AuthDataLabel} login could not be deleted, so it is marked as replaced", AuthDataLabel);
+                File.WriteAllBytes(GetReplacedMarkerPath(accountId), []);
+            }
         }
     }
 
@@ -921,20 +938,18 @@ public abstract class AuthFileStorageServiceBase<TAuthData, TPersistedAuthData>
     {
         lock (_lock)
         {
-            var auth = GetAuthData();
-            var ownerAccountId = GetOwnerAccountId(auth);
-            var savedMatches = ownerAccountId is { } owner
-                && JsonSerializer.Serialize(auth) == JsonSerializer.Serialize(GetSavedLogin(owner));
+            // The owner's copy is this login or an older one. It goes first: without the login in force nothing names its owner.
+            if (GetOwnerAccountId(GetAuthData()) is { } accountId) ClearSavedLogin(accountId);
             ClearAuthData();
-            if (savedMatches && ownerAccountId is { } accountId)
-            {
-                ClearSavedLogin(accountId);
-            }
         }
     }
 
     private string GetSavedLoginPath(Guid accountId)
         => Path.Combine(_authDirectory, "saved", $"{accountId:N}.json");
+
+    /// <summary>An empty file outside the folder of the copies, which is the folder that refused the delete.</summary>
+    private string GetReplacedMarkerPath(Guid accountId)
+        => Path.Combine(_authDirectory, $"{accountId:N}.replaced");
 
     public async Task ClearAccountLoginsAsync(IReadOnlySet<Guid> accountIds, CancellationToken cancellationToken)
     {
@@ -949,7 +964,7 @@ public abstract class AuthFileStorageServiceBase<TAuthData, TPersistedAuthData>
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     var path = GetSavedLoginPath(accountId);
-                    foreach (var file in new[] { path, path + ".tmp" })
+                    foreach (var file in new[] { path, path + ".tmp", GetReplacedMarkerPath(accountId) })
                     {
                         try { DeleteFile(file); }
                         catch (FileNotFoundException) { }

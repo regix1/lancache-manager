@@ -1,7 +1,6 @@
 using System.Reflection;
 using LancacheManager.Controllers;
 using LancacheManager.Core.Interfaces;
-using LancacheManager.Core.Services;
 using LancacheManager.Hubs;
 using LancacheManager.Middleware;
 using LancacheManager.Models;

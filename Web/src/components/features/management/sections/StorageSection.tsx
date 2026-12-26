@@ -15,6 +15,7 @@ import { Button } from '@components/ui/Button';
 import { Alert } from '@components/ui/Alert';
 import { LoadingState } from '@components/ui/ManagerCard';
 import { ErrorBlock } from '@components/ui/ErrorBlock';
+import { HeldHeight } from '@components/ui/HeldHeight';
 import { AccordionSection } from '@components/ui/AccordionSection';
 import { HelpPopover, HelpSection } from '@components/ui/HelpPopover';
 import { AccordionGroupToggle } from '@components/ui/AccordionGroupToggle';
@@ -900,6 +901,59 @@ const StorageSectionContent: React.FC<StorageSectionProps> = ({
     </HelpPopover>
   );
 
+  const evictionForm = (
+    <div className="space-y-3">
+      <div className="space-y-2">
+        {(['show', 'showClean', 'hide', 'remove'] as const).map((mode) => (
+          <label
+            key={mode}
+            className={`eviction-mode-option p-3 rounded-lg cursor-pointer flex items-start gap-3 transition duration-150${evictionMode === mode ? ' eviction-mode-option-selected' : ''}`}
+          >
+            <input
+              type="radio"
+              name="evictionMode"
+              value={mode}
+              checked={evictionMode === mode}
+              aria-disabled={evictionSaving || undefined}
+              onChange={() => {
+                if (!evictionSaveInFlightRef.current) setEvictionMode(mode);
+              }}
+              className="eviction-radio mt-1"
+            />
+            <div className="flex-1 min-w-0">
+              <div className="font-medium text-themed-primary">
+                {t(`management.sections.data.evictionModes.${mode}`)}
+              </div>
+              <div className="text-sm text-themed-secondary mt-1">
+                {t(`management.sections.data.evictionModes.${mode}Description`)}
+              </div>
+            </div>
+          </label>
+        ))}
+      </div>
+
+      <div className="flex justify-end pt-1">
+        <DisabledActionGate
+          disabled={mockMode}
+          reason={mockMode ? t('management.sections.settings.mockModeActive') : ''}
+          label={t('management.sections.clients.saveChanges')}
+          className="block w-full sm:w-40"
+        >
+          <Button
+            onClick={handleSaveEviction}
+            variant="filled"
+            color="primary"
+            disabled={!isEvictionDirty || mockMode}
+            loading={evictionSaving}
+            className="w-full"
+          >
+            {t('management.sections.clients.saveChanges')}
+          </Button>
+        </DisabledActionGate>
+      </div>
+    </div>
+  );
+
   return (
     <TabPanel tabId="storage">
       {/* Recheck-permissions action. Only rendered when a directory is read-only or full -
@@ -1193,70 +1247,25 @@ const StorageSectionContent: React.FC<StorageSectionProps> = ({
                     evictionLoadError !== null && !evictionSettingsExpanded && <SectionErrorChip />
                   }
                 >
-                  {evictionLoadError !== null ? (
-                    <ErrorBlock
-                      title={t('management.sections.data.evictionLoadError')}
-                      message={evictionLoadError}
-                      retryLabel={t('common.retry')}
-                      onRetry={reloadEvictionMode}
-                      retrying={evictionLoading}
-                    />
-                  ) : evictionLoading ? (
-                    <LoadingState
-                      message={t('management.sections.data.evictionLoadingSettings')}
-                      shape="settings"
-                    />
+                  {evictionLoadError === null && !evictionLoading ? (
+                    evictionForm
                   ) : (
-                    <div className="space-y-3">
-                      <div className="space-y-2">
-                        {(['show', 'showClean', 'hide', 'remove'] as const).map((mode) => (
-                          <label
-                            key={mode}
-                            className={`eviction-mode-option p-3 rounded-lg cursor-pointer flex items-start gap-3 transition duration-150${evictionMode === mode ? ' eviction-mode-option-selected' : ''}`}
-                          >
-                            <input
-                              type="radio"
-                              name="evictionMode"
-                              value={mode}
-                              checked={evictionMode === mode}
-                              aria-disabled={evictionSaving || undefined}
-                              onChange={() => {
-                                if (!evictionSaveInFlightRef.current) setEvictionMode(mode);
-                              }}
-                              className="eviction-radio mt-1"
-                            />
-                            <div className="flex-1 min-w-0">
-                              <div className="font-medium text-themed-primary">
-                                {t(`management.sections.data.evictionModes.${mode}`)}
-                              </div>
-                              <div className="text-sm text-themed-secondary mt-1">
-                                {t(`management.sections.data.evictionModes.${mode}Description`)}
-                              </div>
-                            </div>
-                          </label>
-                        ))}
-                      </div>
-
-                      <div className="flex justify-end pt-1">
-                        <DisabledActionGate
-                          disabled={mockMode}
-                          reason={mockMode ? t('management.sections.settings.mockModeActive') : ''}
-                          label={t('management.sections.clients.saveChanges')}
-                          className="block w-full sm:w-40"
-                        >
-                          <Button
-                            onClick={handleSaveEviction}
-                            variant="filled"
-                            color="primary"
-                            disabled={!isEvictionDirty || mockMode}
-                            loading={evictionSaving}
-                            className="w-full"
-                          >
-                            {t('management.sections.clients.saveChanges')}
-                          </Button>
-                        </DisabledActionGate>
-                      </div>
-                    </div>
+                    <HeldHeight loading={evictionForm}>
+                      {evictionLoadError !== null ? (
+                        <ErrorBlock
+                          title={t('management.sections.data.evictionLoadError')}
+                          message={evictionLoadError}
+                          retryLabel={t('common.retry')}
+                          onRetry={reloadEvictionMode}
+                          retrying={evictionLoading}
+                        />
+                      ) : (
+                        <LoadingState
+                          message={t('management.sections.data.evictionLoadingSettings')}
+                          shape="settings"
+                        />
+                      )}
+                    </HeldHeight>
                   )}
                 </AccordionSection>
 
@@ -1276,40 +1285,32 @@ const StorageSectionContent: React.FC<StorageSectionProps> = ({
                     evictedItemsError !== null && !evictedItemsExpanded && <SectionErrorChip />
                   }
                 >
-                  {/* No spacing wrapper: the section body hides itself only when nothing renders
-                      in it, and this box renders nothing under the connection banner. */}
-                  <>
-                    {evictedItemsError !== null && (
-                      <ErrorBlock
-                        title={t('management.storage.errors.fetchEvictedItems')}
-                        message={evictedItemsError}
-                        retryLabel={t('common.retry')}
-                        onRetry={() => {
-                          setEvictedItemsRetrying(true);
-                          return fetchEvictedItems();
-                        }}
-                        retrying={evictedItemsRetrying}
-                        className={
-                          evictedGames.length + evictedServices.length > 0 ? 'mb-3' : undefined
-                        }
-                      />
-                    )}
-                    {(evictedItemsError === null ||
-                      evictedGames.length + evictedServices.length > 0) && (
-                      <EvictedItemsList
-                        games={evictedGames}
-                        services={evictedServices}
-                        isAdmin={isAdmin}
-                        datasourceConfigs={datasources}
-                        onRemoveGame={handleEvictedGameRemoveClick}
-                        onRemoveService={handleEvictedServiceRemoveClick}
-                        diskActionBlocked={diskActionBlocked}
-                        servicesSelection={evictedServicesSelectionProp}
-                        gamesSelection={evictedGamesSelectionProp}
-                        loading={evictedItemsLoading}
-                      />
-                    )}
-                  </>
+                  <EvictedItemsList
+                    games={evictedGames}
+                    services={evictedServices}
+                    isAdmin={isAdmin}
+                    datasourceConfigs={datasources}
+                    onRemoveGame={handleEvictedGameRemoveClick}
+                    onRemoveService={handleEvictedServiceRemoveClick}
+                    diskActionBlocked={diskActionBlocked}
+                    servicesSelection={evictedServicesSelectionProp}
+                    gamesSelection={evictedGamesSelectionProp}
+                    loading={evictedItemsLoading}
+                    failure={
+                      evictedItemsError !== null && (
+                        <ErrorBlock
+                          title={t('management.storage.errors.fetchEvictedItems')}
+                          message={evictedItemsError}
+                          retryLabel={t('common.retry')}
+                          onRetry={() => {
+                            setEvictedItemsRetrying(true);
+                            return fetchEvictedItems();
+                          }}
+                          retrying={evictedItemsRetrying}
+                        />
+                      )
+                    }
+                  />
                 </AccordionSection>
 
                 {/* Sub-accordion 3: records the scan cannot verify, removed by choice */}

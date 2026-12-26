@@ -125,7 +125,7 @@ public class XboxGameMappingController : ControllerBase
         // shutdown. Let the global exception middleware classify it as a quiet 499 instead of
         // logging the expected TaskCanceledException as a failed login here.
         var challenge = await _xboxCatalogMappingService.StartLoginAsync(
-            null, await IntegrationLease.ResolveCallerAsync(HttpContext), request?.AttemptId, request?.Recover ?? false);
+            await IntegrationLease.ResolveCallerAsync(HttpContext), request?.AttemptId, request?.Recover ?? false);
         return Ok(challenge);
     }
 

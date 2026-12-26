@@ -3,7 +3,6 @@ using System.Text.Json;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
 using LancacheManager.Infrastructure.Services;
-using LancacheManager.Infrastructure.Services.Scheduling;
 using LancacheManager.Models;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;

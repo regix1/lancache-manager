@@ -170,14 +170,16 @@ test(
           card: [16, 138, 1238, 650],
           bar: null
         },
-        // Measured in its failed-load state, where every card keeps its full placeholder height.
+        // Measured in its failed-load state, where every card keeps the height it had while loading,
+        // the row of its range chip included: 838px for Service Analytics, which loads at the height
+        // of five services, and 398px for Cache Growth in the Live range.
         {
           name: 'Dashboard at 390x844',
           shape: { open: openOn('dashboard', 'main'), width: 390, height: 844 },
-          main: [0, 114, 390, 4865],
-          content: [16, 138, 358, 4817],
-          footer: [0, 4979, 390, 53],
-          scrollHeight: 5032
+          main: [0, 114, 390, 5301],
+          content: [16, 138, 358, 5253],
+          footer: [0, 5415, 390, 53],
+          scrollHeight: 5468
         },
         {
           name: 'Downloads at 390x844',

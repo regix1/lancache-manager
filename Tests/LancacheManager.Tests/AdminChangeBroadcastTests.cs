@@ -3,7 +3,6 @@ using System.Reflection;
 using System.Text.RegularExpressions;
 using LancacheManager.Controllers;
 using LancacheManager.Core.Interfaces;
-using LancacheManager.Core.Services;
 using LancacheManager.Core.Services.SteamKit2;
 using LancacheManager.Core.Services.SteamPrefill;
 using LancacheManager.Hubs;

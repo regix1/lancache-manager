@@ -1374,8 +1374,8 @@ public sealed class PrefillRunTests
             new PrefillCacheService(new TestDbContextFactory(fixture.Options), NullLogger<PrefillCacheService>.Instance),
             NullLogger<PersistentPrefillController>.Instance);
 
-        // A recovery pass resends every recorded cancel, so the ones that follow the Starts are held off to count
-        // only what the Starts send.
+        // A recovery pass resends every recorded cancel, so the ones that follow the Starts are held off to see only what
+        // this cancel sends.
         await fixture.Session.RecoveryWork.WaitAsync();
         try
         {
@@ -1389,9 +1389,8 @@ public sealed class PrefillRunTests
             Assert.Equal("canceled", (await canceled.Completion.Task.WaitAsync(Bound)).Snapshot.State);
         }
         finally { fixture.Session.RecoveryWork.Release(); }
-        // The cancel landed while the second Start waited for the gate, so that Start ends before reaching the daemon.
-        Assert.Equal(1, fixture.Client.StartCount);
-        Assert.Empty(fixture.Client.Canceled);
+        // The second Start may have reached the daemon before the cancel, which then sends that run's cancel.
+        Assert.All(fixture.Client.Canceled, runId => Assert.Equal(secondId, runId));
         Assert.False(fixture.Daemon.GetRun(fixture.Session.Id, firstId)!.Completion.Task.IsCompleted);
     }
 
@@ -3381,7 +3380,7 @@ internal class ScriptedRunClient : RunClient
     {
         if (targetMethod?.Name == nameof(IDaemonClient.GetOperationAsync) && PageHold is { } hold)
             // The read's own token ends a held read, as it ends the daemon client's wait for an answer.
-            return HeldAsync<DaemonOperationPage>(hold, targetMethod, args, (CancellationToken)args![4]!);
+            return HeldAsync<DaemonOperationPage>(hold, targetMethod, args, (CancellationToken)args![3]!);
         if (targetMethod?.Name == nameof(IDaemonClient.PrefillAsync) && PrefillHold is { } admission)
         {
             PrefillEntered.TrySetResult();

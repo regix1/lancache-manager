@@ -680,12 +680,12 @@ public partial class SteamKit2Service
     /// <summary>
     /// Helper method to disconnect from Steam properly
     /// </summary>
-    private async Task DisconnectAsync(int delayMs = 1000)
+    private async Task DisconnectAsync()
     {
         if (_steamClient?.IsConnected == true)
         {
             _steamUser?.LogOff();
-            await Task.Delay(delayMs);
+            await Task.Delay(1000);
             _steamClient.Disconnect();
         }
     }

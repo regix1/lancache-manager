@@ -1,3 +1,4 @@
+using LancacheManager.Core.Services;
 using LancacheManager.Models;
 
 namespace LancacheManager.Tests;
@@ -5,11 +6,13 @@ namespace LancacheManager.Tests;
 /// <summary>
 /// An app that stops inside a log step redoes the step at its next start. A step that began before the first start had
 /// counted the logs had no position to lower, so its repair resets none: the count can run before the repair, and a
-/// reset of the start line it saved would import every line from before the install.
+/// reset of the start line it saved would import every line from before the install. A later try drops that start line
+/// before it rewrites the log, so the log is counted again.
 /// </summary>
 public sealed class FirstStartSeedRepairTests : IDisposable
 {
     private static readonly Dictionary<string, long> _counted = new() { ["access.log"] = 4 };
+    private static readonly Dictionary<string, long> _countedAfterTheRewrite = new() { ["access.log"] = 3 };
 
     private readonly string _root = Path.Combine(Path.GetTempPath(), "lm-first-start-seed-repair-" + Guid.NewGuid().ToString("N"));
 
@@ -44,9 +47,10 @@ public sealed class FirstStartSeedRepairTests : IDisposable
 
     /// <summary>The redone step fails twice after the count, and each try is a step that begins again.</summary>
     [Theory]
-    [InlineData(false, 4)]
-    [InlineData(true, 0)]
-    public async Task ARepairWhoseLogStepFailsTwiceKeepsItsFirstAnswerAsync(bool countedBeforeTheStep, long expectedStart)
+    [InlineData(false, 4, 3)]
+    [InlineData(true, 0, 0)]
+    public async Task ARepairWhoseLogStepFailsTwiceKeepsItsFirstAnswerAsync(
+        bool countedBeforeTheStep, long expectedStart, long expectedLaterStart)
     {
         Guid removalId = await StopInsideTheLogStepAsync(countedBeforeTheStep);
 
@@ -54,16 +58,16 @@ public sealed class FirstStartSeedRepairTests : IDisposable
             await OperationRepairTests.DispatchHarness.CreateAsync(_root, start: false);
         harness.State.SetLogSourcePositions("alpha", _counted);
         harness.RemovalRust.FailingPurges = 2;
-        List<long> starts = RecordStarts(harness);
+        List<long> starts = RecordStartsAfterTheCount(harness);
         await harness.Owner.StartAsync(CancellationToken.None);
         await harness.WaitForCompletedAsync(removalId);
 
-        Assert.Equal([expectedStart, expectedStart, expectedStart], starts);
+        Assert.Equal([expectedStart, expectedLaterStart, expectedLaterStart], starts);
     }
 
     /// <summary>The app stops inside the step before the count, and again inside the redone step after it.</summary>
     [Theory]
-    [InlineData(false, 4)]
+    [InlineData(false, 3)]
     [InlineData(true, 0)]
     public async Task ARepairStoppedTwiceKeepsItsFirstAnswerAsync(bool countedBeforeTheStep, long expectedStart)
     {
@@ -79,11 +83,27 @@ public sealed class FirstStartSeedRepairTests : IDisposable
 
         await using OperationRepairTests.DispatchHarness harness =
             await OperationRepairTests.DispatchHarness.CreateAsync(_root, start: false);
-        List<long> starts = RecordStarts(harness);
+        List<long> starts = RecordStartsAfterTheCount(harness);
         await harness.Owner.StartAsync(CancellationToken.None);
         await harness.WaitForCompletedAsync(removalId);
 
         Assert.Equal([expectedStart], starts);
+    }
+
+    /// <summary>A person resets the log to its beginning after the count, and the redone step begins after that.</summary>
+    [Fact]
+    public async Task ARedoneStepKeepsAResetToTheBeginningAsync()
+    {
+        Guid removalId = await StopInsideTheLogStepAsync(countedBeforeTheStep: false);
+
+        await using OperationRepairTests.DispatchHarness harness =
+            await OperationRepairTests.DispatchHarness.CreateAsync(_root, start: false);
+        harness.State.SetLogSourcePositions("alpha", new Dictionary<string, long> { ["access.log"] = 0 });
+        harness.State.SetLogPosition("alpha", 0);
+        await harness.Owner.StartAsync(CancellationToken.None);
+        await harness.WaitForCompletedAsync(removalId);
+
+        Assert.False(harness.State.IsLogStartUnset("alpha"), "the import no longer starts at the first line");
     }
 
     /// <summary>
@@ -137,6 +157,22 @@ public sealed class FirstStartSeedRepairTests : IDisposable
         {
             starts.Add(harness.State.GetLogSourcePositions("alpha").GetValueOrDefault("access.log"));
             return Task.FromResult(true);
+        };
+        return starts;
+    }
+
+    /// <summary>The same, where the live monitor counts a log that waits for its start line before it is read.</summary>
+    private static List<long> RecordStartsAfterTheCount(OperationRepairTests.DispatchHarness harness)
+    {
+        List<long> starts = RecordStarts(harness);
+        Func<ResolvedDatasource, Task<bool>> read = harness.Importer.OnRead;
+        harness.Importer.OnRead = datasource =>
+        {
+            if (harness.State.IsLogStartUnset("alpha"))
+            {
+                harness.State.SetLogSourcePositions("alpha", _countedAfterTheRewrite);
+            }
+            return read(datasource);
         };
         return starts;
     }

@@ -317,15 +317,17 @@ const EVICTION_MODE = 'src/hooks/useEvictionMode.ts';
  * @param {EventTarget} options.window The window the in-tab save event is raised on.
  * @param {object} options.api The `ApiService` the hook reads the settings from.
  * @param {boolean} options.mockMode Whether the app runs on generated data.
+ * @param {boolean} [options.isAdmin] Whether an account reads the page; false for a guest.
  * @returns {Function} `useEvictionMode`.
  */
-export const evictionModeHook = ({ hooks, hub, window, api, mockMode }) =>
+export const evictionModeHook = ({ hooks, hub, window, api, mockMode, isAdmin = true }) =>
   make(
     EVICTION_MODE,
     'useEvictionMode',
     withStubs(EVICTION_MODE, {
       ...hooks,
       useSignalR: () => hub,
+      useAuth: () => ({ isAdmin }),
       useMockMode: () => ({ mockMode }),
       useReconnectRefetch: make(EDGE_HOOK, 'useReconnectRefetch', hooks),
       ApiService: api,

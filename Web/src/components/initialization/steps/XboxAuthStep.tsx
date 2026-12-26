@@ -62,6 +62,7 @@ export const XboxAuthStep: React.FC<XboxAuthStepProps> = ({
         ? 'errors.integration.recovery'
         : null;
   const reason = reasonKey && t(reasonKey);
+  const blocked = state.canAuthenticate === false;
   useEffect(() => {
     setError(null);
   }, [identity]);
@@ -223,7 +224,26 @@ export const XboxAuthStep: React.FC<XboxAuthStepProps> = ({
         />
       )}
       {shownError && (
-        <Alert color="error" key={shownError.attempt}>
+        <Alert
+          color="error"
+          key={shownError.attempt}
+          action={
+            // The box that gives the reason alone also carries its Retry. The server's refusal comes before the
+            // status that turns signing in off, so its box keeps the button's room until then and does not grow.
+            !reason &&
+            (blocked || state.loginInUse) && (
+              <Button
+                variant="filled"
+                color="secondary"
+                size="sm"
+                className={blocked ? 'pointer-target-44' : 'pointer-target-44 invisible'}
+                onClick={() => void refreshStatus()}
+              >
+                {t('common.retry')}
+              </Button>
+            )
+          }
+        >
           {shownError.text}
         </Alert>
       )}

@@ -8,9 +8,10 @@ import { Button } from '@components/ui/Button';
 import LoadingSpinner from '@components/common/LoadingSpinner';
 import { Modal } from '@components/ui/Modal';
 import { HelpPopover, HelpSection, HelpNote, HelpDefinition } from '@components/ui/HelpPopover';
-import { DatasourceListItem } from '@components/ui/DatasourceListItem';
+import { DatasourceListItem, DatasourceListSkeleton } from '@components/ui/DatasourceListItem';
 import { Alert } from '@components/ui/Alert';
 import { ErrorBlock } from '@components/ui/ErrorBlock';
+import { HeldHeight } from '@components/ui/HeldHeight';
 import { Tooltip } from '@components/ui/Tooltip';
 import Badge from '@components/ui/Badge';
 import { SectionActionsMenu } from '@components/ui/SectionActionsMenu';
@@ -28,7 +29,7 @@ import { getChangeErrorMessage, getErrorMessage, isTimeoutError } from '@utils/e
 import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
 import { useOperationBusy } from '@/hooks/useOperationBusy';
 import { useReconnectRefetch } from '@/hooks/useReconnectRefetch';
-import { EmptyState, LoadingState } from '@components/ui/ManagerCard';
+import { EmptyState } from '@components/ui/ManagerCard';
 import { AccordionSection } from '@components/ui/AccordionSection';
 import { useAccordionGroupItem } from '@contexts/AccordionGroupContext';
 import { formatBytes, formatCount } from '@utils/formatters';
@@ -642,6 +643,26 @@ const DatasourcesManager: React.FC<DatasourcesManagerProps> = ({
     </SectionHeaderActions>
   );
 
+  const loadErrorBlock = loadError && (
+    <ErrorBlock
+      title={t('management.datasources.errors.loadFailed')}
+      message={loadError}
+      retryLabel={t('common.retry')}
+      onRetry={() => loadData()}
+    />
+  );
+  const loadingRows = (
+    <DatasourceListSkeleton
+      message={t('management.datasources.loadingDatasources')}
+      count={datasources.length}
+    />
+  );
+  const firstReadOut = loading && !loadError;
+  // The rows come from the config, so after a first read that failed they stand under its box and
+  // their settings can still be changed.
+  const rows = firstReadOut ? [] : datasources;
+  const holdsLoadingHeight = !firstReadOut && datasources.length === 0;
+
   return (
     <>
       <AccordionSection
@@ -652,24 +673,15 @@ const DatasourcesManager: React.FC<DatasourcesManagerProps> = ({
         onToggle={() => setIsExpanded((prev) => !prev)}
         badge={headerActions}
       >
-        {loading && !loadError ? (
-          <LoadingState message={t('management.datasources.loadingDatasources')} shape="rows" />
-        ) : (
-          <div className="space-y-3">
-            {loadError && (
-              <ErrorBlock
-                title={t('management.datasources.errors.loadFailed')}
-                message={loadError}
-                retryLabel={t('common.retry')}
-                onRetry={() => loadData()}
-              />
-            )}
+        <HeldHeight loading={holdsLoadingHeight ? loadingRows : null}>
+          <div className={rows.length > 0 ? 'space-y-3 flex-1' : undefined}>
+            {firstReadOut ? loadingRows : loadErrorBlock}
 
-            {datasources.length === 0 && !loadError && (
+            {!firstReadOut && !loadError && datasources.length === 0 && (
               <EmptyState variant="text" title={t('management.datasources.noActiveDatasources')} />
             )}
 
-            {datasources.map((ds: DatasourceInfo) => {
+            {rows.map((ds: DatasourceInfo) => {
               const position = getPositionForDatasource(ds.name);
               const isDatasourceExpanded = expandedDatasources.has(ds.name);
               const schemeOverride = ds.schemeOverride ?? 'auto';
@@ -943,7 +955,7 @@ const DatasourcesManager: React.FC<DatasourcesManagerProps> = ({
               );
             })}
           </div>
-        )}
+        </HeldHeight>
       </AccordionSection>
 
       {/* Reposition Log Modal */}

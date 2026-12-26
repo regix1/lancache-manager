@@ -1809,6 +1809,11 @@ test(
                 const bindings = {
                   ...shared,
                   useTranslation: () => ({ t }),
+                  SignInReason: make(
+                    'src/components/initialization/SignInReason.tsx',
+                    'SignInReason',
+                    { React, Button, useTranslation: () => ({ t }) }
+                  ),
                   useAuth: () => ({
                     authenticationEnabled: state !== 'shared',
                     authMode: 'authenticated',

@@ -3,8 +3,11 @@ import { useTranslation } from 'react-i18next';
 import { User, UserCheck } from 'lucide-react';
 
 import { Button } from '@components/ui/Button';
+import { ErrorBlock } from '@components/ui/ErrorBlock';
+import { HeldHeight } from '@components/ui/HeldHeight';
 import { SegmentedControl } from '@components/ui/SegmentedControl';
 import { HelpPopover, HelpSection, HelpNote, HelpDefinition } from '@components/ui/HelpPopover';
+import { SignInReason } from '@components/initialization/SignInReason';
 import { SteamAuthModal } from '@components/modals/auth/SteamAuthModal';
 import { useSteamAuthentication } from '@hooks/useSteamAuthentication';
 import { useSteamAuth } from '@contexts/useSteamAuth';
@@ -117,155 +120,167 @@ const SteamLoginManager: React.FC<SteamLoginManagerProps> = ({ mockMode, onError
         : null;
   const isAuthenticated = steamAuthMode === 'authenticated';
 
-  return (
-    <>
-      {/* An unread status reads as anonymous, so it is not drawn; the card shows the failure. */}
-      {loadError === null && (
-        <div className="steam-integration">
-          {reason && <p className="text-sm text-themed-secondary">{reason}</p>}
-          <div className="steam-integration__subhead">
-            <h4 className="mgmt-subhead caps-label">{t('management.steamAuth.sectionTitle')}</h4>
-            <HelpPopover position="left" width={320} aria-label={t('common.help')}>
-              <HelpSection title={t('management.steamAuth.help.authModes.title')} variant="subtle">
-                <HelpDefinition
-                  items={[
-                    {
-                      term: t('management.steamAuth.help.authModes.anonymous.term'),
-                      description: t('management.steamAuth.help.authModes.anonymous.description')
-                    },
-                    {
-                      term: t('management.steamAuth.help.authModes.accountLogin.term'),
-                      description: t('management.steamAuth.help.authModes.accountLogin.description')
-                    }
-                  ]}
-                />
-              </HelpSection>
+  const signIn = (
+    <div className="steam-integration">
+      {/* The box of a failed read gives its own reason. */}
+      {reason && loadError === null && (
+        <SignInReason
+          reason={reason}
+          onRetry={mockMode ? undefined : () => void refreshSteamAuth()}
+        />
+      )}
+      <div className="steam-integration__subhead">
+        <h4 className="mgmt-subhead caps-label">{t('management.steamAuth.sectionTitle')}</h4>
+        <HelpPopover position="left" width={320} aria-label={t('common.help')}>
+          <HelpSection title={t('management.steamAuth.help.authModes.title')} variant="subtle">
+            <HelpDefinition
+              items={[
+                {
+                  term: t('management.steamAuth.help.authModes.anonymous.term'),
+                  description: t('management.steamAuth.help.authModes.anonymous.description')
+                },
+                {
+                  term: t('management.steamAuth.help.authModes.accountLogin.term'),
+                  description: t('management.steamAuth.help.authModes.accountLogin.description')
+                }
+              ]}
+            />
+          </HelpSection>
 
-              <HelpSection
-                title={t('management.steamAuth.help.depotMapping.title')}
-                variant="subtle"
-              >
-                <HelpDefinition
-                  items={[
-                    {
-                      term: t('management.steamAuth.help.depotMapping.automatic.term'),
-                      description: t('management.steamAuth.help.depotMapping.automatic.description')
-                    },
-                    {
-                      term: t('management.steamAuth.help.depotMapping.manual.term'),
-                      description: t('management.steamAuth.help.depotMapping.manual.description')
-                    }
-                  ]}
-                />
-              </HelpSection>
+          <HelpSection title={t('management.steamAuth.help.depotMapping.title')} variant="subtle">
+            <HelpDefinition
+              items={[
+                {
+                  term: t('management.steamAuth.help.depotMapping.automatic.term'),
+                  description: t('management.steamAuth.help.depotMapping.automatic.description')
+                },
+                {
+                  term: t('management.steamAuth.help.depotMapping.manual.term'),
+                  description: t('management.steamAuth.help.depotMapping.manual.description')
+                }
+              ]}
+            />
+          </HelpSection>
 
-              <HelpNote type="warning">
-                {t('management.steamAuth.prefillWarning.description')}
-              </HelpNote>
+          <HelpNote type="warning">{t('management.steamAuth.prefillWarning.description')}</HelpNote>
 
-              <HelpNote type="info">{t('management.steamAuth.help.note')}</HelpNote>
-            </HelpPopover>
+          <HelpNote type="info">{t('management.steamAuth.help.note')}</HelpNote>
+        </HelpPopover>
+      </div>
+
+      <div className="mgmt-list">
+        <div className="mgmt-row">
+          <div
+            className={`icon-box icon-box--sm steam-integration__account-icon${
+              isAuthenticated ? ' steam-integration__account-icon--on' : ''
+            }`}
+          >
+            {isAuthenticated ? <UserCheck className="w-4 h-4" /> : <User className="w-4 h-4" />}
           </div>
-
-          <div className="mgmt-list">
-            <div className="mgmt-row">
-              <div
-                className={`icon-box icon-box--sm steam-integration__account-icon${
-                  isAuthenticated ? ' steam-integration__account-icon--on' : ''
-                }`}
-              >
-                {isAuthenticated ? <UserCheck className="w-4 h-4" /> : <User className="w-4 h-4" />}
-              </div>
-              <div className="mgmt-row__body">
-                <p className="mgmt-row__title">
-                  {isAuthenticated
-                    ? mockMode || authenticatedUsername === ''
-                      ? t('management.steamAuth.steamUser')
-                      : authenticatedUsername
-                    : t('management.steamAuth.status.anonymous')}
-                </p>
-                <p className="mgmt-row__meta">
-                  {isAuthenticated
-                    ? t('management.steamAuth.status.canAccessRestricted')
-                    : t('management.steamAuth.status.publicOnly')}
-                </p>
-              </div>
-              <div className="mgmt-row__actions steam-integration__pair">
-                {isAuthenticated || access?.canLogout || access?.ownershipReason ? (
-                  <>
-                    <Button
-                      onClick={() => {
-                        if (canSignIn) setShowAuthModal(true);
-                      }}
-                      variant="filled"
-                      color="primary"
-                      size="sm"
-                      disabled={loading || !canSignIn}
-                    >
-                      {t('management.steamAuth.signInAgain')}
-                    </Button>
-                    <Button
-                      onClick={handleSwitchToAnonymous}
-                      loading={loading}
-                      variant="filled"
-                      color="secondary"
-                      size="sm"
-                      disabled={!canManage || access?.canLogout !== true}
-                    >
-                      {t('management.steamAuth.logout')}
-                    </Button>
-                  </>
-                ) : (
-                  <Button
-                    onClick={() => {
-                      if (canSignIn) setShowAuthModal(true);
-                    }}
-                    variant="filled"
-                    color="primary"
-                    size="sm"
-                    disabled={loading || !canSignIn}
-                  >
-                    {t('management.steamAuth.accountLogin')}
-                  </Button>
-                )}
-              </div>
-            </div>
-
-            <div className="mgmt-row">
-              <div className="mgmt-row__body">
-                <p className="mgmt-row__title">
-                  {t('management.steamAuth.depotMappingAfterLogin')}
-                </p>
-                <p className="mgmt-row__meta">
-                  {autoStartPics
-                    ? t('management.steamAuth.autoRebuild')
-                    : t('management.steamAuth.manualRebuild')}
-                </p>
-              </div>
-              <div className="mgmt-row__actions">
-                <SegmentedControl
+          <div className="mgmt-row__body">
+            <p className="mgmt-row__title">
+              {isAuthenticated
+                ? mockMode || authenticatedUsername === ''
+                  ? t('management.steamAuth.steamUser')
+                  : authenticatedUsername
+                : t('management.steamAuth.status.anonymous')}
+            </p>
+            <p className="mgmt-row__meta">
+              {isAuthenticated
+                ? t('management.steamAuth.status.canAccessRestricted')
+                : t('management.steamAuth.status.publicOnly')}
+            </p>
+          </div>
+          <div className="mgmt-row__actions steam-integration__pair">
+            {isAuthenticated || access?.canLogout || access?.ownershipReason ? (
+              <>
+                <Button
+                  onClick={() => {
+                    if (canSignIn) setShowAuthModal(true);
+                  }}
+                  variant="filled"
+                  color="primary"
                   size="sm"
-                  fullWidth
-                  className="steam-integration__segments"
-                  value={autoStartPics ? 'automatic' : 'manual'}
-                  onChange={(value) => handleAutoStartPicsChange(value === 'automatic')}
-                  options={[
-                    {
-                      value: 'automatic',
-                      label: t('management.steamAuth.automatic'),
-                      disabled: loading || !canSignIn
-                    },
-                    {
-                      value: 'manual',
-                      label: t('management.steamAuth.manual'),
-                      disabled: loading || !canSignIn
-                    }
-                  ]}
-                />
-              </div>
-            </div>
+                  disabled={loading || !canSignIn}
+                >
+                  {t('management.steamAuth.signInAgain')}
+                </Button>
+                <Button
+                  onClick={handleSwitchToAnonymous}
+                  loading={loading}
+                  variant="filled"
+                  color="secondary"
+                  size="sm"
+                  disabled={!canManage || access?.canLogout !== true}
+                >
+                  {t('management.steamAuth.logout')}
+                </Button>
+              </>
+            ) : (
+              <Button
+                onClick={() => {
+                  if (canSignIn) setShowAuthModal(true);
+                }}
+                variant="filled"
+                color="primary"
+                size="sm"
+                disabled={loading || !canSignIn}
+              >
+                {t('management.steamAuth.accountLogin')}
+              </Button>
+            )}
           </div>
         </div>
+
+        <div className="mgmt-row">
+          <div className="mgmt-row__body">
+            <p className="mgmt-row__title">{t('management.steamAuth.depotMappingAfterLogin')}</p>
+            <p className="mgmt-row__meta">
+              {autoStartPics
+                ? t('management.steamAuth.autoRebuild')
+                : t('management.steamAuth.manualRebuild')}
+            </p>
+          </div>
+          <div className="mgmt-row__actions">
+            <SegmentedControl
+              size="sm"
+              fullWidth
+              className="steam-integration__segments"
+              value={autoStartPics ? 'automatic' : 'manual'}
+              onChange={(value) => handleAutoStartPicsChange(value === 'automatic')}
+              options={[
+                {
+                  value: 'automatic',
+                  label: t('management.steamAuth.automatic'),
+                  disabled: loading || !canSignIn
+                },
+                {
+                  value: 'manual',
+                  label: t('management.steamAuth.manual'),
+                  disabled: loading || !canSignIn
+                }
+              ]}
+            />
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+
+  return (
+    <>
+      {/* An unread status reads as anonymous, so its rows are not shown; they only hold the room. */}
+      {loadError === null ? (
+        signIn
+      ) : (
+        <HeldHeight loading={signIn}>
+          <ErrorBlock
+            title={t('management.sections.integrations.steamCard.loadError')}
+            message={loadError}
+            retryLabel={t('common.retry')}
+            onRetry={() => refreshSteamAuth()}
+          />
+        </HeldHeight>
       )}
 
       <SteamAuthModal
@@ -275,6 +290,7 @@ const SteamLoginManager: React.FC<SteamLoginManagerProps> = ({ mockMode, onError
         actions={actions}
         onCancelLogin={handleCancelLogin}
         loginDeadline={loginDeadline}
+        onRetry={state.canAuthenticate === false ? () => void refreshSteamAuth() : undefined}
       />
     </>
   );

@@ -1,5 +1,4 @@
 using LancacheManager.Infrastructure.Data;
-using LancacheManager.Models;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;

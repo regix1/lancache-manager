@@ -48,7 +48,7 @@ test('ThemeManager keeps loading up when a mount read ends before a reconnect re
           element.props.children === 'management.themes.refreshThemes'
       );
       return {
-        loadingState: elements.some((element) => element.type?.name === 'LoadingState'),
+        loadingState: elements.some((element) => element.props['aria-busy'] === 'true'),
         refreshDisabled: refreshItem?.props.disabled
       };
     };

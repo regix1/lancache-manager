@@ -268,8 +268,7 @@ public sealed class FreshInstallSeedOnSlowLogMountTests
         Assert.Equal(6, state.GetLogSourcePositions("alpha").GetValueOrDefault("access.log"));
 
         await monitor.RunAsync().WaitAsync(AnswerWindow);
-        using JsonDocument import = JsonDocument.Parse(await File.ReadAllTextAsync(startPositions, CancellationToken.None));
-        Assert.Equal(6, import.RootElement.GetProperty("sources").GetProperty("access.log").GetInt64());
+        Assert.Equal(6, await RemovalInTheRetryMinuteTests.ReadImportStartAsync(startPositions));
     }
 
     [Fact]

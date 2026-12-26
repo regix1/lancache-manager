@@ -124,19 +124,22 @@ export const CacheSizeProvider: React.FC<CacheSizeProviderProps> = ({ children }
 
   // Explicit and scheduled scans emit this only after the new result has been persisted.
   // Keep the global cache-size state current even when the management cache panel is unmounted.
+  // Admin-only: /cache/size 403s for guests, and this provider is global (mounted for every
+  // session), so a guest's page must not send it.
   useEffect(() => {
     const handleCacheScanComplete = () => {
-      void fetchCacheSize();
+      if (isAdmin) {
+        void fetchCacheSize();
+      }
     };
 
     on('CacheScanComplete', handleCacheScanComplete);
     return () => off('CacheScanComplete', handleCacheScanComplete);
-  }, [on, off, fetchCacheSize]);
+  }, [on, off, isAdmin, fetchCacheSize]);
 
   // A reconnect can swallow the CacheScanComplete of a scan that finished while the socket was
-  // down - resync the persisted size on a genuine reconnect. Admin-only: /cache/size 403s for
-  // guests, and this provider is global (mounted for every session), so a guest reconnect - or an
-  // admin->guest switch - must not fire it.
+  // down - resync the persisted size on a genuine reconnect. Admin-only, as above, so an
+  // admin->guest switch does not fire it either.
   useReconnectRefetch(isConnected, () => {
     if (isAdmin) {
       void fetchCacheSize();

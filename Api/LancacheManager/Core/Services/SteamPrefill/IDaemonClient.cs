@@ -213,7 +213,7 @@ public interface IDaemonClient : IDisposable
         => throw new NotSupportedException("This daemon client does not implement concurrency changes.");
 
     Task<DaemonOperationPage> GetOperationAsync(Guid runId, string daemonInstanceId, int offset = 0,
-        int limit = 100, CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default)
         => throw new NotSupportedException("This daemon client does not implement operation recovery.");
 
     /// <summary>

@@ -13,7 +13,8 @@ import {
   attemptAfterRefusal,
   isOwnSignInSaved,
   useEndedAttemptAccess,
-  useRunningSignInRefusal
+  useRunningSignInRefusal,
+  type SignInFailure
 } from './useEndedAttemptAccess';
 import {
   ENDING_STATUS_RETRIES,
@@ -152,7 +153,7 @@ export function useSteamLoginFlow(options: SteamLoginFlowOptions) {
   const [needsEmailCode, setNeedsEmailCode] = useState(false);
   const [waitingForMobileConfirmation, setWaitingForMobileConfirmation] = useState(false);
   const [useManualCode, setUseManualCode] = useState(false);
-  const [error, setError] = useState<{ text: string; key?: string } | null>(null);
+  const [error, setError] = useState<SignInFailure | null>(null);
   useRunningSignInRefusal(integrationAccess, error, setError);
   const [abortController, setAbortController] = useState<AbortController | null>(null);
   // When the phone-approval wait gives up, so the modal counts down the same window that will end
@@ -226,7 +227,7 @@ export function useSteamLoginFlow(options: SteamLoginFlowOptions) {
     askedUsername: string,
     final: boolean,
     sentCode: 'twoFactor' | 'email' | null,
-    unknownAttempt: { text: string; key?: string } = {
+    unknownAttempt: SignInFailure = {
       text: t('errors.integration.attemptExpired')
     }
   ): Promise<boolean | null> => {
@@ -247,7 +248,7 @@ export function useSteamLoginFlow(options: SteamLoginFlowOptions) {
       )
       .catch(() => null);
     if (identityRef.current !== identity || attemptRef.current !== askedAttempt) return false;
-    const endWithError = (failure: { text: string; key?: string }, undecided = false): false => {
+    const endWithError = (failure: SignInFailure, undecided = false): false => {
       resetAuthForm();
       if (!undecided) attemptEnded(askedAttempt);
       setError(failure);

@@ -61,7 +61,6 @@ export const ownPane = (themeDownload, ownThemeService = null) => {
     reloadOwedRef: { current: false },
     reloadPrefs: async () => undefined,
     setPrefs: shown.set,
-    setSavingField: () => undefined,
     ApiService: {
       getSessionPreferences: async () => ({ ...server.current }),
       updateSessionPreference: async (_id, key, value) => {

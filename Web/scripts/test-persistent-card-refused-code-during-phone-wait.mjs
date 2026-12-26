@@ -1,9 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import React from 'react';
-import { hookStore, turn } from './component-hooks.mjs';
-import { elementsIn, withStubs } from './component-tree.mjs';
-import { failedWith } from './failure-attempt.mjs';
+import { turn } from './component-hooks.mjs';
 import {
   challenge,
   codeDuringPhoneWait,
@@ -11,7 +8,8 @@ import {
   persistent,
   sendCode
 } from './login-hook-drivers.mjs';
-import { compileTree, make, MemoryStorage, moduleUrl } from './transpile-module.mjs';
+import { cardOn, SERVICE } from './scheduled-containers.mjs';
+import { MemoryStorage } from './transpile-module.mjs';
 
 /**
  * A scheduled-prefill Steam container signs in with the phone approval, and its daemon asks for a
@@ -20,101 +18,7 @@ import { compileTree, make, MemoryStorage, moduleUrl } from './transpile-module.
  * container's card behind it still shows the sign-in running and must not also say it failed.
  */
 
-const CARD =
-  'src/components/features/management/schedules/scheduled-prefill/ScheduledPrefillPersistentCard.tsx';
-const SIGN_IN_FAILED = 'common.errors.signInFailed';
 const CODE_REFUSED = 'modals.steamAuth.errors.codeRejected';
-const SERVICE = 'Steam';
-
-// The status rules are the shipped ones; the service icons they name draw nothing here.
-const icons = Object.fromEntries(
-  ['BlizzardIcon', 'EpicIcon', 'RiotIcon', 'SteamIcon', 'XboxIcon'].map((name) => [
-    `@components/ui/${name}`,
-    moduleUrl(`export const ${name} = () => null;`)
-  ])
-);
-const platformUi = await import(
-  await compileTree(
-    '../src/components/features/management/schedules/scheduled-prefill/scheduledPrefillPlatformUi.ts',
-    icons
-  )
-);
-const t = (key) => key;
-const noop = () => undefined;
-
-/** The container's card, drawn on the sign-in driver's store, as its dialog draws it. */
-const cardOn = (flow) => {
-  const store = hookStore();
-  const Card = make(
-    CARD,
-    'ScheduledPrefillPersistentCard',
-    withStubs(CARD, {
-      // The card draws with the automatic JSX runtime, so it imports no React of its own.
-      React,
-      ...store.hooks,
-      useTranslation: () => ({ t }),
-      useFormattedDateTime: () => '',
-      useCountdownTimer: () => 0,
-      formatTimeRemaining: () => '',
-      loginAttemptTimeoutMs: () => 600_000,
-      SCHEDULED_PREFILL_BUTTON_SIZE: 'sm',
-      SCHEDULED_PREFILL_PLATFORM_UI: platformUi.SCHEDULED_PREFILL_PLATFORM_UI,
-      getPersistentServiceId: platformUi.getPersistentServiceId,
-      getScheduledPrefillServiceStatus: platformUi.getScheduledPrefillServiceStatus,
-      getScheduledPrefillStatusFact: platformUi.getScheduledPrefillStatusFact,
-      isScheduledPrefillAnonymousService: platformUi.isScheduledPrefillAnonymousService,
-      getPersistentLoginFailure: flow.store.getPersistentLoginFailure,
-      isPersistentLoginIntegrationReuse: flow.store.isPersistentLoginIntegrationReuse,
-      usePersistentLoginCanceling: flow.store.usePersistentLoginCanceling,
-      usePersistentLoginStoreState: flow.store.usePersistentLoginStoreState,
-      getIntegrationReasonKey: (reason) => `errors.integration.${reason}`,
-      failedWith
-    })
-  );
-  // `loginDialogOpen` is what the container dialog passes while the sign-in dialog is over it; the
-  // two failures are the container dialog's last action failure and saved sign-in read failure.
-  return ({ loginDialogOpen = false, actionError, integrationLoginError } = {}) => {
-    // The dialog marks the account as signing in while its sign-in runs and was not dismissed.
-    const authenticating =
-      flow.store.hasActivePersistentLogin(SERVICE) &&
-      !flow.store.isPersistentLoginDismissed(SERVICE);
-    // React draws a component again at once when its draw sets its own state; the store does not,
-    // so the card is drawn twice and the second drawing is the one React would show.
-    const draw = () =>
-      store.draw(() =>
-        Card({
-          serviceKey: 'steam',
-          container: {
-            isRunning: true,
-            isAuthenticated: false,
-            activeRunCount: 0,
-            sessionId: 'session'
-          },
-          listLoaded: true,
-          listFailed: false,
-          loginDialogOpen,
-          actionError,
-          integrationLoginError,
-          authenticating,
-          onStart: noop,
-          onStop: noop,
-          onLogout: noop,
-          onLogin: noop
-        })
-      );
-    draw();
-    const drawn = elementsIn(draw());
-    return {
-      authenticating,
-      failedAlerts: drawn.filter(
-        (element) => element.type.name === 'Alert' && element.props.title === SIGN_IN_FAILED
-      ),
-      untitledAlerts: drawn.filter(
-        (element) => element.type.name === 'Alert' && element.props.title === undefined
-      )
-    };
-  };
-};
 
 test('a code refused beside the phone approval leaves the container card showing the sign-in still running', async () => {
   const flow = await persistent(new MemoryStorage(), SERVICE);

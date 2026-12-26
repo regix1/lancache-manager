@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { Button } from '@components/ui/Button';
 import { Alert } from '@components/ui/Alert';
 import { Tooltip } from '@components/ui/Tooltip';
+import { SignInReason } from '@components/initialization/SignInReason';
 import LoadingSpinner from '@components/common/LoadingSpinner';
 import StatusDot from '@components/common/StatusDot';
 import { formatTimeRemaining } from '@components/features/prefill/types';
@@ -45,7 +46,8 @@ export function ScheduledPrefillPersistentCard({
   integrationLoginAvailabilityLoading = false,
   action = null,
   onStart,
-  onLogin
+  onLogin,
+  onReadSavedLogin
 }: ScheduledPrefillPersistentCardProps) {
   const { t } = useTranslation();
   const baseKey = 'management.schedules.services.scheduledPrefill.config';
@@ -60,7 +62,7 @@ export function ScheduledPrefillPersistentCard({
 
   const loginState = usePersistentLoginStoreState(serviceId);
   const loginCanceling = usePersistentLoginCanceling(serviceId);
-  const loginError = isAnonymous ? null : loginState.error;
+  const loginError = isAnonymous || loginState.error === null ? null : loginState.error.text;
 
   const status = getScheduledPrefillServiceStatus(serviceKey, {
     container,
@@ -116,8 +118,16 @@ export function ScheduledPrefillPersistentCard({
   const loginDisabled =
     disabled || actionPending || loginDialogOpen || loginCanceling || savedLoginInProgress;
 
+  // A sign-in or sign-out of the saved login ends by itself, so the card says so and offers Retry.
+  const savedLoginInUse =
+    integrationLoginAvailability?.available === false &&
+    (integrationLoginAvailability.reason === 'login-in-progress' ||
+      integrationLoginAvailability.reason === 'release-in-progress')
+      ? integrationLoginAvailability.reason
+      : null;
   const savedLoginHint = (() => {
     if (integrationLoginAvailabilityLoading) return t(`${containersKey}.savedLoginChecking`);
+    if (savedLoginInUse !== null) return null;
     if (integrationLoginAvailability?.available && integrationLoginAvailability.account?.trim()) {
       return t(`${containersKey}.savedLoginAvailable`, {
         account: integrationLoginAvailability.account
@@ -212,7 +222,22 @@ export function ScheduledPrefillPersistentCard({
           </h3>
           {actionErrorAlert}
           {integrationLoginError && (
-            <Alert key={integrationLoginError.attempt} color="error">
+            <Alert
+              key={integrationLoginError.attempt}
+              color="error"
+              action={
+                <Button
+                  variant="filled"
+                  color="secondary"
+                  size="sm"
+                  className="pointer-target-44"
+                  onClick={onReadSavedLogin}
+                  loading={integrationLoginAvailabilityLoading}
+                >
+                  {t('common.retry')}
+                </Button>
+              }
+            >
               {t(`${baseKey}.summaryError`, { error: integrationLoginError.text })}
             </Alert>
           )}
@@ -290,8 +315,10 @@ export function ScheduledPrefillPersistentCard({
                 className="scheduled-prefill-persistent-card__login-help"
               >
                 <span
-                  tabIndex={!disabled && reuseIntegrationDisabled ? 0 : undefined}
-                  aria-label={savedLoginHint}
+                  tabIndex={
+                    !disabled && reuseIntegrationDisabled && savedLoginHint !== null ? 0 : undefined
+                  }
+                  aria-label={savedLoginHint ?? undefined}
                 >
                   <Button
                     type="button"
@@ -305,6 +332,12 @@ export function ScheduledPrefillPersistentCard({
                 </span>
               </Tooltip>
             </div>
+          )}
+          {needsLogin && savedLoginInUse !== null && (
+            <SignInReason
+              reason={t(getIntegrationReasonKey(savedLoginInUse))}
+              onRetry={disabled ? undefined : onReadSavedLogin}
+            />
           )}
 
           {(status.account === 'loggedIn' || status.account === 'loggingOut') && container && (

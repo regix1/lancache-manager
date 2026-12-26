@@ -212,8 +212,7 @@ test(
           status: 'completed',
           message: 'done',
           entriesProcessed: 500,
-          linesProcessed: 500,
-          cancelled: false
+          linesProcessed: 500
         });
         await nextBatch;
         await nextBatchResponse;

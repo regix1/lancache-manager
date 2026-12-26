@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { makeStub } from './count-dialog-harness.mjs';
 import { SLACK_PX } from './live-refetch-harness.mjs';
 import { deferred } from './login-hook-drivers.mjs';
-import { answerGet, openTab } from './tab-page.mjs';
+import { answerGet, managementCard, openTab } from './tab-page.mjs';
 import { browserTest, settle, translator } from './transpile-module.mjs';
 
 /**
@@ -54,9 +54,7 @@ for (const [name, answer] of Object.entries(EMPTY_ANSWERS))
           )
         });
         try {
-          const card = page.locator('.group.themed-border-radius', {
-            has: page.getByText(t('management.gameDetection.title'), { exact: true })
-          });
+          const card = managementCard(page, 'management.gameDetection.title');
           const heights = {};
           const measure = async (state, shown) => {
             await shown.first().waitFor();

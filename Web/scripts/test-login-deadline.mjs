@@ -83,7 +83,10 @@ test('a refused persistent sign-in ends a waiting submit with its refusal, not t
     await new Promise((resolve) => setImmediate(resolve));
     flow.handlers.get('session:Steam')(endedSession(refusedEnding(7)));
     assert.equal(await submitted, false);
-    assert.equal(flow.store.getPersistentLoginState('Steam').error, 'prefill.auth.signInRefused');
+    assert.equal(
+      flow.store.getPersistentLoginState('Steam').error?.text,
+      'prefill.auth.signInRefused'
+    );
   } finally {
     flow?.close();
     time.restore();
@@ -101,7 +104,7 @@ test('a pushed refusal resets the persistent sign-in and a retry starts a new on
     const state = flow.store.getPersistentLoginState('Steam');
     assert.equal(state.pendingChallenge, null);
     assert.equal(state.loginDeadline, null);
-    assert.equal(state.error, 'prefill.auth.signInRefused');
+    assert.equal(state.error?.text, 'prefill.auth.signInRefused');
     await flow.render().actions.start();
     assert.equal(flow.calls.filter(([name]) => name === 'start').length, 2);
   } finally {
@@ -135,7 +138,7 @@ test('a pushed refusal ends a persistent sign-in restored after a page reload', 
     flow.handlers.get('session:Steam')(endedSession(refusedEnding(7)));
     const state = flow.store.getPersistentLoginState('Steam');
     assert.equal(state.pendingChallenge, null);
-    assert.equal(state.error, 'prefill.auth.signInRefused');
+    assert.equal(state.error?.text, 'prefill.auth.signInRefused');
   } finally {
     flow?.close();
     time.restore();
@@ -315,7 +318,7 @@ test('a persistent sign-in reads its challenge once when the socket comes back',
     );
     const state = flow.store.getPersistentLoginState('Steam');
     assert.equal(state.pendingChallenge, null);
-    assert.equal(state.error, 'prefill.auth.signInRefused');
+    assert.equal(state.error?.text, 'prefill.auth.signInRefused');
   } finally {
     flow?.close();
     time.restore();
@@ -337,7 +340,7 @@ test('a pushed ending carries its context into the container card message', asyn
         context: { host: 'api.epicgames.dev' }
       })
     );
-    const error = flow.store.getPersistentLoginState('Steam').error;
+    const error = flow.store.getPersistentLoginState('Steam').error?.text;
     assert.equal(error, 'errors.http.hostUnreachable:api.epicgames.dev');
     assert.equal(error.includes('{{'), false);
   } finally {
@@ -365,7 +368,7 @@ test('a reread ending after a reconnect carries its context into the container c
     });
     flow.reconnect();
     await new Promise((resolve) => setImmediate(resolve));
-    const error = flow.store.getPersistentLoginState('Steam').error;
+    const error = flow.store.getPersistentLoginState('Steam').error?.text;
     assert.equal(error, 'errors.http.hostUnreachable:api.epicgames.dev');
     assert.equal(error.includes('{{'), false);
   } finally {
@@ -559,7 +562,7 @@ for (const [service, duration] of [
       assert.equal(storage.getItem(`persistent-login-deadline:${service}`), null);
       assert.equal([...time.timers.values()][0].at, started + duration);
       await time.advance(duration - 90000);
-      assert.equal(flow.store.getPersistentLoginState(service).error, messages.timedOut);
+      assert.equal(flow.store.getPersistentLoginState(service).error?.text, messages.timedOut);
       assert.equal(storage.getItem(`persistent-login-deadline:${service}`), null);
       assert.equal(flow.calls.filter(([name]) => name === 'cancel').length, 1);
     } finally {
@@ -609,7 +612,7 @@ for (const record of [
       if (record === 'different-challenge') flow.reply = { ...flow.reply, operationId: undefined };
       assert.equal(await flow.restore(), 'unavailable');
       const state = flow.store.getPersistentLoginState('Steam');
-      assert.equal(state.error, messages.noResult);
+      assert.equal(state.error?.text, messages.noResult);
       assert.equal(state.loginDeadline, null);
       assert.equal(state.sessionId, 'session');
       assert.equal(state.pendingChallenge.challengeId, 'first');
@@ -834,7 +837,7 @@ test('a sign-in the person asked for keeps its prompt open when it fails before 
     await flow.start();
 
     const failed = flow.store.getPersistentLoginState('Steam');
-    assert.equal(failed.error, 'daemon unreachable');
+    assert.equal(failed.error?.text, 'daemon unreachable');
     assert.equal(failed.loading, false);
     assert.equal(failed.pendingChallenge, null);
     assert.equal(flow.reveal(), true, 'the failure shows in the open prompt instead of closing it');
@@ -857,10 +860,6 @@ test('a retry keeps the failed attempt error and its Retry until the service ask
     await flow.start();
     assert.deepEqual(flow.view(), { opened: true, retrying: true, error: 'daemon unreachable' });
 
-    // Retry resets the attempt before the new one starts, the way the card's Log in does.
-    flow.store.resetPersistentLoginState('Steam');
-    assert.deepEqual(flow.view(), { opened: true, retrying: true, error: 'daemon unreachable' });
-
     let release;
     flow.startReply = () =>
       new Promise((resolve) => {
@@ -873,6 +872,42 @@ test('a retry keeps the failed attempt error and its Retry until the service ask
     release(flow.reply);
     await pending;
     assert.deepEqual(flow.view(), { opened: true, retrying: false, error: null });
+  } finally {
+    flow?.close();
+    time.restore();
+  }
+});
+
+test('the prompt drops the text that another sign-in runs once that sign-in has ended, and a retry does not bring it back', async () => {
+  const time = clock();
+  let flow;
+  try {
+    flow = await persistent(new MemoryStorage());
+    flow.store.requestPersistentLoginAttempt('Steam');
+    flow.reveal();
+    const stageKey = 'errors.prefill.loginInProgress';
+    flow.startReply = async () => {
+      throw new ApiError(409, { error: stageKey, stageKey });
+    };
+    await flow.start();
+    const other = { id: 'session', loginAttempt: 8 };
+    flow.handlers.get('session:Steam')({ ...other, authState: 'LoggingIn' });
+    const running = flow.view();
+    assert.equal(running.opened, true);
+    assert.notEqual(running.error, null, 'the reason left while the other sign-in ran');
+
+    flow.handlers.get('session:Steam')({ ...other, authState: 'NotAuthenticated' });
+    assert.deepEqual(flow.view(), { opened: true, retrying: true, error: null });
+
+    let release;
+    flow.startReply = () =>
+      new Promise((resolve) => {
+        release = resolve;
+      });
+    const pending = flow.start();
+    assert.deepEqual(flow.view(), { opened: true, retrying: true, error: null });
+    release(flow.reply);
+    await pending;
   } finally {
     flow?.close();
     time.restore();
@@ -892,7 +927,7 @@ test('a saved-login attempt that fails before any challenge keeps its prompt clo
     };
     await flow.render().actions.start();
 
-    assert.equal(flow.store.getPersistentLoginState('Steam').error, 'saved login rejected');
+    assert.equal(flow.store.getPersistentLoginState('Steam').error?.text, 'saved login rejected');
     assert.equal(flow.reveal(), false, 'a saved login reports on the card, not in a prompt');
   } finally {
     flow?.close();
@@ -995,7 +1030,7 @@ for (const resend of ['push', 'reconnect']) {
       await flow.start();
       for (let tick = 0; tick < 10; tick++) await Promise.resolve();
       const state = flow.store.getPersistentLoginState('Steam');
-      assert.equal(state.error, 'prefill.auth.errors.confirmationSendFailed');
+      assert.equal(state.error?.text, 'prefill.auth.errors.confirmationSendFailed');
       assert.equal(state.pendingChallenge.challengeId, `approval-${resend}`);
 
       flow.provide = async () => undefined;
@@ -1048,7 +1083,7 @@ for (const earlier of ['sent once', 'resent after a failure']) {
         await flow.start();
         for (let tick = 0; tick < 10; tick++) await Promise.resolve();
         assert.equal(
-          flow.store.getPersistentLoginState('Steam').error,
+          flow.store.getPersistentLoginState('Steam').error?.text,
           'prefill.auth.errors.confirmationSendFailed'
         );
         flow.provide = async () => {
@@ -1067,13 +1102,13 @@ for (const earlier of ['sent once', 'resent after a failure']) {
         await flow.start();
         assert.equal(await flow.render().actions.submit('confirm'), false);
       }
-      assert.equal(flow.store.getPersistentLoginState('Steam').error, 'refused');
+      assert.equal(flow.store.getPersistentLoginState('Steam').error?.text, 'refused');
 
       acknowledgment.resolve();
       for (let tick = 0; tick < 10; tick++) await Promise.resolve();
       // The acknowledgment wrote no error of its own since that failure, so the failure stays on screen.
       const state = flow.store.getPersistentLoginState('Steam');
-      assert.equal(state.error, 'refused');
+      assert.equal(state.error?.text, 'refused');
       assert.equal(state.pendingChallenge.challengeId, `approval-${earlier}`);
       assert.equal(flow.store.getPersistentLoginFailure(state), 'refused');
       assert.equal(flow.view().error, 'refused');
@@ -1128,7 +1163,7 @@ test('matching past persistent record times out exactly once and never becomes u
     );
     flow = await persistent(storage);
     assert.equal(await flow.restore(), 'unavailable');
-    assert.equal(flow.store.getPersistentLoginState('Steam').error, messages.timedOut);
+    assert.equal(flow.store.getPersistentLoginState('Steam').error?.text, messages.timedOut);
     assert.equal(flow.calls.filter(([name]) => name === 'cancel').length, 1);
     assert.equal(storage.getItem('persistent-login-deadline:Steam'), null);
     await time.advance(1);
@@ -1259,7 +1294,7 @@ test('a failed server cancel after the prompt closes leaves the not-canceled err
     reject();
     await ending;
     assert.equal(
-      flow.store.getPersistentLoginState('Steam').error,
+      flow.store.getPersistentLoginState('Steam').error?.text,
       'prefill.persistent.loginNotCanceled'
     );
     // The red text shows, but the account does not read "Login failed".
@@ -1294,7 +1329,7 @@ for (const [refusal, shown] of [
         throw refusal;
       };
       await flow.render().actions.cancel();
-      assert.equal(flow.store.getPersistentLoginState('Steam').error, shown);
+      assert.equal(flow.store.getPersistentLoginState('Steam').error?.text, shown);
       assert.equal(flow.store.getPersistentLoginState('Steam').endReason, 'cancelFailed');
     } finally {
       flow?.close();
@@ -1568,7 +1603,7 @@ for (const [stageKey, shown] of [
       };
       flow.store.setPersistentLoginStartSessionId('Steam', 'session');
       await flow.render().actions.start();
-      assert.equal(flow.store.getPersistentLoginState('Steam').error, shown);
+      assert.equal(flow.store.getPersistentLoginState('Steam').error?.text, shown);
     } finally {
       flow?.close();
       time.restore();
@@ -1694,7 +1729,7 @@ test('initially blocked storage refuses a persistent lifetime and login request'
     await flow.start();
     await time.advance(100000);
     assert.equal(flow.store.getPersistentLoginState('Steam').loginDeadline, null);
-    assert.equal(flow.store.getPersistentLoginState('Steam').error, messages.noResult);
+    assert.equal(flow.store.getPersistentLoginState('Steam').error?.text, messages.noResult);
     assert.equal(flow.calls.filter(([name]) => name === 'start').length, 0);
     flow.depart();
     time.timers.clear();
@@ -1826,7 +1861,7 @@ test('failed removal refuses restore and fresh start until the original snapshot
     assert.equal(backing.getItem(key), saved);
     flow.store.resetPersistentLoginState('Steam');
     await flow.start();
-    assert.equal(flow.store.getPersistentLoginState('Steam').error, messages.noResult);
+    assert.equal(flow.store.getPersistentLoginState('Steam').error?.text, messages.noResult);
     assert.equal(flow.calls.filter(([name]) => name === 'start').length, 0);
     assert.equal(backing.getItem(key), saved);
     blocked = false;
@@ -1910,12 +1945,12 @@ for (const mode of ['resume', 'elapsed', 'remove-failed'])
         flow.show();
         assert.equal(backing.getItem(key), null);
       } else if (mode === 'elapsed') {
-        assert.equal(flow.store.getPersistentLoginState('Steam').error, messages.timedOut);
+        assert.equal(flow.store.getPersistentLoginState('Steam').error?.text, messages.timedOut);
         flow.show();
         assert.equal(flow.calls.filter(([name]) => name === 'cancel').length, 1);
         assert.equal(backing.getItem(key), null);
       } else {
-        assert.equal(flow.store.getPersistentLoginState('Steam').error, messages.noResult);
+        assert.equal(flow.store.getPersistentLoginState('Steam').error?.text, messages.noResult);
         assert.equal(flow.store.getPersistentLoginState('Steam').loginDeadline, null);
         assert.equal(await flow.render().actions.submit('credential'), false);
         assert.equal(backing.getItem(key), saved);
@@ -1956,7 +1991,7 @@ for (const mode of ['abrupt', 'legacy'])
         );
       flow = await persistent(storage);
       assert.equal(await flow.restore(), 'unavailable');
-      assert.equal(flow.store.getPersistentLoginState('Steam').error, messages.noResult);
+      assert.equal(flow.store.getPersistentLoginState('Steam').error?.text, messages.noResult);
       assert.equal(flow.store.getPersistentLoginState('Steam').loginDeadline, null);
       assert.deepEqual(
         flow.calls.map(([name]) => name),
@@ -2130,7 +2165,7 @@ for (const service of ['Steam', 'Epic', 'Xbox']) {
         held.reject(refusal);
         await turn();
         const state = flow.store.getPersistentLoginState(service);
-        assert.equal(state.error, expected);
+        assert.equal(state.error?.text, expected);
         assert.equal(state.endReason, 'cancelFailed');
         assert.equal(state.dismissed, false);
         assert.equal(flow.render().state.username, 'typed-after-cancel');
@@ -2328,7 +2363,7 @@ test('D5 Epic empty code shows authCodeRequired and sends no request', async () 
       flow.calls.length = 0;
       assert.equal(await container.render().actions.handleAuthenticate(), false);
       assert.equal(
-        flow.store.getPersistentLoginState('Epic').error,
+        flow.store.getPersistentLoginState('Epic').error?.text,
         'prefill.auth.errors.authCodeRequired'
       );
       assert.equal(flow.calls.filter(([name]) => name === 'submit').length, 0);
@@ -2353,7 +2388,7 @@ test('D6 failed phone confirm shows confirmationSendFailed and resends on next p
     await flow.start();
     await turn();
     assert.equal(
-      flow.store.getPersistentLoginState('Steam').error,
+      flow.store.getPersistentLoginState('Steam').error?.text,
       'prefill.auth.errors.confirmationSendFailed'
     );
     flow.handlers.get('challenge:Steam')({ sessionId: 'session', challenge: flow.reply });

@@ -80,27 +80,24 @@ const heldReads = () => {
   return { start, next, count: () => out.length };
 };
 
-/** The `{condition && (<ErrorBlock ... />)}` expressions in `path` whose text holds `contains`. */
+/** The `condition && (<ErrorBlock ... />)` expressions in `path` whose text holds `contains`. */
 const errorBoxExpressions = (path, contains) => {
   const source = parseSource(path, typescript.ScriptKind.TSX);
   const unwrap = (node) =>
     typescript.isParenthesizedExpression(node) ? unwrap(node.expression) : node;
   const found = [];
   const visit = (node) => {
-    if (typescript.isJsxExpression(node) && node.expression) {
-      const expression = unwrap(node.expression);
+    if (
+      typescript.isBinaryExpression(node) &&
+      node.operatorToken.kind === typescript.SyntaxKind.AmpersandAmpersandToken
+    ) {
+      const element = unwrap(node.right);
       if (
-        typescript.isBinaryExpression(expression) &&
-        expression.operatorToken.kind === typescript.SyntaxKind.AmpersandAmpersandToken
-      ) {
-        const element = unwrap(expression.right);
-        if (
-          typescript.isJsxSelfClosingElement(element) &&
-          element.tagName.getText(source) === 'ErrorBlock' &&
-          element.getText(source).includes(contains)
-        )
-          found.push(expression.getText(source));
-      }
+        typescript.isJsxSelfClosingElement(element) &&
+        element.tagName.getText(source) === 'ErrorBlock' &&
+        element.getText(source).includes(contains)
+      )
+        found.push(node.getText(source));
     }
     typescript.forEachChild(node, visit);
   };
@@ -170,7 +167,9 @@ const mountGameCache = () => {
       drawLifted(box, {
         ...state,
         setInitialLoadRetry: setter('initialLoadRetry'),
-        hasBodyContent: false,
+        hasBodyContent: true,
+        hasResults: false,
+        cacheExist: true,
         t,
         ErrorBlock: block.ErrorBlock
       })

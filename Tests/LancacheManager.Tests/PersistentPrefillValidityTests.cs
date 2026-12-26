@@ -3,11 +3,12 @@ using System.Text.Json;
 using LancacheManager.Controllers;
 using LancacheManager.Core.Services;
 using LancacheManager.Core.Services.SteamPrefill;
-using LancacheManager.Infrastructure.Services.ScheduledPrefill;
+using LancacheManager.Infrastructure.Data;
 using LancacheManager.Middleware;
 using LancacheManager.Models;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -51,7 +52,7 @@ public sealed partial class PrefillContainerOrchestrationTests
     [Fact]
     public async Task ListRouteAsksEveryContainerBeforeOneAnswersAndKeepsTheirOrderAsync()
     {
-        var (_, database) = NewDatabase();
+        (_, IDbContextFactory<AppDbContext> database) = NewDatabase();
         var sessions = new PrefillSessionService(database, NullLogger<PrefillSessionService>.Instance);
         DaemonDeps deps = MakeDeps(database, sessions, Config(PersistenceMode.FullPersistence, steamEnabled: true));
         using var daemon = new TestSteamDaemon(deps, new RecordingContainerGateway());

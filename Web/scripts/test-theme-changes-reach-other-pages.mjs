@@ -255,13 +255,17 @@ test('an edit of a theme whose file name has a space reaches other pages by its 
   });
 });
 
-test('a repaint that fails is reported once, unless a newer one replaced it', async () => {
-  for (const response of [bareAnswer(503), bareAnswer(404)]) {
+test('a repaint that fails is reported once, unless the theme was deleted or a newer one replaced it', async () => {
+  for (const [response, messages] of [
+    [bareAnswer(503), ['management.themes.notifications.updateFailed']],
+    [reply(200, 'not a theme'), ['management.themes.notifications.updateFailed']],
+    [bareAnswer(404), []]
+  ]) {
     await onDashboard('mine', async (page) => {
       await page.edit();
       await page.answer(0, response);
       assert.deepEqual(page.painted, []);
-      assert.deepEqual(page.messages, ['management.themes.notifications.updateFailed']);
+      assert.deepEqual(page.messages, messages);
     });
     await onDashboard('mine', async (page) => {
       await page.edit();

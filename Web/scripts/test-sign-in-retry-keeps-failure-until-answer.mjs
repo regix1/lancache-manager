@@ -521,7 +521,7 @@ test('the open-tab clock ending a sign-in never publishes an empty failure befor
     // The cancel goes out inside the ending, between its reset and the clock's own failure.
     const seen = [];
     flow.cancel = async () => {
-      seen.push(flow.store.getPersistentLoginState('Steam').error);
+      seen.push(flow.store.getPersistentLoginState('Steam').error?.text);
       return true;
     };
     flow.store.armPersistentLoginTimeout('Steam', Date.now() - 1, messages);

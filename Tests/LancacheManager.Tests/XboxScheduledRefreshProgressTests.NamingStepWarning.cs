@@ -1,6 +1,5 @@
 using LancacheManager.Core.Services.Xbox;
 using LancacheManager.Infrastructure.Data;
-using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Models;
 using Microsoft.EntityFrameworkCore;
 
@@ -25,7 +24,7 @@ public partial class XboxScheduledRefreshProgressTests
         };
         using var harness = await NewNamingPassHarnessAsync(database, auth);
 
-        await harness.Service.StartLoginAsync(null, caller: new IntegrationCaller(Guid.NewGuid(), Guid.NewGuid(), true));
+        await harness.Service.StartLoginAsync(caller: new IntegrationCaller(Guid.NewGuid(), Guid.NewGuid(), true));
         await harness.Notifications.TerminalRecorded.Task.WaitAsync(TimeSpan.FromSeconds(30));
         await WaitForAsync(() => !harness.Service.GetAuthStatus().LoginInProgress);
 
@@ -69,7 +68,7 @@ public partial class XboxScheduledRefreshProgressTests
         using var catalog = new StubCatalogHandler(CatalogWithoutBanners);
         using var harness = new Harness(catalog, auth);
 
-        await harness.Service.StartLoginAsync(null, caller: new IntegrationCaller(Guid.NewGuid(), Guid.NewGuid(), true));
+        await harness.Service.StartLoginAsync(caller: new IntegrationCaller(Guid.NewGuid(), Guid.NewGuid(), true));
         await harness.Notifications.TerminalRecorded.Task.WaitAsync(TimeSpan.FromSeconds(30));
 
         OperationRun run = Assert.Single(harness.Tracker.GetRuns().Runs);
@@ -98,7 +97,7 @@ public partial class XboxScheduledRefreshProgressTests
             await hold.XboxGameMappings.ExecuteUpdateAsync(setters => setters.SetProperty(m => m.ImageUrl, "//store-images.example.test/held.jpg"));
         }
 
-        await harness.Service.StartLoginAsync(null, caller: new IntegrationCaller(Guid.NewGuid(), Guid.NewGuid(), true));
+        await harness.Service.StartLoginAsync(caller: new IntegrationCaller(Guid.NewGuid(), Guid.NewGuid(), true));
         await harness.Notifications.TerminalRecorded.Task.WaitAsync(TimeSpan.FromSeconds(30));
         await WaitForAsync(() => !harness.Service.GetAuthStatus().LoginInProgress);
         Assert.True(harness.Service.IsAuthenticated, "the sign-in did not complete, so the refresh below would run signed out and send no progress");

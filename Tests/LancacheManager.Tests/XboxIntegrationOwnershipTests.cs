@@ -4,7 +4,6 @@ using System.Text;
 using LancacheManager.Core.Services;
 using LancacheManager.Core.Services.Xbox;
 using LancacheManager.Hubs;
-using LancacheManager.Infrastructure.Services;
 using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Middleware;
 using LancacheManager.Models;
@@ -28,7 +27,7 @@ public partial class XboxScheduledRefreshProgressTests
             harness.AuthStorage.SaveAuthData(new XboxAuthData { OwnerAccountId = owner.AccountId, RefreshToken = usable ? "original" : null });
             var path = Path.Combine(harness.AuthStorage.GetAuthDirectory(), "credentials.json");
             var before = File.ReadAllBytes(path);
-            await Assert.ThrowsAsync<ForbiddenException>(() => harness.Service.StartLoginAsync(null, caller: other, recover: true));
+            await Assert.ThrowsAsync<ForbiddenException>(() => harness.Service.StartLoginAsync(caller: other, recover: true));
             await Assert.ThrowsAsync<ForbiddenException>(() => harness.Service.LogoutAsync(other));
             Assert.Equal("owned-by-another-account", harness.Service.GetAuthStatus(other).OwnershipReason);
             Assert.False(harness.Service.GetAuthStatus().LoginInProgress);
@@ -43,11 +42,11 @@ public partial class XboxScheduledRefreshProgressTests
             using var auth = new StubDeviceCodeHandler();
             using var harness = new Harness(authHandler: auth);
             var owner = new IntegrationCaller(Guid.NewGuid(), Guid.NewGuid(), true);
-            var start = await harness.Service.StartLoginAsync(null, caller: owner);
+            var start = await harness.Service.StartLoginAsync(caller: owner);
             var other = owner with { SessionId = Guid.NewGuid() };
             Assert.Throws<ForbiddenException>(() => harness.Service.CancelLogin(other, start.AttemptId));
             Assert.Throws<ConflictException>(() => harness.Service.CancelLogin(owner, null));
-            await Assert.ThrowsAsync<ConflictException>(() => harness.Service.StartLoginAsync(null, caller: other));
+            await Assert.ThrowsAsync<ConflictException>(() => harness.Service.StartLoginAsync(caller: other));
             Assert.Equal(start.AttemptId, harness.Service.GetAuthStatus(owner).AttemptId);
             Assert.Equal(1, auth.DeviceRequests);
             harness.Service.CancelLogin(owner, start.AttemptId);
@@ -71,10 +70,10 @@ public partial class XboxScheduledRefreshProgressTests
                 OwnerAccountId = owner.AccountId, RefreshToken = "original",
                 DeviceKeyPkcs8 = signer.ExportPkcs8Base64()
             });
-            var first = await harness.Service.StartLoginAsync(null, caller: owner);
+            var first = await harness.Service.StartLoginAsync(caller: owner);
             await auth.FirstHarvestReached.WaitAsync(TimeSpan.FromSeconds(10));
             harness.Service.CancelLogin(owner, first.AttemptId);
-            var next = await harness.Service.StartLoginAsync(null, caller: owner);
+            var next = await harness.Service.StartLoginAsync(caller: owner);
             Assert.Throws<ConflictException>(() => harness.Service.CancelLogin(owner, first.AttemptId));
             Assert.Equal(next.AttemptId, harness.Service.GetAuthStatus(owner).AttemptId);
             Assert.Equal("original", harness.AuthStorage.GetAuthData().RefreshToken);
@@ -194,7 +193,7 @@ public partial class XboxScheduledRefreshProgressTests
             var cancellation = new OperationCancellationService(harness.Tracker,
                 new ProcessManager(NullLogger<ProcessManager>.Instance), OperationConflictTestServices.Owner,
                 NullLogger<OperationCancellationService>.Instance);
-            var start = await harness.Service.StartLoginAsync(null, caller: owner);
+            var start = await harness.Service.StartLoginAsync(caller: owner);
 
             try
             {
@@ -225,7 +224,7 @@ public partial class XboxScheduledRefreshProgressTests
                 await db.SaveChangesAsync();
             }
 
-            var start = await harness.Service.StartLoginAsync(null, caller: owner);
+            var start = await harness.Service.StartLoginAsync(caller: owner);
             await catalog.SecondReached.WaitAsync(TimeSpan.FromSeconds(15));
             return start;
         }
@@ -277,7 +276,7 @@ public partial class XboxScheduledRefreshProgressTests
             using var auth = new StubDeviceCodeHandler();
             using var harness = new Harness(authHandler: auth);
             var shared = new IntegrationCaller(null, null, false);
-            var start = await harness.Service.StartLoginAsync(null, caller: shared);
+            var start = await harness.Service.StartLoginAsync(caller: shared);
             harness.Service.CancelLogin(shared, start.AttemptId);
             await WaitForAsync(() => !harness.Service.GetAuthStatus().LoginInProgress);
             await WaitForAsync(() => harness.Service.GetAuthStatus(shared, start.AttemptId).LoginEnding is not null);
@@ -299,7 +298,7 @@ public partial class XboxScheduledRefreshProgressTests
                 Assert.Equal("active", harness.AuthStorage.GetIntegrationLogin(lease).RefreshToken);
             Assert.Equal(before, File.ReadAllBytes(path));
             Assert.True(harness.Service.GetAuthStatus(owner).CanManage);
-            var start = await harness.Service.StartLoginAsync(null, caller: shared);
+            var start = await harness.Service.StartLoginAsync(caller: shared);
             harness.Service.CancelLogin(shared, start.AttemptId);
             await WaitForAsync(() => !harness.Service.GetAuthStatus().LoginInProgress);
             await harness.Service.LogoutAsync(shared);
@@ -318,7 +317,7 @@ public partial class XboxScheduledRefreshProgressTests
             using var harness = new Harness(authHandler: auth);
             var owner = new IntegrationCaller(Guid.NewGuid(), Guid.NewGuid(), true);
             harness.AuthStorage.SaveAuthData(new XboxAuthData { OwnerAccountId = owner.AccountId, RefreshToken = "original" });
-            await harness.Service.StartLoginAsync(null, caller: new(null, null, false));
+            await harness.Service.StartLoginAsync(caller: new(null, null, false));
             await WaitForAsync(() => !harness.Service.GetAuthStatus().LoginInProgress);
             Assert.Null(harness.AuthStorage.GetAuthData().OwnerAccountId);
             Assert.Equal("shared", harness.AuthStorage.GetAuthData().RefreshToken);
@@ -333,8 +332,8 @@ public partial class XboxScheduledRefreshProgressTests
             using var harness = new Harness(authHandler: auth);
             harness.AuthStorage.SaveAuthData(new XboxAuthData { RefreshToken = "legacy" });
             var main = new IntegrationCaller(Guid.NewGuid(), Guid.NewGuid(), true, true);
-            await Assert.ThrowsAsync<ConflictException>(() => harness.Service.StartLoginAsync(null, caller: main));
-            var start = await harness.Service.StartLoginAsync(null, caller: main, recover: true);
+            await Assert.ThrowsAsync<ConflictException>(() => harness.Service.StartLoginAsync(caller: main));
+            var start = await harness.Service.StartLoginAsync(caller: main, recover: true);
             harness.Service.CancelLogin(main, start.AttemptId);
             await WaitForAsync(() => !harness.Service.GetAuthStatus().LoginInProgress);
             Assert.Null(harness.AuthStorage.GetAuthData().OwnerAccountId);

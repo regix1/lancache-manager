@@ -1730,14 +1730,14 @@ public abstract class DaemonClientBase : IDaemonClient
     }
 
     public async Task<DaemonOperationPage> GetOperationAsync(Guid runId, string daemonInstanceId,
-        int offset = 0, int limit = 100, CancellationToken cancellationToken = default)
+        int offset = 0, CancellationToken cancellationToken = default)
     {
         var response = await SendCommandAsync("get-operation", new Dictionary<string, string>
         {
             ["operationId"] = runId.ToString(),
             ["daemonInstanceId"] = daemonInstanceId,
             ["offset"] = offset.ToString(System.Globalization.CultureInfo.InvariantCulture),
-            ["limit"] = limit.ToString(System.Globalization.CultureInfo.InvariantCulture)
+            ["limit"] = "100"
         }, TimeSpan.FromSeconds(10), cancellationToken);
         if (!response.Success)
             throw new DaemonCommandException(response.ErrorCode, response.RequiresLogin == true, SignInLostStageKey);

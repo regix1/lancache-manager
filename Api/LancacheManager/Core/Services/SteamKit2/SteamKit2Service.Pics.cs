@@ -365,8 +365,8 @@ public partial class SteamKit2Service
     }
 
     /// <summary>
-    /// The sign-in a depot run's card and the status show. A saved login that cannot be read counts as none, so a run that
-    /// needs no Steam sign-in goes on; the Steam logon still refuses with the reason.
+    /// The sign-in the status shows. A saved login that cannot be read counts as none, so the status still answers; the
+    /// Steam logon still refuses with the reason.
     /// </summary>
     public bool HasReadableSteamLogin
     {
@@ -392,7 +392,6 @@ public partial class SteamKit2Service
                 started.StageKey,
                 started.Context,
                 _activeDepotScanMode,
-                HasReadableSteamLogin,
                 DateTime.UtcNow,
                 TotalApps: ContextInt(started.Context, "totalApps"),
                 ProcessedApps: ContextInt(started.Context, "processedApps")),
@@ -404,7 +403,6 @@ public partial class SteamKit2Service
                 progress.PercentComplete,
                 progress.Context,
                 _activeDepotScanMode,
-                HasReadableSteamLogin,
                 DateTime.UtcNow,
                 TotalApps: ContextInt(progress.Context, "totalApps"),
                 ProcessedApps: ContextInt(progress.Context, "processedApps"),
@@ -427,7 +425,6 @@ public partial class SteamKit2Service
                 TotalMappings: ContextNullableInt(complete.Context, "totalMappings") ?? _emitTotalMappings,
                 DownloadsUpdated: ContextNullableInt(complete.Context, "mappingsApplied") ?? _emitDownloadsUpdated,
                 ScanMode: _activeDepotScanMode,
-                IsLoggedOn: HasReadableSteamLogin,
                 Error: complete.Error,
                 Timestamp: DateTime.UtcNow,
                 StageKey: complete.StageKey,
@@ -1465,7 +1462,7 @@ public partial class SteamKit2Service
         return appIds;
     }
 
-    private async Task<T> WaitForCallbackAsync<T>(AsyncJob<T> job, CancellationToken cancellationToken, TimeSpan? timeout = null) where T : CallbackMsg
+    private async Task<T> WaitForCallbackAsync<T>(AsyncJob<T> job, CancellationToken cancellationToken) where T : CallbackMsg
     {
         if (_manager is null)
         {
@@ -1487,7 +1484,7 @@ public partial class SteamKit2Service
         using var subscription = _manager.Subscribe(handler!);
         using CancellationTokenSource linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         // Use longer timeout for PICS operations which can be slow with unreliable connections
-        var limit = timeout ?? TimeSpan.FromMinutes(5);
+        TimeSpan limit = TimeSpan.FromMinutes(5);
         linkedCts.CancelAfter(limit);
         // SteamKit2 stops tracking a job at its own 10 s default, and a failure Steam reports after that is lost.
         job.Timeout = limit;

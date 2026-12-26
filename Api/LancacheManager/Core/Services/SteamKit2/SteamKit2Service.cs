@@ -471,6 +471,9 @@ public partial class SteamKit2Service : ConfigurableScheduledService, IDisposabl
                     return;
                 }
 
+                // The owner's copy is this login or an older one. It goes first: without the login in force nothing names
+                // its owner.
+                if (invalidateSavedLogin && auth.OwnerAccountId is Guid owner) _steamAuthRepository.ClearSavedLogin(owner);
                 auth.OwnerAccountId = null;
                 auth.RefreshToken = null;
                 auth.Username = null;
@@ -483,9 +486,6 @@ public partial class SteamKit2Service : ConfigurableScheduledService, IDisposabl
                 if (_steamAuthRepository.TryUpdateAuth(_sessionAuthVersion, update) is null) return false;
             }
             else _steamAuthRepository.UpdateAuthData(update);
-            if (cleared && invalidateSavedLogin && credential!.Value.Owner is Guid owner
-                && _steamAuthRepository.GetSavedLogin(owner).RefreshToken == credential.Value.Token)
-                _steamAuthRepository.ClearSavedLogin(owner);
             return cleared;
         }
     }

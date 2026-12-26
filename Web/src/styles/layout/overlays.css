@@ -49,16 +49,17 @@
     }
   }
 
-  /* Settings button specific - prevent layout shift */
+  /* Settings button specific - prevent layout shift. A scroll box that lists an entry with this
+     icon is no dropdown, so it keeps its width and its rail. */
   @supports selector(:has(div)) {
-    .relative:has(button svg.lucide-settings) {
+    .relative:not(.csb):has(button svg.lucide-settings) {
       position: relative !important;
       display: inline-block !important;
       vertical-align: top !important;
     }
 
     /* Ensure dropdown is positioned from button, not affecting layout */
-    .relative:has(button svg.lucide-settings) > .absolute {
+    .relative:not(.csb):has(button svg.lucide-settings) > .absolute {
       position: absolute !important;
       z-index: 60 !important;
       top: calc(100% + 0.5rem) !important;

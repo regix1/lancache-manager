@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { Alert } from '@components/ui/Alert';
 import { Button } from '@components/ui/Button';
 import { ErrorBlock } from '@components/ui/ErrorBlock';
+import { HeldHeight } from '@components/ui/HeldHeight';
 import { EnhancedDropdown } from '@components/ui/EnhancedDropdown';
 import { MultiSelectDropdown } from '@components/ui/MultiSelectDropdown';
 import { ToggleSwitch } from '@components/ui/ToggleSwitch';
@@ -573,20 +574,6 @@ const SessionPreferences: React.FC<SessionPreferencesProps> = ({
     );
   };
 
-  if (!prefsLoaded) {
-    return loadError !== null ? (
-      <ErrorBlock
-        title={t('user.panes.prefs.loadFailed')}
-        message={loadError}
-        retryLabel={t('common.retry')}
-        onRetry={retryPrefs}
-        retrying={prefsRetrying}
-      />
-    ) : (
-      <LoadingState shape="fields" rows={4} />
-    );
-  }
-
   const onOffOptions = getOnOffOptions(t);
   const threadOptions = getThreadOptions(t);
   const timeFormatOptions = getTimeFormatOptions(t, guestTimeFormatKeys);
@@ -623,18 +610,17 @@ const SessionPreferences: React.FC<SessionPreferencesProps> = ({
   // The server's push showed the change as stored, so the failure has nothing left to say.
   if (saveFailure?.unanswered && !hasChanges) setSaveFailure(null);
 
-  return (
+  const loadErrorBlock = loadError !== null && (
+    <ErrorBlock
+      title={t('user.panes.prefs.loadFailed')}
+      message={loadError}
+      retryLabel={t('common.retry')}
+      onRetry={retryPrefs}
+      retrying={prefsRetrying}
+    />
+  );
+  const sections = (
     <>
-      {loadError !== null && (
-        <ErrorBlock
-          title={t('user.panes.prefs.loadFailed')}
-          message={loadError}
-          retryLabel={t('common.retry')}
-          onRetry={retryPrefs}
-          retrying={prefsRetrying}
-        />
-      )}
-
       {guest && (
         <PaneSection title={t('activeSessions.prefill.title')}>
           {guestThreadDefaults.error !== null && (
@@ -886,24 +872,51 @@ const SessionPreferences: React.FC<SessionPreferencesProps> = ({
           </PaneSettingRow>
         )}
       </PaneSection>
+    </>
+  );
+  const saveBar = (
+    <SaveBar
+      dirty={hasChanges}
+      saving={saving}
+      failure={
+        saveFailure === null ? null : (
+          <Alert
+            color="error"
+            title={t('activeSessions.errors.savePreferences')}
+            key={saveFailure.attempt}
+          >
+            <p className="text-sm">{saveFailure.text}</p>
+          </Alert>
+        )
+      }
+      label={t('common.save')}
+      onSave={() => void saveAll()}
+    />
+  );
 
-      <SaveBar
-        dirty={hasChanges}
-        saving={saving}
-        failure={
-          saveFailure === null ? null : (
-            <Alert
-              color="error"
-              title={t('activeSessions.errors.savePreferences')}
-              key={saveFailure.attempt}
-            >
-              <p className="text-sm">{saveFailure.text}</p>
-            </Alert>
-          )
+  // Until the preferences are read, the rows stand hidden with their default values, so nothing below
+  // moves when the read answers. They are not the pane body's own children yet, so its spacing is
+  // repeated here: 32px between sections, and a last Save bar that covers the body's padding.
+  if (!prefsLoaded) {
+    return (
+      <HeldHeight
+        loading={
+          <div className="flex flex-col gap-6 pt-2 [.pane-body>:last-child_&]:-mb-4 lg:[.pane-body>:last-child_&]:-mb-6">
+            <div className="flex flex-col gap-8">{sections}</div>
+            {saveBar}
+          </div>
         }
-        label={t('common.save')}
-        onSave={() => void saveAll()}
-      />
+      >
+        <div className="mb-auto">{loadErrorBlock || <LoadingState shape="fields" rows={4} />}</div>
+      </HeldHeight>
+    );
+  }
+
+  return (
+    <>
+      {loadErrorBlock}
+      {sections}
+      {saveBar}
     </>
   );
 };

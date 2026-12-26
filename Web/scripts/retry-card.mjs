@@ -1,9 +1,336 @@
 import assert from 'node:assert/strict';
+import { makeStub } from './count-dialog-harness.mjs';
+import { FREE } from './integration-sign-in-page.mjs';
+import { dashboardAnswers } from './live-refetch-harness.mjs';
+import { loadedBatch, PIECES } from './loading-pieces-harness.mjs';
 import { deferred } from './login-hook-drivers.mjs';
-import { openTab } from './tab-page.mjs';
-import { server, settle, translator } from './transpile-module.mjs';
+import {
+  SESSION_ID,
+  prefillAnswers,
+  prefillSessionAnswers,
+  steamHubRoute
+} from './prefill-page.mjs';
+import { countsRow } from './removal-managers.mjs';
+import {
+  answers,
+  expandAll,
+  GUEST_SESSION,
+  managementCard,
+  openTab,
+  pickRow,
+  waitFor,
+  withGuest
+} from './tab-page.mjs';
+import { builtAppOrigin, server, settle, translator } from './transpile-module.mjs';
 
 const t = translator('en');
+const SESSIONS = 'management.prefillSessions';
+const SHIMMER = '.skeleton-shimmer';
+const BATCH = '/api/dashboard/batch';
+const GITHUB_LIST =
+  'https://api.github.com/repos/regix1/lancache-manager/contents/community-themes';
+const THEME_FILE = [
+  '[meta]',
+  'name = "Harbor"',
+  'id = "harbor"',
+  'version = "1.0.0"',
+  'isDark = true',
+  '[colors]',
+  'primaryColor = "#00aa88"',
+  'bgPrimary = "#101018"',
+  'bgSecondary = "#181824"',
+  'textPrimary = "#f0f0f0"'
+].join('\n');
+const crossOrigin = { 'access-control-allow-origin': '*' };
+
+/** Matches the element that holds exactly the text of `key`. */
+const says = (key) => `text="${t(key)}"`;
+
+/** The app's own requests, and the one theme file the community list names. */
+const themesPage = () => {
+  const app = server(makeStub());
+  return async (route) =>
+    new URL(route.request().url()).origin === builtAppOrigin
+      ? app(route)
+      : route.fulfill({ headers: crossOrigin, body: THEME_FILE });
+};
+
+/** Clicks the text of `key`: a card's title opens or closes it, a tab's label shows it. */
+const press = (key) => (page) => page.getByText(t(key), { exact: true }).first().click();
+
+/** Presses the game picker's button on the Prefill page. */
+const openPicker = (page) => page.getByRole('button', { name: 'Select Apps' }).first().click();
+
+const logCounts = (datasource, counted) => ({
+  ...countsRow(false, 18250),
+  datasource,
+  logsPath: `/logs/${datasource}`,
+  ...(!counted && { countFailed: true, serviceCounts: {} })
+});
+
+const sessionRow = {
+  id: 1,
+  sessionId: 'history-1',
+  containerName: 'prefill-steam-1',
+  status: 'Canceled',
+  isAuthenticated: false,
+  createdAtUtc: '2026-12-01T10:00:00Z',
+  endedAtUtc: '2026-12-01T11:00:00Z',
+  expiresAtUtc: '2026-12-01T12:00:00Z',
+  isLive: false,
+  platform: 'Steam',
+  username: 'harbor-user'
+};
+const sessionsRead = {
+  stored: { 'management-active-section': 'prefill-sessions' },
+  url: '/api/prefill-admin/sessions',
+  route: prefillSessionAnswers(),
+  works: { json: { sessions: [sessionRow], totalCount: 1, page: 1, pageSize: 20 } },
+  loaded: sessionRow.username,
+  // This Refresh reads the lists of all four cards again, and the empty ones show that they load.
+  // So only the card with the box is measured.
+  menu: { card: `${SESSIONS}.liveSessions`, item: 'common.refresh' },
+  again: true,
+  measured: '.group.themed-border-radius:has(.alert)'
+};
+const logCountsRead = {
+  stored: {
+    'management-active-section': 'storage',
+    'management-log-removal-expanded': 'true'
+  },
+  url: '/api/logs/service-counts/by-datasource',
+  route: makeStub(),
+  placeholder: says('management.logRemoval.loading.scanning'),
+  cardHeight: 216,
+  works: { json: [logCounts('default', true), logCounts('lan2', true)] },
+  loaded: t('management.batchSelect.selectAll'),
+  menu: { card: 'management.logRemoval.title', item: 'common.refresh' },
+  again: true
+};
+
+const batch = loadedBatch()[BATCH];
+const lanParty = {
+  id: 7,
+  name: 'Harbor LAN',
+  description: null,
+  colorIndex: 1,
+  startTimeUtc: '2026-12-01T10:00:00Z',
+  endTimeUtc: '2026-12-02T10:00:00Z',
+  createdAtUtc: '2026-11-01T10:00:00Z',
+  updatedAtUtc: null
+};
+
+const flatLine = { data: [], trend: 'stable' };
+
+/** A dashboard whose batch answers without the sections its cards draw from; one Retry each. */
+const dashboardCard = (title) => ({
+  tab: 'dashboard',
+  shown: '.dashboard-analytics-row',
+  url: BATCH,
+  route: dashboardAnswers(),
+  title: t(title),
+  placeholder: SHIMMER,
+  failing: {
+    json: {
+      ...dashboardAnswers()[BATCH],
+      clients: null,
+      services: null,
+      recentDownloads: null
+    }
+  },
+  works: {
+    json: {
+      ...batch,
+      sparklines: {
+        bandwidthSaved: flatLine,
+        cacheHitRatio: flatLine,
+        totalServed: flatLine,
+        addedToCache: flatLine,
+        period: 'live'
+      },
+      cache: dashboardAnswers()[BATCH].cache,
+      hourlyActivity: {
+        hours: [],
+        peakHour: 0,
+        totalDownloads: 0,
+        totalBytesServed: 0,
+        daysInPeriod: 1,
+        period: 'live'
+      },
+      cacheSnapshot: {
+        hasData: false,
+        startUsedSize: 0,
+        endUsedSize: 0,
+        averageUsedSize: 0,
+        totalCacheSize: 0,
+        snapshotCount: 0,
+        isEstimate: false,
+        nextSnapshotUtc: null
+      }
+    }
+  },
+  loaded: batch.recentDownloads.groups[0].name
+});
+
+/** The views whose first read can fail, each as `checkRetryKeepsHeight` takes it; `boxes` is by window width. */
+export const VIEWS = {
+  'Log Removal': { ...logCountsRead, title: t('management.logRemoval.errors.loadFailed') },
+  'Log Removal, two datasources': {
+    ...logCountsRead,
+    title: t('management.logRemoval.errors.countFailedTitle'),
+    failing: { json: [logCounts('default', false), logCounts('lan2', false)] },
+    boxes: { 1440: 2, 390: 2 },
+    onFailed: async (page) => {
+      for (const name of ['/logs/default', '/logs/lan2']) {
+        await page.getByText(name, { exact: true }).locator('visible=true').first().click();
+      }
+    }
+  },
+  'Community Themes': {
+    stored: { 'management-active-section': 'preferences' },
+    url: GITHUB_LIST,
+    route: themesPage(),
+    title: t('management.themes.errors.failedToLoadCommunity'),
+    placeholder: says('management.themes.community.loading'),
+    cardHeight: 170,
+    prepare: press('management.themes.community.title'),
+    works: { headers: crossOrigin, json: [{ name: 'harbor.toml', type: 'file' }] },
+    loaded: 'Harbor',
+    menu: {
+      card: 'management.themes.community.title',
+      item: 'management.themes.community.refresh'
+    }
+  },
+  'Live Sessions': {
+    ...sessionsRead,
+    title: t(`${SESSIONS}.errors.loadSessions`),
+    placeholder: says(`${SESSIONS}.loadingSessions`),
+    cardHeight: 321
+  },
+  'Session History': {
+    ...sessionsRead,
+    title: t(`${SESSIONS}.errors.loadHistory`),
+    placeholder: says(`${SESSIONS}.loading`),
+    cardHeight: 429,
+    // While Live Sessions is open its own box reports the failure of this read.
+    prepare: press(`${SESSIONS}.liveSessions`)
+  },
+  'Persistent Sessions': {
+    ...sessionsRead,
+    url: '/api/system/prefill/persistent/list',
+    title: t(`${SESSIONS}.persistentSessions.errors.load`),
+    placeholder: says(`${SESSIONS}.persistentSessions.loading`),
+    cardHeight: 264,
+    works: { json: [] },
+    loaded: t(`${SESSIONS}.persistentSessions.noContainers`)
+  },
+  'Banned Users': {
+    ...sessionsRead,
+    url: '/api/prefill-admin/bans',
+    title: t(`${SESSIONS}.errors.loadBans`),
+    placeholder: says(`${SESSIONS}.bannedUsers.loadingBans`),
+    cardHeight: 264,
+    works: {
+      json: [
+        {
+          id: 1,
+          username: 'banned-harbor',
+          bannedAtUtc: '2026-12-01T10:00:00Z',
+          isLifted: false,
+          isActive: true
+        }
+      ]
+    },
+    loaded: 'banned-harbor'
+  },
+  'Disk Cache Management': {
+    stored: {
+      'management-active-section': 'storage',
+      'management-disk-cache-expanded': 'true'
+    },
+    url: '/api/cache/size',
+    route: makeStub(),
+    title: t('management.cache.cacheSizeError'),
+    placeholder: says('management.cache.calculatingSize'),
+    works: { json: { available: false } },
+    loaded: t('management.cache.clickScanToCalculate'),
+    menu: { card: 'management.cache.title', item: 'management.cache.refreshCacheSize' }
+  },
+  'the Users page': {
+    tab: 'users',
+    shown: '.split-view',
+    url: '/api/sessions',
+    route: answers(),
+    title: t('activeSessions.initialLoadFailed'),
+    // The list and the pane beside it each say that this read failed; a phone shows the list.
+    boxes: { 1440: 2, 390: 1 },
+    placeholder: SHIMMER,
+    works: { json: answers()['/api/sessions'] },
+    loaded: answers()['/api/sessions'].sessions[0].username
+  },
+  'the Clients page': {
+    tab: 'clients',
+    shown: '.clients-well',
+    url: BATCH,
+    route: dashboardAnswers(),
+    title: t('clients.loadFailed'),
+    placeholder: SHIMMER,
+    works: { json: batch },
+    loaded: '10.0.0.1'
+  },
+  'Service Analytics': dashboardCard('dashboard.serviceAnalytics.loadFailed'),
+  'Recent Downloads': dashboardCard('dashboard.downloadsPanel.loadFailed'),
+  'six failed Dashboard cards': {
+    ...dashboardCard('dashboard.serviceAnalytics.loadFailed'),
+    title: new RegExp(
+      [
+        'dashboard.serviceAnalytics',
+        'dashboard.downloadsPanel',
+        'dashboard.topClients',
+        'widgets.bandwidthTrend',
+        'widgets.peakUsageHours',
+        'widgets.cacheGrowthTrend'
+      ]
+        .map((card) => t(`${card}.loadFailed`))
+        .join('|')
+    ),
+    boxes: { 1440: 6, 390: 6 }
+  },
+  'the Dashboard whose whole batch failed': {
+    ...dashboardCard('dashboard.errors.loadFailed'),
+    failing: { status: 500, json: {} }
+  },
+  'Event Compare': {
+    ...dashboardCard('widgets.eventCompare.errors.load'),
+    url: '/api/dashboard/event-compare',
+    route: { ...dashboardAnswers(), '/api/events': [lanParty] },
+    placeholder: `.dash-line-chart-placeholder >> ${says('common.loading')}`,
+    failing: { status: 500, json: {} },
+    prepare: press('widgets.eventCompare.title'),
+    works: { json: { bucketMinutes: 5, elapsedMinutes: [], series: [] } },
+    loaded: t('widgets.eventCompare.noDataTitle')
+  },
+  'the game picker': {
+    tab: 'prefill',
+    shown: '.prefill-log-card',
+    stored: { 'lancache-selected-service': 'steam' },
+    url: `/api/steam-daemon/sessions/${SESSION_ID}/games`,
+    route: steamHubRoute(server({ ...prefillAnswers(), '/api/prefill-admin/cache': [] })),
+    title: t('prefill.log.failedLoadLibrary'),
+    placeholder: `[role="dialog"] ${SHIMMER}`,
+    measured: '[role="dialog"]',
+    prepare: openPicker,
+    works: { json: [{ appId: 730, name: 'Harbor Quest' }] },
+    loaded: 'Harbor Quest',
+    // Opened again after a failure, the picker reads the library again.
+    reload: async (page) => {
+      const dialog = page.locator('[role="dialog"]');
+      await dialog.getByRole('button', { name: t('common.cancel'), exact: true }).click();
+      await dialog.waitFor({ state: 'detached' });
+      await openPicker(page);
+    }
+  }
+};
 
 /**
  * Opens `tab` at `width` with `stored` in localStorage, and plays the view whose read is `url` (a
@@ -126,20 +453,33 @@ export const checkRetryKeepsHeight = async (
     const idle = await buttons();
     assert.equal(idle.length, boxes, 'the number of error boxes');
     const pressRetry = () => box.getByRole('button', { name: t('common.retry') }).click();
-    // Pressed in the page itself: a scroll toward the button would close the menu again.
-    const press = (button) => button.evaluate((element) => element.click());
+    // An open menu closes when its button is off the screen, so the button is scrolled there before it is pressed.
+    const press = (button) =>
+      button.evaluate((element) => {
+        element.scrollIntoView({ block: 'center', behavior: 'instant' });
+        element.click();
+      });
+    // A closing menu stays drawn while it fades, and its entries do nothing.
+    const menuGone = () =>
+      waitFor(async () => (await page.locator('.am-dropdown').count()) === 0, 'the menu stayed');
     const openMenu = async () => {
+      await menuGone();
       await press(
-        page
-          .locator('.group.themed-border-radius', {
-            has: page.getByText(t(menu.card), { exact: true })
-          })
-          .first()
-          .getByRole('button', { name: t('management.actions.menuLabel'), exact: true })
+        managementCard(page, menu.card).getByRole('button', {
+          name: t('management.actions.menuLabel'),
+          exact: true
+        })
       );
-      return page.locator('.am-dropdown').getByRole('button', { name: t(menu.item), exact: true });
+      return page
+        .locator('.am-dropdown:not([data-closing])')
+        .getByRole('button', { name: t(menu.item), exact: true });
     };
-    const pressMenu = async () => press(await openMenu());
+    const pressMenu = async () => {
+      const sent = reads;
+      const item = await openMenu();
+      await item.evaluate((element) => element.click());
+      await waitFor(() => reads > sent, 'the menu entry sent no read');
+    };
     const play = async (name, start, ending) => {
       read = deferred();
       const sent = reads;
@@ -164,6 +504,7 @@ export const checkRetryKeepsHeight = async (
         const item = await openMenu();
         assert.equal(await item.isDisabled(), true, `the menu can read again while ${name} is out`);
         await page.keyboard.press('Escape');
+        await menuGone();
       }
       await watch();
       read.resolve(ending === 'fails' ? failing : works);
@@ -198,6 +539,137 @@ export const checkRetryKeepsHeight = async (
       assert.equal(reads, sent + 1, 'a second press over a loaded card sent another read');
       read.resolve(works);
     }
+  } finally {
+    await context.close();
+  }
+};
+
+/** Finds the Management card whose title has the key `key`, for the `cards` of a view. */
+export const titled = (key) => (page) => managementCard(page, key);
+
+/** Finds the Dashboard widget whose heading has the key `key`, for the `cards` of a view. */
+export const widget = (key) => (page) =>
+  page.locator('.widget-card', { has: page.getByText(t(key), { exact: true }) }).last();
+
+/** Finds the first element that matches `selector`, for the `cards` of a view. */
+export const drawnAs = (selector) => (page) => page.locator(selector).first();
+
+/** The view of a Management > Storage card that is open from the start, for `measureFirstRead`. */
+export const storageCard = (url, title, stored, cards, stub = makeStub()) => ({
+  stored: { 'management-active-section': 'storage', ...stored },
+  url,
+  route: stub,
+  title: t(title),
+  cards
+});
+
+/** The view of the datasource list, for `measureFirstRead`. */
+export const datasourceList = storageCard(
+  '/api/logs/positions',
+  'management.datasources.errors.loadFailed',
+  { 'management-datasources-expanded-v2': 'true' },
+  { DatasourcesInfo: titled('management.datasources.title') }
+);
+
+/** The view of the eviction settings, for `measureFirstRead`. */
+export const evictionSettings = storageCard(
+  '/api/stats/eviction',
+  'management.sections.data.evictionLoadError',
+  { 'management-evicted-data-expanded-v2': 'true' },
+  {
+    'StorageSection, eviction settings': titled('management.sections.data.evictionSettingsHeading')
+  }
+);
+
+/** The view of a guest's session settings on the Users page, for `measureFirstRead`. */
+export const guestSettings = {
+  tab: 'users',
+  shown: '.split-view',
+  url: `/api/user-preferences/session/${GUEST_SESSION}`,
+  route: withGuest(),
+  title: t('user.panes.prefs.loadFailed'),
+  prepare: (page) => pickRow(page, t, t('activeSessions.filters.guest')),
+  // The rows read these first and the pane second, and the pane shows once its own read ended.
+  early: 2,
+  cards: { SessionPreferences: drawnAs('.split-view-detail .session-pane .pane-body') }
+};
+
+/** The view of the Epic or Xbox sign-in card, signed out, for `measureFirstRead`. */
+export const signInCard = (platform) => {
+  const url = `/api/${platform}/game-mappings/auth-status`;
+  return {
+    stored: { 'management-active-section': 'integrations' },
+    url,
+    route: { ...answers(), [url]: FREE },
+    title: t(`management.sections.integrations.${platform}DaemonStatus.loadError`),
+    prepare: expandAll,
+    cards: {
+      [`DaemonStatusCard, ${platform}`]: titled(
+        `management.sections.integrations.${platform}DaemonStatus.title`
+      )
+    }
+  };
+};
+
+/**
+ * The height of each of a view's `cards` while the read of `url` is out, and after `answer` came
+ * for it and drew `arrived` (by default the error box titled `title`). The read numbered `early` is
+ * answered at once, where another read has to end before the card shows.
+ */
+export const measureFirstRead = async (
+  browser,
+  {
+    tab = 'management',
+    shown = '.management-nav-container',
+    stored = {},
+    url,
+    route,
+    title,
+    failing = { status: 500, json: {} },
+    answer = failing,
+    arrived = (page) => page.locator('.alert', { hasText: title }),
+    prepare = async () => undefined,
+    early = 0,
+    cards
+  },
+  width
+) => {
+  const read = deferred();
+  let asked = 0;
+  const base = typeof route === 'function' ? route : server(route);
+  const { context, page } = await openTab(browser, {
+    width,
+    language: 'en',
+    stored,
+    tab,
+    shown,
+    route: async (request) => {
+      if (new URL(request.request().url()).pathname !== url) return base(request);
+      asked += 1;
+      if (asked !== early) await read.promise;
+      return request.fulfill(answer);
+    }
+  });
+  try {
+    await prepare(page);
+    const measure = async () => {
+      await page.evaluate(settle);
+      const heights = {};
+      for (const [place, card] of Object.entries(cards)) {
+        await card(page).waitFor();
+        heights[place] = (await card(page).boundingBox()).height;
+      }
+      return heights;
+    };
+    await waitFor(() => asked > 0 && asked >= early, `${url} was never asked for`);
+    const loading = await measure();
+    for (const [place, card] of Object.entries(cards))
+      assert.ok(await card(page).locator(PIECES).count(), `${place} does not show that it loads`);
+    const answered = arrived(page).locator('visible=true');
+    assert.equal(await answered.count(), 0, `${url} was drawn before it was answered`);
+    read.resolve();
+    await answered.first().waitFor();
+    return { loading, after: await measure() };
   } finally {
     await context.close();
   }

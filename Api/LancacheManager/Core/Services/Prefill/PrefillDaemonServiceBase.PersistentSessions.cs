@@ -94,8 +94,6 @@ public abstract partial class PrefillDaemonServiceBase
     public async Task<DaemonSession> StartPersistentSessionAsync(
         PrefillPlatform service,
         Guid userId,
-        string? ipAddress = null,
-        string? userAgent = null,
         CancellationToken cancellationToken = default)
     {
         // The adopt connects Docker and refuses first, so a Start that adopts a running container answers
@@ -114,9 +112,7 @@ public abstract partial class PrefillDaemonServiceBase
         // Never inject a token: that breaks Steam across servers.
         var session = await CreateSessionAsync(
             userId,
-            ipAddress,
-            userAgent,
-            SessionType.Admin,
+            sessionType: SessionType.Admin,
             isPersistent: true,
             cancellationToken: cancellationToken);
 

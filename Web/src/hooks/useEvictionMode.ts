@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import ApiService from '@services/api.service';
 import { useSignalR } from '@contexts/SignalRContext/useSignalR';
+import { useAuth } from '@contexts/useAuth';
 import { useMockMode } from '@contexts/useMockMode';
 import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
 import { getErrorMessage, isAbortError } from '@utils/error';
@@ -26,9 +27,11 @@ interface EvictionModeState {
  * longer end its loading or clear its failure, so the push does both.
  *
  * Mock mode has no stored setting behind it: no read is sent and each caller shows its own mock mode.
+ * The server refuses the read to anyone but an account, so a guest's page sends none either.
  */
 export function useEvictionMode(): EvictionModeState {
   const { isConnected, on, off } = useSignalR();
+  const { isAdmin } = useAuth();
   const { mockMode } = useMockMode();
   const [mode, setMode] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -38,7 +41,7 @@ export function useEvictionMode(): EvictionModeState {
   const load = useCallback(
     async (signal?: AbortSignal) => {
       const request = ++requestRef.current;
-      if (mockMode) {
+      if (mockMode || !isAdmin) {
         setLoading(false);
         setError(null);
         return;
@@ -56,7 +59,7 @@ export function useEvictionMode(): EvictionModeState {
         if (request === requestRef.current) setLoading(false);
       }
     },
-    [mockMode]
+    [mockMode, isAdmin]
   );
 
   useEffect(() => {

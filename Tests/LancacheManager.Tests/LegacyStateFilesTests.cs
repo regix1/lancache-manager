@@ -1,7 +1,6 @@
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Infrastructure.Services;
 using LancacheManager.Models;
-using LancacheManager.Security;
 using Microsoft.Extensions.Logging;
 
 namespace LancacheManager.Tests;

@@ -103,7 +103,7 @@ const eventsHeld = {
   stored: LIVE,
   stub: base(),
   hold: under('/api/events'),
-  shown: 'main .skeleton-shimmer',
+  shown: 'main .skeleton-shimmer >> visible=true',
   loaded: { ...base(), '/api/events': [winterLan], '/api/events/active': [] }
 };
 

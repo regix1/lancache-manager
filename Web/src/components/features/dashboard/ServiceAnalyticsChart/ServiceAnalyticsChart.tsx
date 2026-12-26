@@ -6,6 +6,7 @@ import { formatServiceLabel } from '@utils/serviceDisplayName';
 import { useGameDetection, useStats } from '@contexts/DashboardDataContext/hooks';
 import { Card } from '@components/ui/Card';
 import { ErrorBlock } from '@components/ui/ErrorBlock';
+import { HeldHeight } from '@components/ui/HeldHeight';
 import { Button } from '@components/ui/Button';
 import { IpChip } from '@components/ui/IpChip';
 import { ActionMenuDivider, ActionMenuGroup, ActionMenuItem } from '@components/ui/ActionMenu';
@@ -13,7 +14,7 @@ import { SettingsMenu } from '@components/ui/SettingsMenu';
 import { SegmentedControl } from '@components/ui/SegmentedControl';
 import { EnhancedDropdown } from '@components/ui/EnhancedDropdown';
 import { HelpPopover, HelpSection, HelpDefinition } from '@components/ui/HelpPopover';
-import { EmptyState, LoadingState } from '@components/ui/ManagerCard';
+import { EmptyState } from '@components/ui/ManagerCard';
 import { CustomScrollbar } from '@components/ui/CustomScrollbar';
 import DoughnutChart from './DoughnutChart';
 import ChartLegend from './ChartLegend';
@@ -215,6 +216,63 @@ const ServiceAnalyticsChart: React.FC<ServiceAnalyticsChartProps> = React.memo(
         />
       ) : null;
 
+    // Drawn in the loaded chart's own boxes, with five services.
+    const loadingChart = (
+      <div
+        className="service-analytics-loading"
+        data-show-list={showList}
+        role="status"
+        aria-live="polite"
+        aria-busy="true"
+      >
+        <span className="sr-only">{t('common.loading')}</span>
+        <div className="service-analytics-view" aria-hidden="true">
+          <div className="service-analytics-chart-row">
+            <div className="analytics-chart-container">
+              <div className="chart-wrapper skeleton-shimmer rounded-full" />
+            </div>
+            {showList && (
+              <div className="well-surface dash-well analytics-list-container">
+                <div className="analytics-list-header">
+                  <span className="text-skeleton skeleton-shimmer w-1/3" />
+                </div>
+                <div className="legend-list divided-list">
+                  {Array.from({ length: 5 }, (_, i) => (
+                    <div key={i} className="legend-item">
+                      <div className="legend-row">
+                        <div className="legend-label">
+                          <span className="legend-name">
+                            <span className="text-skeleton skeleton-shimmer w-20" />
+                          </span>
+                        </div>
+                        <div className="legend-figures">
+                          <span className="legend-value">
+                            <span className="text-skeleton skeleton-shimmer w-12" />
+                          </span>
+                        </div>
+                      </div>
+                      <div className="legend-meter skeleton-shimmer" />
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+    const loadErrorBlock =
+      loadError === null || batchFailed ? null : (
+        <ErrorBlock
+          className="mb-3 last:mb-0"
+          title={t('dashboard.serviceAnalytics.loadFailed')}
+          message={loadError}
+          retryLabel={t('common.retry')}
+          onRetry={retryBatch}
+          retrying={batchRetrying}
+        />
+      );
+
     return (
       <Card glassmorphism={glassmorphism} className="service-chart-panel">
         {/* Header */}
@@ -305,23 +363,10 @@ const ServiceAnalyticsChart: React.FC<ServiceAnalyticsChartProps> = React.memo(
           </div>
         </div>
 
-        {loadError !== null && !batchFailed && (
-          <ErrorBlock
-            className="mb-3 last:mb-0"
-            title={t('dashboard.serviceAnalytics.loadFailed')}
-            message={loadError}
-            retryLabel={t('common.retry')}
-            onRetry={retryBatch}
-            retrying={batchRetrying}
-          />
-        )}
+        {(loading || !chartData.isEmpty) && loadErrorBlock}
 
         {loading ? (
-          <div className="service-analytics-loading">
-            <div className="w-full">
-              <LoadingState shape="chart" rows={5} />
-            </div>
-          </div>
+          loadingChart
         ) : !chartData.isEmpty ? (
           <div className="service-analytics-body" data-show-list={hasBreakdownList && showList}>
             {isCompareTab ? (
@@ -427,17 +472,17 @@ const ServiceAnalyticsChart: React.FC<ServiceAnalyticsChartProps> = React.memo(
             )}
           </div>
         ) : loadError !== null ? (
-          batchFailed ? (
-            <div className="service-analytics-body service-analytics-body--placeholder">
-              <div className="well-surface dash-well p-3 flex flex-1">
+          <HeldHeight loading={loadingChart}>
+            {loadErrorBlock ?? (
+              <div className="well-surface dash-well mb-4 min-[1180px]:mb-2 p-3 flex flex-1">
                 <EmptyState
                   variant="panel"
                   icon={PieChart}
                   title={t('dashboard.serviceAnalytics.loadFailed')}
                 />
               </div>
-            </div>
-          ) : null
+            )}
+          </HeldHeight>
         ) : (
           // Empty state keeps the body's full height so the placeholder matches neighboring cards.
           <div className="service-analytics-body service-analytics-body--placeholder">

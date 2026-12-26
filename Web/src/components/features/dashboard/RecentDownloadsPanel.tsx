@@ -775,8 +775,7 @@ const RecentDownloadsPanel: React.FC<RecentDownloadsPanelProps> = ({
   const isPlaceholder =
     viewMode === 'active'
       ? !hasActiveRows && !isActiveConnectionAlert
-      : displayedLivePreviews.length === 0 &&
-        (loading || (visibleDbItems.length === 0 && loadErrorBlock === null));
+      : displayedLivePreviews.length === 0 && (loading || visibleDbItems.length === 0);
 
   return (
     <Card
@@ -996,7 +995,9 @@ const RecentDownloadsPanel: React.FC<RecentDownloadsPanelProps> = ({
                     />
                   ) : (
                     loadErrorBlock !== null && (
-                      <div className="p-3 empty:hidden">{loadErrorBlock}</div>
+                      <div className="flex flex-1 flex-col justify-center p-3 empty:hidden">
+                        {loadErrorBlock}
+                      </div>
                     )
                   )
                 ) : displayedLivePreviews.length === 0 ? (

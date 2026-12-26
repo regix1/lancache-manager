@@ -21,6 +21,9 @@ const FREE = {
   canRecover: false
 };
 
+/** The status answer while somebody else signs in to the platform. */
+const HELD = { ...FREE, canSignIn: false, ownershipReason: 'login-in-progress' };
+
 /** The status answer of a platform whose saved login has no known owner, which this caller may take over. */
 const RECOVERABLE = {
   ...FREE,
@@ -297,6 +300,7 @@ const saysRunning = (page) =>
 export {
   DIALOG,
   FREE,
+  HELD,
   heldStatus,
   openCodeStep,
   openIntegrations,

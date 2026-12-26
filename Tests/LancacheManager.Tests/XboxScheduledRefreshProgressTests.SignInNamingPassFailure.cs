@@ -23,7 +23,7 @@ public partial class XboxScheduledRefreshProgressTests
         using var harness = await NewNamingPassHarnessAsync(database, auth);
         var owner = new IntegrationCaller(Guid.NewGuid(), Guid.NewGuid(), true);
 
-        await harness.Service.StartLoginAsync(null, caller: owner);
+        await harness.Service.StartLoginAsync(caller: owner);
         await WaitForAsync(() => !harness.Service.GetAuthStatus().LoginInProgress);
         await WaitForAsync(() => harness.Notifications.EventsFor(SignalREvents.XboxMappingAuthStateChanged).Count >= 2);
 

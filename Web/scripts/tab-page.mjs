@@ -124,6 +124,12 @@ export const showList = async (page, translate) => {
 export const listRow = (page, title) =>
   page.locator('.split-view li > button', { has: page.getByText(title, { exact: true }) }).first();
 
+/** The Management card (or the card inside one) whose title has the key `key`. */
+export const managementCard = (page, key) =>
+  page
+    .locator('.group.themed-border-radius', { has: page.getByText(t(key), { exact: true }) })
+    .last();
+
 /** The detail pane's Sharp corners row, found by its translated label. */
 export const sharpCornersRow = (page, translate) =>
   page.locator('.split-view-detail .user-settings-field-row', {
@@ -894,6 +900,26 @@ export const answers = () => {
   };
 };
 
+/** A saved Cache Size scan, as GET /api/cache/size returns it. */
+export const savedScan = {
+  totalBytes: 4096,
+  totalFiles: 18,
+  totalDirectories: 3,
+  hexDirectories: 2,
+  scanDurationMs: 40,
+  formattedSize: '4 KB',
+  timestamp: '2026-11-19T12:00:00Z',
+  isCached: true,
+  estimatedDeletionTimes: {
+    preserveSeconds: 1,
+    fullSeconds: 1,
+    rsyncSeconds: 1,
+    preserveFormatted: '1s',
+    fullFormatted: '1s',
+    rsyncFormatted: '1s'
+  }
+};
+
 /** The session id of the guest `withGuest` signs in. */
 export const GUEST_SESSION = '4a6c8e0b-2d4f-4a6c-9e0b-000000000001';
 
@@ -947,6 +973,13 @@ export const tapHeight = (element) => {
   let bottom = middle;
   while (bottom < middle + 40 && lands(bottom + 0.5)) bottom += 0.5;
   return { drawn: box.height, taps: bottom - top + 0.5 };
+};
+
+/** Runs in the page: whether a press on the middle of `entry` reaches it. */
+export const takesPress = (entry) => {
+  const { left, top, width, height } = entry.getBoundingClientRect();
+  const hit = globalThis.document.elementFromPoint(left + width / 2, top + height / 2);
+  return hit !== null && entry.contains(hit);
 };
 
 /** The name, drawn height and tap height of every drawn control `controls` finds. */

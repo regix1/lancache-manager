@@ -8,7 +8,8 @@ import {
   attemptAfterRefusal,
   isOwnSignInSaved,
   useEndedAttemptAccess,
-  useRunningSignInRefusal
+  useRunningSignInRefusal,
+  type SignInFailure
 } from './useEndedAttemptAccess';
 import { ENDING_STATUS_RETRIES, ENDING_STATUS_RETRY_MS } from './useSignInEndingWait';
 import { useTimeoutCallback } from './useTimeoutCallback';
@@ -38,6 +39,8 @@ export interface XboxAuthState {
   error: string | null;
   /** The i18n key `error` was translated from, when the hook or the server's refusal named one. */
   errorKey?: string;
+  /** True while `error` says that another sign-in or a sign-out uses the login. */
+  loginInUse?: boolean;
 }
 
 export interface XboxAuthActions {
@@ -127,8 +130,8 @@ export function useXboxMappingAuth(options: UseXboxMappingAuthOptions = {}) {
   const [needsDeviceCode, setNeedsDeviceCode] = useState(false);
   const [deviceUserCode, setDeviceUserCode] = useState('');
   const [deviceVerificationUri, setDeviceVerificationUri] = useState('');
-  const [error, setError] = useState<{ text: string; key?: string } | null>(null);
-  useRunningSignInRefusal(storedStatus, error, setError);
+  const [error, setError] = useState<SignInFailure | null>(null);
+  const loginInUse = useRunningSignInRefusal(storedStatus, error, setError);
   const [abortController, setAbortController] = useState<AbortController | null>(null);
 
   // True while a manager-side login is in flight; gates the auth-state listener so
@@ -416,7 +419,8 @@ export function useXboxMappingAuth(options: UseXboxMappingAuthOptions = {}) {
     deviceUserCode: formCurrent ? deviceUserCode : '',
     deviceVerificationUri: formCurrent ? deviceVerificationUri : '',
     error: formCurrent && error ? error.text : null,
-    errorKey: formCurrent ? error?.key : undefined
+    errorKey: formCurrent ? error?.key : undefined,
+    loginInUse: formCurrent && loginInUse
   };
 
   const actions: XboxAuthActions = {
