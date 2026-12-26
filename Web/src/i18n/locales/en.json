@@ -4210,6 +4210,7 @@
               "title": "Container settings",
               "loadError": "Failed to load the settings: {{error}}",
               "saveError": "Failed to save the settings: {{error}}",
+              "oneSetting": "Container settings: {{setting}}",
               "description": "Applies to all service containers.",
               "save": "Save",
               "overrideNote": "These services use saved restart overrides: {{services}}.",

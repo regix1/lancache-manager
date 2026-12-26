@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { grafanaAnswers, schedulesAnswers } from './live-refetch-harness.mjs';
 import { heldRoute, under } from './loading-pieces-harness.mjs';
-import { prefillAnswers, prefillHubRoute, session, SESSION_ID } from './prefill-page.mjs';
+import { buttonOf, LIBRARY_GAME, openPrefill, pickGame } from './prefill-page.mjs';
 import { riotLanguages } from './prefill-panel.mjs';
 import {
   answers,
@@ -28,8 +28,6 @@ const t = translator('en');
 const WIDTH = 1440;
 const SCHEDULED = 'management.schedules.services.scheduledPrefill.config';
 
-const DEFAULTS = '/api/system/prefill-defaults';
-const GAME = { appId: '10', name: 'Harbor Quest' };
 /** The saved settings, each other than what the page starts with. */
 const SAVED = {
   operatingSystems: ['windows'],
@@ -47,66 +45,11 @@ const START_VALUES = [
 ];
 /** What the run of each start button asks for, beside the limits. */
 const ASKS = {
-  prefill: { appIds: [GAME.appId] },
+  prefill: { appIds: [LIBRARY_GAME.appId] },
   'prefill-all': { all: true },
   'prefill-recent': { recent: true },
   'prefill-recent-purchased': { recentlyPurchased: true },
   'prefill-top': { top: 50 }
-};
-
-/** The Prefill page of a signed-in `service`, its settings read held, and the runs it asked for. */
-const openPrefill = async (browser, service) => {
-  const path = `/api/${service.serviceBasePath}/sessions/${SESSION_ID}`;
-  const base = prefillAnswers();
-  const serve = server({
-    ...base,
-    '/api/auth/status': { ...base['/api/auth/status'], [service.sessionEnabledField]: true },
-    '/api/prefill-admin/cache': [],
-    [DEFAULTS]: SAVED,
-    [`${path}/games`]: [GAME],
-    [`${path}/runs`]: []
-  });
-  const posts = {
-    [`${path}/cache-status`]: { upToDateAppIds: [], outdatedAppIds: [], unknownAppIds: [] },
-    [`${path}/selected-apps`]: { message: 'Apps selected', count: 1 },
-    [`${path}/prefill`]: { success: true, runId: 'run-1' }
-  };
-  const runs = [];
-  const answer = (route) => {
-    const request = route.request();
-    const { pathname } = new URL(request.url());
-    if (request.method() !== 'POST' || !posts[pathname]) return serve(route);
-    if (pathname === `${path}/prefill`) runs.push(request.postDataJSON());
-    return route.fulfill({ json: posts[pathname] });
-  };
-  const held = heldRoute(answer, { hold: under(DEFAULTS) });
-  const opened = await openTab(browser, {
-    width: WIDTH,
-    language: 'en',
-    stored: { 'lancache-selected-service': service.id },
-    tab: 'prefill',
-    shown: '.prefill-log-card',
-    route: prefillHubRoute(service.hubPath.slice(1), held.route, {
-      GetMySessions: [session()],
-      GetSelectedAppsStatusAsync: {
-        totalDownloadSize: 5000,
-        apps: [{ ...GAME, downloadSize: 5000, isUpToDate: false }]
-      }
-    })
-  });
-  return { ...opened, runs, release: () => held.release(answer) };
-};
-
-const buttonOf = (page, command) =>
-  page.getByRole('button', { name: t(`prefill.commands.${command}.label`) }).first();
-
-/** Picks the one game of the library, as the button that prefills the picked games needs one. */
-const pickGame = async (page) => {
-  await buttonOf(page, 'select-apps').click();
-  const dialog = page.locator('[role="dialog"]');
-  await dialog.getByText(GAME.name, { exact: true }).first().click();
-  await dialog.getByRole('button', { name: t('prefill.gameSelection.saveSelection') }).click();
-  await dialog.waitFor({ state: 'detached' });
 };
 
 /** Presses the start button of `command` and confirms it; returns what the page then sent. */
@@ -129,7 +72,7 @@ browserTest(
     assert.ok(PREFILL_SERVICES.length > 0, 'no prefill service was found');
     const wrong = [];
     for (const service of PREFILL_SERVICES) {
-      const { context, page, runs, release } = await openPrefill(browser, service);
+      const { context, page, runs, release } = await openPrefill(browser, service, SAVED);
       const check = async (when, command) => {
         const { operatingSystems, maxConcurrency, ...asked } = await start(page, runs, command);
         const name = `${service.id}, ${command}`;

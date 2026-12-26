@@ -4,6 +4,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { hookStore, saveFailure, turn } from './component-hooks.mjs';
 import { inert as stub, withStubs } from './component-tree.mjs';
+import { changeFailure, failedWith } from './failure-attempt.mjs';
 import { LoadingSpinner } from './markup-shape.mjs';
 import { guestSession } from './session-preferences-pane.mjs';
 import { compileToUrl, compileTree, inert, make, moduleUrl } from './transpile-module.mjs';
@@ -176,6 +177,8 @@ test("a guest's prefill access rows send nothing until Save, and a failed Save k
     useSaveFailure: saveFailure(store.hooks),
     useDefaultGuestPreferences: () => ({ prefs: { allowedTimeFormats: [] } }),
     getErrorMessage: (error) => error.message,
+    changeFailure,
+    failedWith,
     DEFAULT_PREFERENCES,
     MAX_THREAD_VALUE,
     PREFILL_SERVICES,

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { failedAttempt, slot } from './failure-attempt.mjs';
+import { changeFailure, failedWith, slot } from './failure-attempt.mjs';
 import { signInDialog } from './lifted-handlers.mjs';
 import { bindLifted, liftConstArrow } from './transpile-module.mjs';
 
@@ -88,9 +88,8 @@ test('a failed account delete shows the reason inside the delete dialog', async 
     },
     onConfirmationClose: () => assert.fail('a failed delete closed its dialog'),
     setDeleteError: shown.set,
-    failedAttempt,
-    getErrorMessage: (error) => error.message,
-    getChangeErrorMessage: (error) => error.message,
+    changeFailure,
+    failedWith,
     notifyError: () => undefined,
     t: (key) => key
   });

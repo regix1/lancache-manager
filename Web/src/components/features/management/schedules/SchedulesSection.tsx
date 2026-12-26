@@ -49,8 +49,8 @@ import {
 } from './types';
 import { APP_EVENTS } from '@utils/constants';
 import { formatCount } from '@utils/formatters';
-import { getChangeErrorMessage, getErrorMessage, isTimeoutError } from '@utils/error';
-import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
+import { changeFailure, getErrorMessage, isTimeoutError } from '@utils/error';
+import { failedWith, type ChangeFailure } from '@utils/failureAttempt';
 import { translateStageKeyMessage } from '@utils/stageKeyMessage';
 import { VARIANT_BY_STATUS } from '@utils/statusVariant';
 import { formatLastRun } from './scheduleFormatting';
@@ -1408,8 +1408,8 @@ const SchedulesSection: React.FC<SchedulesSectionProps> = ({
   // first rather than acting on the click.
   const [runAllConfirmOpen, setRunAllConfirmOpen] = useState(false);
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
-  const [runAllError, setRunAllError] = useState<FailureAttempt | null>(null);
-  const [resetError, setResetError] = useState<FailureAttempt | null>(null);
+  const [runAllError, setRunAllError] = useState<ChangeFailure | null>(null);
+  const [resetError, setResetError] = useState<ChangeFailure | null>(null);
   // Map of schedule key -> glow variant. `navigate` is the default (2-pulse attention
   // grab) used by Run Now and external View Schedule navigation. `subtle` is used by
   // Reset to Defaults where every row flashes at once and needs to feel like an
@@ -1865,8 +1865,9 @@ const SchedulesSection: React.FC<SchedulesSectionProps> = ({
       flashAll();
       setResetConfirmOpen(false);
     } catch (err) {
-      setResetError(failedAttempt(getChangeErrorMessage(err)));
-      notifyError(t('management.schedules.resetFailed'), err, { silent: true });
+      const title = t('management.schedules.resetFailed');
+      setResetError(failedWith(changeFailure(title, err)));
+      notifyError(title, err, { silent: true });
     } finally {
       setResetting(false);
     }
@@ -1891,8 +1892,9 @@ const SchedulesSection: React.FC<SchedulesSectionProps> = ({
       }
       setRunAllConfirmOpen(false);
     } catch (err: unknown) {
-      setRunAllError(failedAttempt(getChangeErrorMessage(err)));
-      notifyError(t('management.schedules.runAllFailed'), err, { silent: true });
+      const title = t('management.schedules.runAllFailed');
+      setRunAllError(failedWith(changeFailure(title, err)));
+      notifyError(title, err, { silent: true });
     } finally {
       setRunningAll(false);
     }
@@ -2176,12 +2178,7 @@ const SchedulesSection: React.FC<SchedulesSectionProps> = ({
           {t('management.schedules.runAllConfirmBody', { count: schedules.length })}
         </p>
         {runAllError !== null && (
-          <Alert
-            key={runAllError.attempt}
-            color="error"
-            icon={null}
-            title={t('management.schedules.runAllFailed')}
-          >
+          <Alert key={runAllError.attempt} color="error" icon={null} title={runAllError.title}>
             {runAllError.text}
           </Alert>
         )}
@@ -2198,12 +2195,7 @@ const SchedulesSection: React.FC<SchedulesSectionProps> = ({
       >
         <p className="text-sm text-themed-muted">{t('management.schedules.resetConfirmBody')}</p>
         {resetError !== null && (
-          <Alert
-            key={resetError.attempt}
-            color="error"
-            icon={null}
-            title={t('management.schedules.resetFailed')}
-          >
+          <Alert key={resetError.attempt} color="error" icon={null} title={resetError.title}>
             {resetError.text}
           </Alert>
         )}

@@ -15,6 +15,7 @@ import {
   managementCard,
   openTab,
   pickOption,
+  pickRange,
   sectionToggle,
   shownText,
   waitFor
@@ -230,13 +231,6 @@ browserTest('the prefill history claims nothing about a filter that is out', asy
     await context.close();
   }
 });
-
-/** Picks the time range `range` in the header of the page. */
-const pickRange = async (page, range) => {
-  await page.getByRole('button', { name: t('common.timeFilter.title'), exact: true }).click();
-  await page.evaluate(settle);
-  await page.getByText(t(`common.timeFilter.options.${range}.label`), { exact: true }).click();
-};
 
 const NO_ROWS = emptyRows(`${builtAppOrigin}/api/downloads/retro`);
 const DOWNLOADS_CLAIMS = [

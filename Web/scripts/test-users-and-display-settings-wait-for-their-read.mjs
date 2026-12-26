@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { schedulesAnswers } from './live-refetch-harness.mjs';
-import { heldRoute } from './loading-pieces-harness.mjs';
+import { heldReads } from './loading-pieces-harness.mjs';
 import {
   adminName,
   answerGet,
@@ -50,20 +50,6 @@ const savedGuestDefaults = {
   showDatasourceLabels: false,
   showClientNicknames: true,
   allowedTimeFormats: ['server-24h']
-};
-
-/** The server of `stub` with the reads of `paths` held until `end` answers them or lets them fail. */
-const heldReads = (stub, paths, serve = server(stub)) => {
-  const hold = (url, request) => request.method() === 'GET' && paths.includes(url.pathname);
-  const held = heldRoute(serve, { hold });
-  const endings = {
-    answered: serve,
-    failed: (route) => {
-      const request = route.request();
-      return hold(new URL(request.url()), request) ? failed(route) : serve(route);
-    }
-  };
-  return { route: held.route, end: (ending) => held.release(endings[ending]) };
 };
 
 /** Fails with every problem in `wrong`, each named once although both endings meet it. */

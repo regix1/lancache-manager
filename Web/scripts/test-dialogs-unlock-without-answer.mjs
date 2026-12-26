@@ -326,9 +326,9 @@ test('case C: representative dialogs unlock with changeNoAnswer on timeout', asy
       useSelectionSet: () => ({ selected: new Set(['primary']), toggle: () => undefined }),
       useSectionExpanded: () => [true, () => undefined],
       useAccordionGroupItem: () => undefined,
-      getChangeErrorMessage,
+      changeFailure,
       getErrorMessage: (error) => (error instanceof Error ? error.message : String(error)),
-      failedAttempt,
+      failedWith,
       ApiService: {
         isRsyncAvailable: async () => ({ available: true }),
         clearAllCache: async () => {
@@ -514,12 +514,14 @@ test('case C: representative dialogs unlock with changeNoAnswer on timeout', asy
     setSaveErrors: (update) => {
       saveErrors = typeof update === 'function' ? update(saveErrors) : update;
     },
+    setPartlySaved: () => undefined,
     setReadErrors: () => undefined,
     setDays: () => undefined,
     setMode: () => undefined,
     onClose: () => undefined,
     notifyError: (message) => closedNotices.push(message),
     getChangeErrorMessage,
+    isTimeoutError,
     isUnansweredError,
     failedWith,
     failedAttempt,
@@ -540,7 +542,7 @@ test('case C: representative dialogs unlock with changeNoAnswer on timeout', asy
   })();
   assert.equal(clearing, false);
   assert.equal(clearOpen, false);
-  assert.equal(clearOutcome.text, 'base.settings.clearLogins.failed:common.errors.changeNoAnswer');
+  assert.equal(clearOutcome.text, 'common.errors.changeNoAnswer');
   assert.equal(saveErrors.days.text, 'common.errors.changeNoAnswer');
   assert.equal(saveErrors.mode.text, 'common.errors.changeNoAnswer');
   assert.deepEqual(closedNotices, []);
@@ -732,8 +734,8 @@ test('case H: schedule Reset defaults and Run all unlock while fetchSchedules st
       },
       setResetError: () => undefined,
       setRunAllError: () => undefined,
-      failedAttempt,
-      getChangeErrorMessage: (error) => (error instanceof Error ? error.message : String(error))
+      changeFailure,
+      failedWith
     });
     const done = await Promise.race([
       handler().then(() => 'resolved'),

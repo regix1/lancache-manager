@@ -20,7 +20,7 @@ import {
   moduleUrl,
   parseSource
 } from './transpile-module.mjs';
-import { failedAttempt, shownText, slot } from './failure-attempt.mjs';
+import { changeFailure, failedAttempt, failedWith, shownText, slot } from './failure-attempt.mjs';
 import { english, openForm } from './lifted-handlers.mjs';
 
 const { isTimeoutError, isUnansweredError } = await import(
@@ -75,6 +75,7 @@ const settingsSaveHarness = () => {
       ApiService: { updatePersistentPrefillValidity: () => put.promise },
       setReadErrors: () => undefined,
       setSaveErrors: () => undefined,
+      setPartlySaved: () => undefined,
       setDays: () => undefined,
       mode: 'killOnRestart',
       setMode: () => undefined,
@@ -1807,13 +1808,12 @@ for (const [label, contains, request, setOpen, setError, failedKey] of [
         errors.push(message);
       },
       t: (key) => key,
-      getErrorMessage: (error) => error.message,
-      getChangeErrorMessage: (error) => error.message,
+      changeFailure,
       setResetting: () => undefined,
       setRunningAll: () => undefined,
       [setOpen]: (value) => opened.push(value),
       [setError]: (update) => errors.push(shownText(update)),
-      failedAttempt
+      failedWith
     });
     await handler();
 

@@ -18,6 +18,7 @@ import {
   getChangeErrorMessage,
   getErrorMessage,
   isAbortError,
+  isTimeoutError,
   isUnansweredError
 } from '@utils/error';
 import { failedAttempt, failedWith, type FailureAttempt } from '@utils/failureAttempt';
@@ -50,6 +51,8 @@ export function ScheduledPrefillSharedSettingsModal({
   const [saveErrors, setSaveErrors] = useState<{ days?: FailureAttempt; mode?: FailureAttempt }>(
     {}
   );
+  // The last save stored at least one setting, so a failure beside it left the settings half saved.
+  const [partlySaved, setPartlySaved] = useState(false);
   const [saving, setSaving] = useState(false);
   const [clearOpen, setClearOpen] = useState(false);
   const [clearing, setClearing] = useState(false);
@@ -168,6 +171,22 @@ export function ScheduledPrefillSharedSettingsModal({
     if (saving || clearing) return;
     const opening = session.current.id;
     const current = () => session.current.opened && session.current.id === opening;
+    // A change that got no answer in time may still go through, so its text does not call it failed.
+    const failureText = (key: 'saveError' | 'clearLogins.failed', error: unknown) => {
+      const reason = getChangeErrorMessage(error);
+      return isTimeoutError(error) ? reason : t(`${baseKey}.settings.${key}`, { error: reason });
+    };
+    // The lines of the popup for a save that ends after the dialog closed. Without an answer the
+    // text above does not say which setting it is about, so the popup names it.
+    const closedLines = (
+      label: 'persistentValidityLabel' | 'persistenceModeLabel',
+      error: unknown
+    ): [string, string?] => {
+      const failure = failureText('saveError', error);
+      if (!isTimeoutError(error)) return [failure];
+      const setting = t(`${baseKey}.settings.${label}`);
+      return [t(`${baseKey}.settings.oneSetting`, { setting }), failure];
+    };
     // A clear switched on or off while this save runs was never acted on, so it keeps the dialog
     // open for the next Save.
     const clearRevision = revisions.current.clear;
@@ -201,12 +220,7 @@ export function ScheduledPrefillSharedSettingsModal({
         if (!current()) return;
         clearFailed = true;
         setClearOutcome(
-          failedWith({
-            failed: true,
-            text: t(`${baseKey}.settings.clearLogins.failed`, {
-              error: getChangeErrorMessage(error)
-            })
-          })
+          failedWith({ failed: true, text: failureText('clearLogins.failed', error) })
         );
       } finally {
         if (current()) {
@@ -217,7 +231,8 @@ export function ScheduledPrefillSharedSettingsModal({
     }
     setSaving(true);
     const pending: Promise<void>[] = [];
-    const closedErrors: string[] = [];
+    const closedErrors: [string, string?][] = [];
+    let accepted = false;
     if (days !== null && saved.current.days !== null && dirty.current.days) {
       revisions.current.days += 1;
       const daysRevision = revisions.current.days;
@@ -226,6 +241,7 @@ export function ScheduledPrefillSharedSettingsModal({
       pending.push(
         ApiService.updatePersistentPrefillValidity({ days })
           .then(() => {
+            accepted = true;
             daysWrite.current.pending -= 1;
             daysWrite.current.serial += 1;
             daysWrite.current.unanswered = false;
@@ -257,9 +273,9 @@ export function ScheduledPrefillSharedSettingsModal({
             if (current())
               setSaveErrors((previous) => ({
                 ...previous,
-                days: failedAttempt(getChangeErrorMessage(error))(previous.days ?? null)
+                days: failedAttempt(failureText('saveError', error))(previous.days ?? null)
               }));
-            else closedErrors.push(getChangeErrorMessage(error));
+            else closedErrors.push(closedLines('persistentValidityLabel', error));
           })
       );
     }
@@ -271,6 +287,7 @@ export function ScheduledPrefillSharedSettingsModal({
       pending.push(
         ApiService.setScheduledPrefillPersistence(mode)
           .then((result) => {
+            accepted = true;
             modeWrite.current.pending -= 1;
             modeWrite.current.serial += 1;
             if (revisions.current.mode !== modeRevision) return;
@@ -292,9 +309,9 @@ export function ScheduledPrefillSharedSettingsModal({
             if (current())
               setSaveErrors((previous) => ({
                 ...previous,
-                mode: failedAttempt(getChangeErrorMessage(error))(previous.mode ?? null)
+                mode: failedAttempt(failureText('saveError', error))(previous.mode ?? null)
               }));
-            else closedErrors.push(getChangeErrorMessage(error));
+            else closedErrors.push(closedLines('persistenceModeLabel', error));
           })
       );
     }
@@ -302,10 +319,10 @@ export function ScheduledPrefillSharedSettingsModal({
     void containers.loadPersistentContainers();
     setSaving(false);
     if (!current()) {
-      for (const message of closedErrors)
-        notifyError(t(`${baseKey}.settings.saveError`, { error: message }));
+      for (const lines of closedErrors) notifyError(...lines);
       return;
     }
+    setPartlySaved(accepted);
     if (
       !dirty.current.days &&
       !dirty.current.mode &&
@@ -388,7 +405,7 @@ export function ScheduledPrefillSharedSettingsModal({
                         className="scheduled-prefill-shared-settings__feedback"
                         key={saveErrors.days.attempt}
                       >
-                        {t(`${baseKey}.settings.saveError`, { error: saveErrors.days.text })}
+                        {saveErrors.days.text}
                       </Alert>
                     )}
                   </div>
@@ -429,10 +446,11 @@ export function ScheduledPrefillSharedSettingsModal({
                   )}
                   {saveErrors.mode && (
                     <Alert color="error" key={saveErrors.mode.attempt}>
-                      {t(`${baseKey}.settings.saveError`, { error: saveErrors.mode.text })}
+                      {saveErrors.mode.text}
                     </Alert>
                   )}
-                  {(saveErrors.days || saveErrors.mode) &&
+                  {partlySaved &&
+                    (saveErrors.days || saveErrors.mode) &&
                     (dirty.current.days || dirty.current.mode) && (
                       <p className="scheduled-prefill-shared-settings__feedback">
                         {t(`${baseKey}.settings.partialSave`)}

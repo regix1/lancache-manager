@@ -771,6 +771,32 @@ export const SIGNED_OUT = {
   expiresAt: null
 };
 
+/** `stub` as the reader `account`, fields of `/api/auth/status`, gets it. */
+export const readBy = (stub, account) => ({
+  ...stub,
+  '/api/auth/status': { ...stub['/api/auth/status'], ...account }
+});
+
+/** Opens the Events page of an install without events for the reader `account`. */
+export const openEvents = (browser, account = {}) =>
+  openTab(browser, {
+    width: 1440,
+    language: 'en',
+    route: server(readBy({ ...answers(), '/api/events': [], '/api/events/active': [] }, account)),
+    tab: 'events',
+    shown: '.calendar-controls'
+  });
+
+/** Picks the time range `range` in the header of the page. */
+export const pickRange = async (page, range) => {
+  await page.getByRole('button', { name: t('common.timeFilter.title'), exact: true }).click();
+  await page.evaluate(settle);
+  await page
+    .locator('.ed-option')
+    .filter({ hasText: t(`common.timeFilter.options.${range}.description`) })
+    .click();
+};
+
 /** The Management page's section ids, in the order its navigation lists them. */
 export const sectionIds = [
   'settings',

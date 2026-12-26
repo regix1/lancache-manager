@@ -4,7 +4,13 @@ import test from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import typescript from 'typescript';
-import { ApiError, failedAttempt, shownText } from './failure-attempt.mjs';
+import {
+  ApiError,
+  changeFailure,
+  failedAttempt,
+  failedWith,
+  shownText
+} from './failure-attempt.mjs';
 import { attributeOf } from './source-contracts.mjs';
 import {
   bindLifted,
@@ -42,7 +48,6 @@ const recorder = () => {
 const shared = () => ({
   t: (key) => key,
   getErrorMessage: (error) => error.message,
-  getChangeErrorMessage: (error) => error.message,
   onError: recorder(),
   onSuccess: recorder(),
   onDataRefresh: recorder()
@@ -134,7 +139,8 @@ const runOrphans = async (api) => {
     setRemovingOrphaned: recorder(),
     setConfirmRemoveOrphaned: recorder(),
     setRemoveOrphanedError: recorder(),
-    failedAttempt
+    changeFailure,
+    failedWith
   };
   await bindLifted(orphanSource, bindings)();
   return bindings;
@@ -802,7 +808,8 @@ test('a refused per-service Clear passes the refusal on as it came, never matche
       ApiService: { removeServiceFromDatasourceLogs: () => Promise.reject(refusal) },
       formatServiceLabel: (service) => service,
       getErrorMessage: (error) => error.message,
-      failedAttempt: (text) => ({ attempt: 1, text }),
+      changeFailure,
+      failedWith: ({ text }) => ({ attempt: 1, text }),
       console: { error: () => undefined },
       isServiceRemovalPending: () => false,
       pendingServiceRemovalRef: { current: { datasource: 'alpha', service: 'steam' } },

@@ -7,7 +7,7 @@ import { useSignalR } from '@contexts/SignalRContext/useSignalR';
 import type { DaemonSessionTerminatedEvent } from '@contexts/SignalRContext/types';
 import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
 import { getChangeErrorMessage, getErrorMessage, isAbortError, isTimeoutError } from '@utils/error';
-import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
+import { failedAttempt, failedWith, type FailureAttempt } from '@utils/failureAttempt';
 import { SAVE_TIMEOUT_MS } from '@utils/saveQueue';
 import {
   dropUnlistedFinishedRuns,
@@ -53,7 +53,10 @@ import {
   usePersistentLoginStoreVersion
 } from './persistentLoginStore';
 import { normalizePersistentLoginClearResults } from './persistentLoginClearResult';
-import type { ScheduledPrefillPersistentActionState } from './scheduledPrefillPersistentTypes';
+import type {
+  ScheduledPrefillPersistentActionFailure,
+  ScheduledPrefillPersistentActionState
+} from './scheduledPrefillPersistentTypes';
 import type { ScheduledPrefillServiceKey } from './types';
 import { getIntegrationReasonKey } from '../../../../../types';
 
@@ -749,9 +752,9 @@ export function useScheduledPrefillContainers(activeService: ScheduledPrefillSer
     );
   });
 
-  const [errors, setErrors] = useState<Partial<Record<ScheduledPrefillServiceKey, FailureAttempt>>>(
-    {}
-  );
+  const [errors, setErrors] = useState<
+    Partial<Record<ScheduledPrefillServiceKey, ScheduledPrefillPersistentActionFailure>>
+  >({});
   // Which action wrote each entry in `errors`, so a Services row shows only its own Start failure.
   const [errorActions, setErrorActions] = useState<
     Partial<Record<ScheduledPrefillServiceKey, ScheduledPrefillPersistentActionState['action']>>
@@ -916,7 +919,10 @@ export function useScheduledPrefillContainers(activeService: ScheduledPrefillSer
       setErrors((previous) => ({
         ...previous,
         [serviceKey]: failed
-          ? failedAttempt(getChangeErrorMessage(error))(previous[serviceKey] ?? null)
+          ? failedWith({
+              text: getChangeErrorMessage(error),
+              unanswered: isTimeoutError(error)
+            })(previous[serviceKey] ?? null)
           : undefined
       }));
       setErrorActions((previous) => ({ ...previous, [serviceKey]: failed ? action : undefined }));

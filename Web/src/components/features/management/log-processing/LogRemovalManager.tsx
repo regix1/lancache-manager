@@ -10,8 +10,13 @@ import ApiService from '@services/api.service';
 import { ApiError } from '@services/apiError';
 import { type AuthMode } from '@services/auth.service';
 import { formatServiceLabel } from '@utils/serviceDisplayName';
-import { getChangeErrorMessage, getErrorMessage } from '@utils/error';
-import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
+import { changeFailure, getErrorMessage, isTimeoutError } from '@utils/error';
+import {
+  failedAttempt,
+  failedWith,
+  type ChangeFailure,
+  type FailureAttempt
+} from '@utils/failureAttempt';
 import { useNotifications } from '@contexts/notifications';
 import { NOTIFICATION_TITLE_KEYS } from '@contexts/notifications/notificationTitleKeys';
 import { REMOVAL_TYPES } from '@contexts/notifications/constants';
@@ -183,7 +188,7 @@ const LogRemovalManager: React.FC<LogRemovalManagerProps> = ({ authMode, mockMod
   const shownServiceRemoval = useHeldValue(pendingServiceRemoval);
   const pendingServiceRemovalRef = useRef(pendingServiceRemoval);
   pendingServiceRemovalRef.current = pendingServiceRemoval;
-  const [serviceRemovalError, setServiceRemovalError] = useState<FailureAttempt | null>(null);
+  const [serviceRemovalError, setServiceRemovalError] = useState<ChangeFailure | null>(null);
   const [pendingLogFileDeletion, setPendingLogFileDeletion] = useState<string | null>(null);
   // Datasources whose log file delete is in flight; each busies only its own Delete button.
   const deletingLogFiles = useSelectionSet<string>();
@@ -414,6 +419,9 @@ const LogRemovalManager: React.FC<LogRemovalManagerProps> = ({ authMode, mockMod
     if (isServiceRemovalPending(key)) return;
     const request = ApiService.removeServiceFromDatasourceLogs(datasourceName, serviceName);
     markServiceRemovalStarting(key, request);
+    const title = t('management.logRemoval.errors.removeServiceFailed', {
+      service: formatServiceLabel(serviceName)
+    });
 
     try {
       const result = await request;
@@ -443,7 +451,7 @@ const LogRemovalManager: React.FC<LogRemovalManagerProps> = ({ authMode, mockMod
           pendingServiceRemovalRef.current?.datasource === datasourceName &&
           pendingServiceRemovalRef.current?.service === serviceName
         ) {
-          setServiceRemovalError(failedAttempt(message));
+          setServiceRemovalError(failedWith({ title, text: message }));
         } else {
           onError?.(message);
         }
@@ -456,14 +464,14 @@ const LogRemovalManager: React.FC<LogRemovalManagerProps> = ({ authMode, mockMod
         pendingServiceRemovalRef.current?.datasource === datasourceName &&
         pendingServiceRemovalRef.current?.service === serviceName
       ) {
-        setServiceRemovalError(failedAttempt(getChangeErrorMessage(err)));
-      } else {
+        setServiceRemovalError(failedWith(changeFailure(title, err)));
+      } else if (isTimeoutError(err)) {
         onError?.(
-          t('management.logRemoval.errors.removeServiceFailed', {
-            service: formatServiceLabel(serviceName)
-          }),
-          err
+          t('management.logRemoval.modal.removeServiceLogs'),
+          t('common.errors.changeNoAnswer')
         );
+      } else {
+        onError?.(title, err);
       }
       clearServiceRemovalPending(key);
     }
@@ -1077,13 +1085,10 @@ const LogRemovalManager: React.FC<LogRemovalManagerProps> = ({ authMode, mockMod
 
         {serviceRemovalError !== null && (
           <Alert
-            color="error"
-            title={t('management.logRemoval.errors.removeServiceFailed', {
-              service: shownServiceRemoval
-                ? formatServiceLabel(shownServiceRemoval.service)
-                : undefined
-            })}
             key={serviceRemovalError.attempt}
+            color="error"
+            icon={null}
+            title={serviceRemovalError.title}
           >
             {serviceRemovalError.text}
           </Alert>
@@ -1126,9 +1131,10 @@ const LogRemovalManager: React.FC<LogRemovalManagerProps> = ({ authMode, mockMod
 
         {logFileDeleteError !== null && (
           <Alert
-            color="error"
-            title={t('management.logRemoval.errors.deleteFailed')}
             key={logFileDeleteError.attempt}
+            color="error"
+            icon={null}
+            title={t('management.logRemoval.errors.deleteFailed')}
           >
             {logFileDeleteError.text}
           </Alert>

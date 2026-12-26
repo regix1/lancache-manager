@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buttonLabeled, modalTitled, ofType } from './component-tree.mjs';
+import { buttonLabeled, modalTitled, ofType, textsIn } from './component-tree.mjs';
 import { deferred } from './login-hook-drivers.mjs';
 import { LOST_ANSWERS, refusedChange } from './lost-answers.mjs';
 import { mountDialog } from './schedule-dialog.mjs';
@@ -8,7 +8,11 @@ import { mountDialog } from './schedule-dialog.mjs';
 const DIALOG =
   'src/components/features/management/schedules/scheduled-prefill/ScheduledPrefillSharedSettingsModal.tsx';
 const SERVICES = ['steam', 'epic', 'xbox', 'battleNet', 'riot'];
-const SAVE = 'management.schedules.services.scheduledPrefill.config.settings.save';
+const TEXTS = 'management.schedules.services.scheduledPrefill.config.settings';
+const SAVE = `${TEXTS}.save`;
+
+/** A text as its key and the values put into it. One function, because the dialog reads again when it changes. */
+const t = (key, values = {}) => [key, ...Object.values(values)].join(' ');
 
 // The days box stays editable while a save runs; the mode control is off until the save ends.
 const SETTINGS = {
@@ -31,36 +35,40 @@ const openSettings = async () => {
   const stored = { days: SETTINGS.days.before, mode: SETTINGS.mode.before };
   const writes = [];
   const closed = [];
+  const popups = [];
+  const props = {
+    opened: true,
+    onClose: () => closed.push(true),
+    containers: { clearLogins: async () => [], loadPersistentContainers: async () => undefined }
+  };
   const write = (setting, value, answer) => {
     const gate = deferred();
     writes.push({ store: () => (stored[setting] = value), gate });
     return gate.promise.then(() => answer);
   };
-  const dialog = await mountDialog(
-    DIALOG,
-    'ScheduledPrefillSharedSettingsModal',
-    {
-      opened: true,
-      onClose: () => closed.push(true),
-      containers: { clearLogins: async () => [], loadPersistentContainers: async () => undefined }
-    },
-    {
-      useErrorHandler: () => ({ notifyError: () => undefined }),
-      ApiService: {
-        getPersistentPrefillValidity: async () => ({ days: stored.days }),
-        getScheduledPrefillConfig: async () => ({
-          persistenceMode: stored.mode,
-          ...Object.fromEntries(SERVICES.map((key) => [key, { persistenceMode: null }]))
-        }),
-        updatePersistentPrefillValidity: ({ days }) => write('days', days, { days }),
-        setScheduledPrefillPersistence: (mode) => write('mode', mode, { persistenceMode: mode })
-      }
+  const dialog = await mountDialog(DIALOG, 'ScheduledPrefillSharedSettingsModal', props, {
+    useTranslation: () => ({ t }),
+    useErrorHandler: () => ({ notifyError: (...lines) => popups.push(lines) }),
+    ApiService: {
+      getPersistentPrefillValidity: async () => ({ days: stored.days }),
+      getScheduledPrefillConfig: async () => ({
+        persistenceMode: stored.mode,
+        ...Object.fromEntries(SERVICES.map((key) => [key, { persistenceMode: null }]))
+      }),
+      updatePersistentPrefillValidity: ({ days }) => write('days', days, { days }),
+      setScheduledPrefillPersistence: (mode) => write('mode', mode, { persistenceMode: mode })
     }
-  );
+  });
   return {
     stored,
     writes,
     closed,
+    popups,
+    close: async () => {
+      props.opened = false;
+      await dialog.settle();
+    },
+    texts: () => textsIn(dialog.render()),
     settle: dialog.settle,
     unmount: dialog.unmount,
     pick: async (setting, value) => {
@@ -129,4 +137,58 @@ test('the old shared prefill setting can be saved again after a save without an 
     }
   }
   assert.deepEqual(wrong, [], 'the old value cannot be saved back');
+});
+
+test('the dialog says that some settings were saved only when the save stored one', async () => {
+  const dialog = await openSettings();
+  const partlySaved = () => dialog.texts().includes(`${TEXTS}.partialSave`);
+  try {
+    await dialog.pick('days', SETTINGS.days.after);
+    await dialog.pressSave();
+    dialog.writes[0].gate.reject(refusedChange());
+    await dialog.settle();
+    assert.equal(partlySaved(), false, 'the only setting sent was refused');
+
+    await dialog.pick('mode', SETTINGS.mode.after);
+    await dialog.pressSave();
+    assert.equal(dialog.writes.length, 3);
+    dialog.writes[1].gate.reject(refusedChange());
+    dialog.writes[2].gate.resolve();
+    await dialog.settle();
+    assert.equal(partlySaved(), true, 'one of two settings was stored');
+
+    await dialog.pressSave();
+    dialog.writes[3].gate.reject(refusedChange());
+    await dialog.settle();
+    assert.equal(partlySaved(), false, 'the retry sent one setting, which was refused');
+    assert.deepEqual(dialog.closed, []);
+  } finally {
+    dialog.unmount();
+  }
+});
+
+test('a setting whose save ends after the dialog closed is named, and called failed only when it was refused', async () => {
+  for (const [setting, label] of [
+    ['days', 'persistentValidityLabel'],
+    ['mode', 'persistenceModeLabel']
+  ])
+    for (const [failure, popup] of [
+      [
+        LOST_ANSWERS['the answer took too long'],
+        [`${TEXTS}.oneSetting ${TEXTS}.${label}`, 'common.errors.changeNoAnswer']
+      ],
+      [refusedChange, [`${TEXTS}.saveError Refused`]]
+    ]) {
+      const dialog = await openSettings();
+      try {
+        await dialog.pick(setting, SETTINGS[setting].after);
+        await dialog.pressSave();
+        await dialog.close();
+        dialog.writes[0].gate.reject(failure());
+        await dialog.settle();
+        assert.deepEqual(dialog.popups, [popup], setting);
+      } finally {
+        dialog.unmount();
+      }
+    }
 });

@@ -9,8 +9,13 @@ import { ChangedElsewhereAlert } from '@components/common/ChangedElsewhereAlert'
 import { useErrorHandler } from '@hooks/useErrorHandler';
 import { useHeldValue } from '@hooks/useHeldValue';
 import { useRefusedSave } from '@hooks/useRefusedSave';
-import { getChangeErrorMessage } from '@utils/error';
-import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
+import { changeFailure, getChangeErrorMessage } from '@utils/error';
+import {
+  failedAttempt,
+  failedWith,
+  type ChangeFailure,
+  type FailureAttempt
+} from '@utils/failureAttempt';
 import type { UnansweredCreate } from '@utils/ownCreate';
 import type { AccountConfirmation, AccountEditor, UserAccount } from './types';
 import type { UserAccountsState } from './useUserAccounts';
@@ -44,7 +49,7 @@ const AccountDialogs: React.FC<AccountDialogsProps> = ({
   const shownEditor = useHeldValue(editor);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<FailureAttempt | null>(null);
-  const [deleteError, setDeleteError] = useState<FailureAttempt | null>(null);
+  const [deleteError, setDeleteError] = useState<ChangeFailure | null>(null);
   const [busyAccountId, setBusyAccountId] = useState<string | null>(null);
   // True while the delete dialog's request is out, so a repeat confirm sends nothing.
   const deleteInProgressRef = useRef(false);
@@ -135,8 +140,9 @@ const AccountDialogs: React.FC<AccountDialogsProps> = ({
       onConfirmationClose();
     } catch (err: unknown) {
       // The open dialog shows the reason, so a popup would repeat it.
-      setDeleteError(failedAttempt(getChangeErrorMessage(err)));
-      notifyError(t('user.accounts.errors.delete'), err, {
+      const title = t('user.accounts.errors.delete');
+      setDeleteError(failedWith(changeFailure(title, err)));
+      notifyError(title, err, {
         silent: true,
         logLabel: 'Failed to delete an account'
       });
@@ -259,12 +265,7 @@ const AccountDialogs: React.FC<AccountDialogsProps> = ({
               })}
             </p>
             {deleteError && (
-              <Alert
-                key={deleteError.attempt}
-                color="error"
-                icon={null}
-                title={t('user.accounts.errors.delete')}
-              >
+              <Alert key={deleteError.attempt} color="error" icon={null} title={deleteError.title}>
                 {deleteError.text}
               </Alert>
             )}

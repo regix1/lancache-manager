@@ -13,6 +13,8 @@ interface DomainSourceFooterProps {
   onRefresh: () => void;
   refreshing: boolean;
   refreshError: string | null;
+  /** The refresh got no answer, so `refreshError` stands without a word that it failed. */
+  refreshUnanswered: boolean;
   reloadError: string | null;
 }
 
@@ -21,6 +23,7 @@ const DomainSourceFooter: React.FC<DomainSourceFooterProps> = ({
   onRefresh,
   refreshing,
   refreshError,
+  refreshUnanswered,
   reloadError
 }) => {
   const { t } = useTranslation();
@@ -92,7 +95,7 @@ const DomainSourceFooter: React.FC<DomainSourceFooterProps> = ({
       </div>
       {refreshError && (
         <p className="text-xs text-themed-warning mt-1" role="alert">
-          {t(`${keys}.refreshFailed`, { error: refreshError })}
+          {refreshUnanswered ? refreshError : t(`${keys}.refreshFailed`, { error: refreshError })}
         </p>
       )}
       {reloadError && (

@@ -4,12 +4,12 @@ import React from 'react';
 import { hookStore, mountSessionPreferences } from './component-hooks.mjs';
 import { elementsIn, inert, withStubs } from './component-tree.mjs';
 import { schedulesAnswers } from './live-refetch-harness.mjs';
-import { heldRoute } from './loading-pieces-harness.mjs';
+import { heldReads } from './loading-pieces-harness.mjs';
 import { ACCOUNT, mountWindow } from './refresh-rate-window.mjs';
+import { reply } from './sign-out-auth-service.mjs';
 import {
   answers,
   expandAll,
-  failed,
   onPhones,
   openTab,
   openUsers,
@@ -19,14 +19,7 @@ import {
   waitFor,
   withGuest
 } from './tab-page.mjs';
-import {
-  browserTest,
-  compileToUrl,
-  make,
-  server,
-  settle,
-  translator
-} from './transpile-module.mjs';
+import { browserTest, compileToUrl, make, settle, translator } from './transpile-module.mjs';
 import { prefillServiceConfigUrl } from './user-sessions-hook.mjs';
 
 /**
@@ -52,22 +45,6 @@ const PREFILL_READS = PREFILL_SERVICES.map((service) => service.guestConfigPath)
 const PREFILL_ROW = { enabledByDefault: false, durationHours: 2, maxThreadCount: null };
 const savedPrefill = Object.fromEntries(PREFILL_READS.map((path) => [path, PREFILL_ROW]));
 const SHARP_CORNERS = 'user.guest.preferences.sharpCorners.label';
-
-/** The server of `stub`; the reads of `paths` wait until `answer` or `fail` ends them. */
-const holdReads = (stub, paths) => {
-  const hold = (url, request) => request.method() === 'GET' && paths.includes(url.pathname);
-  const serve = server(stub);
-  const held = heldRoute(serve, { hold });
-  return {
-    route: held.route,
-    answer: () => held.release(serve),
-    fail: () =>
-      held.release((route) => {
-        const request = route.request();
-        return hold(new URL(request.url()), request) ? failed(route) : serve(route);
-      })
-  };
-};
 
 /**
  * Runs in the page: the height of the first drawn `scope`, and in the order of the page the box of
@@ -189,7 +166,7 @@ for (const group of GROUPS) {
         widths: WIDTHS,
         target: { fixedClock: true },
         open: async (chromium, options) => {
-          Object.assign(reads, holdReads(group.stub(), group.paths));
+          Object.assign(reads, heldReads(group.stub(), group.paths));
           return group.open(
             chromium,
             { ...options, route: reads.route },
@@ -200,7 +177,7 @@ for (const group of GROUPS) {
           const target = { scope: group.scope, controls: CONTROLS };
           await page.evaluate(settle);
           const held = await page.evaluate(measure, target);
-          await reads.answer();
+          await reads.end('answered');
           await waitFor(
             async () => (await page.evaluate(measure, target)).boxes.every((box) => !box.held),
             `${group.name}: a bar stays after the answer`
@@ -238,7 +215,7 @@ for (const group of GROUPS) {
         widths: WIDTHS,
         target: { fixedClock: true },
         open: async (chromium, options) => {
-          Object.assign(reads, holdReads(group.stub(), group.paths));
+          Object.assign(reads, heldReads(group.stub(), group.paths));
           return group.open(
             chromium,
             { ...options, route: reads.route },
@@ -249,7 +226,7 @@ for (const group of GROUPS) {
           const target = { scope: group.scope, controls: CONTROLS };
           await page.evaluate(settle);
           const held = await page.evaluate(measure, target);
-          await reads.fail();
+          await reads.end('failed');
           await waitFor(
             async () => (await page.evaluate(measure, target)).boxes.every((box) => !box.held),
             `${group.name}: a bar stays after the read failed`
@@ -291,8 +268,8 @@ browserTest(
     await onPhones(browser, {
       widths: [1440, 1024, 768, 390, 320],
       open: async (chromium, options) => {
-        Object.assign(reads, holdReads(answers(), [OWN_PREFERENCES, RATE]));
-        await reads.fail();
+        Object.assign(reads, heldReads(answers(), [OWN_PREFERENCES, RATE]));
+        await reads.end('failed');
         const opened = await openTab(chromium, {
           ...options,
           route: reads.route,
@@ -356,7 +333,7 @@ browserTest(
 
 browserTest('a push that beats the read opens the fields it filled', async (browser) => {
   const [service] = PREFILL_SERVICES;
-  const reads = holdReads(answers(), [...PREFILL_READS, OWN_PREFERENCES]);
+  const reads = heldReads(answers(), [...PREFILL_READS, OWN_PREFERENCES]);
   const { context, page, hub } = await openUsers(browser, {
     width: 1440,
     language: 'en',
@@ -413,30 +390,25 @@ const ROW = {
   useUtcTimezone: true,
   use24HourFormat: false
 };
-const answerWith = (row) => ({ ok: true, status: 200, json: async () => row });
-/** Draws the page until its pending promises and effects have run. */
-const settlePage = async (page) => {
-  for (let step = 0; step < 6; step += 1) {
-    page.shown();
-    await new Promise((resolve) => setImmediate(resolve));
-  }
-  return page.shown();
-};
 
 test('another session signed in without a sign-out is read at once, and is unread until then', async (t) => {
   const page = await mountSessionPreferences('session-1');
   t.after(page.unmount);
-  assert.equal((await settlePage(page)).unread, true);
+  await page.settle();
+  assert.equal(page.shown().unread, true);
   assert.equal(page.reads.length, 1);
-  page.reads[0].resolve(answerWith(ROW));
-  assert.equal((await settlePage(page)).unread, false);
+  page.reads[0].resolve(reply(200, ROW));
+  await page.settle();
+  assert.equal(page.shown().unread, false);
 
   // The live connection stays as it is, so no reconnect asks for the row.
   page.viewer.sessionId = 'session-2';
-  assert.equal((await settlePage(page)).unread, true, "the first session's answer counts for both");
+  await page.settle();
+  assert.equal(page.shown().unread, true, "the first session's answer counts for both");
   assert.equal(page.reads.length, 2, 'nobody reads the row of the session that took over');
-  page.reads[1].resolve(answerWith({ ...ROW, sharpCorners: false }));
-  const shown = await settlePage(page);
+  page.reads[1].resolve(reply(200, { ...ROW, sharpCorners: false }));
+  await page.settle();
+  const shown = page.shown();
   assert.equal(shown.unread, false);
   assert.equal(shown.currentPreferences.sharpCorners, false);
 });
@@ -444,8 +416,10 @@ test('another session signed in without a sign-out is read at once, and is unrea
 test('a pick that is not saved yet does not count as the read of the preferences', async (t) => {
   const page = await mountSessionPreferences('session-1');
   t.after(page.unmount);
-  (await settlePage(page)).setOptimisticPreference('selectedTheme', 'ocean');
-  assert.equal((await settlePage(page)).unread, true);
+  await page.settle();
+  page.shown().setOptimisticPreference('selectedTheme', 'ocean');
+  await page.settle();
+  assert.equal(page.shown().unread, true);
 });
 
 test('a refused pick asks again for the install-wide rate whose read it overtook', async (t) => {

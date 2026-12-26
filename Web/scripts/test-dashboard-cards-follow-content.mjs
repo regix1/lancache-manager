@@ -12,8 +12,8 @@ import {
   ROW
 } from './live-refetch-harness.mjs';
 import { CARD as SERVICE_CARD } from './service-analytics-page.mjs';
-import { openTab, resize, showCardTab } from './tab-page.mjs';
-import { builtAppOrigin, server, settle, translator, withBrowser } from './transpile-module.mjs';
+import { openTab, pickRange, resize, showCardTab } from './tab-page.mjs';
+import { builtAppOrigin, server, settle, withBrowser } from './transpile-module.mjs';
 
 // Dashboard Service Analytics and Recent Downloads cards in the built app (run `npm run build`
 // first) with stubbed batch and speed answers:
@@ -30,7 +30,6 @@ import { builtAppOrigin, server, settle, translator, withBrowser } from './trans
 // Runs only with PLAYWRIGHT_PATH set.
 
 const runsIfPlaywright = { skip: !process.env.PLAYWRIGHT_PATH };
-const t = translator('en');
 
 const SAME_PX = 1;
 const ROW_GAP_LIMIT_PX = 16;
@@ -519,15 +518,7 @@ test(
         );
 
         // 3. Switch time range via header TimeFilter -> hold clears.
-        await page
-          .locator(`button[aria-label="${t('common.timeFilter.title')}"]`)
-          .first()
-          .click();
-        await page.evaluate(settle);
-        await page
-          .getByText(t('common.timeFilter.options.24h.label'), { exact: true })
-          .first()
-          .click();
+        await pickRange(page, '24h');
         await page.evaluate(settle);
 
         const afterTimeRange = await page.evaluate(readGeometry, {

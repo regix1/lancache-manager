@@ -742,6 +742,7 @@ const StatusCheckSection: React.FC = () => {
                 onRefresh={() => void handleRefreshDomains()}
                 refreshing={refreshingDomains}
                 refreshError={refreshError?.text ?? null}
+                refreshUnanswered={Boolean(refreshError?.unanswered)}
                 reloadError={reloadError}
               />
             }

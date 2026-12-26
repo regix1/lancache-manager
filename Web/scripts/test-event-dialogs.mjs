@@ -18,7 +18,7 @@ import {
   parseSource,
   transpile
 } from './transpile-module.mjs';
-import { ApiError, failedAttempt } from './failure-attempt.mjs';
+import { ApiError, changeFailure, failedAttempt, failedWith } from './failure-attempt.mjs';
 
 const { isTimeoutError, isUnansweredError } = await import(
   await compileTree('../src/utils/error.ts', {
@@ -144,8 +144,9 @@ function createEditor({
     formatTimestamp: (date) => String(date),
     getEventColorVar: (index) => `color-${index}`,
     getErrorMessage: (error) => error.message,
-    getChangeErrorMessage: (error) => error.message,
+    changeFailure,
     failedAttempt,
+    failedWith,
     APP_EVENTS: {},
     COLOR_INDEXES: [1, 2],
     noAutofill: {},

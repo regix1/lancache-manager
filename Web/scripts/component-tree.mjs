@@ -152,6 +152,9 @@ export const failuresIn = (tree) =>
 
 const ERROR_BLOCK = 'src/components/ui/ErrorBlock.tsx';
 
+/** The shipped `useRetry` on `hooks`. */
+export const retryOn = (hooks) => make('src/hooks/useRetry.ts', 'useRetry', hooks);
+
 /**
  * The shipped error block on `hooks`, with the connection never lost. `bindings` give the stand-ins
  * a test finds by identity (its `Button`) and any other import it runs for real.
@@ -161,6 +164,7 @@ export const errorBlockOn = (hooks, bindings) =>
     ...withStubs(ERROR_BLOCK, {}),
     React: { ...React, ...hooks },
     ...hooks,
+    useRetry: retryOn(hooks),
     useConnectionLost: () => false,
     ...bindings
   });

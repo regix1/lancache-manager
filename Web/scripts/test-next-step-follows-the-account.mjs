@@ -4,10 +4,11 @@ import { dashboardAnswers } from './live-refetch-harness.mjs';
 import { prefillSessionAnswers } from './prefill-page.mjs';
 import {
   answerGet,
-  answers,
   GUEST,
+  openEvents,
   openSection,
   openTab,
+  readBy,
   showCardTab,
   shownText,
   waitFor
@@ -22,21 +23,6 @@ import { browserTest, server, settle, translator } from './transpile-module.mjs'
 const t = translator('en');
 const PLAIN = { sessionType: 'user', isMainAdmin: false };
 const EVENTS = '/api/events';
-
-/** `stub` as the reader `account` gets it. */
-const readBy = (stub, account) => ({
-  ...stub,
-  '/api/auth/status': { ...stub['/api/auth/status'], ...account }
-});
-
-const openEventList = (browser, account) =>
-  openTab(browser, {
-    width: 1440,
-    language: 'en',
-    route: server(readBy({ ...answers(), [EVENTS]: [], [`${EVENTS}/active`]: [] }, account)),
-    tab: 'events',
-    shown: '.calendar-controls'
-  });
 
 const openCompare = async (browser, account, answer = { json: [] }) => {
   const stub = { ...dashboardAnswers(), [`${EVENTS}/active`]: [] };
@@ -74,7 +60,7 @@ const openPrefillSessions = (browser, account) =>
 const LISTS = {
   'the event list': {
     open: async (browser, account) => {
-      const opened = await openEventList(browser, account);
+      const opened = await openEvents(browser, account);
       await opened.page.getByRole('radio', { name: t('events.view.list'), exact: true }).click();
       return opened;
     },

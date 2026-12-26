@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { MIN_CONTRAST, strongestPixel } from './contrast.mjs';
+import { checkContrast, MIN_CONTRAST, readContrasts } from './contrast.mjs';
 import { makeStub } from './count-dialog-harness.mjs';
 import {
   buildBatch,
@@ -9,7 +9,7 @@ import {
 } from './live-refetch-harness.mjs';
 import { LIVE, memoryStats } from './loading-pieces-harness.mjs';
 import { answers, expandAll, openTab, savedScan } from './tab-page.mjs';
-import { browserTest, builtAppOrigin, server, settle, translator } from './transpile-module.mjs';
+import { browserTest, builtAppOrigin, server, translator } from './transpile-module.mjs';
 
 /**
  * Less important texts of the built app that a person still has to read: explanations, hints, a
@@ -19,11 +19,6 @@ import { browserTest, builtAppOrigin, server, settle, translator } from './trans
  */
 
 const t = translator('en');
-const THEMES = ['dark-default', 'light-default', 'graphite'];
-/** Screen pixels for each CSS pixel, so that a letter's stroke is wide enough to show its color. */
-const SCALE = 3;
-/** The band around a text that shows only the ground the text stands on. */
-const RING_PX = 1;
 
 const management = (section, stored = {}) => ({
   stored: { 'management-active-section': section, ...stored },
@@ -58,7 +53,10 @@ const PLACES = {
   },
   'the path of a closed data source': {
     target: management('storage', { 'management-disk-cache-expanded': 'true' }),
-    stub: { ...makeStub(), '/api/cache/size': savedScan },
+    stub: {
+      '/api/system/config': makeStub()['/api/system/config'],
+      '/api/cache/size': savedScan
+    },
     texts: 'main code.truncate'
   },
   'the sign-in state in Management settings': {
@@ -77,52 +75,17 @@ const PLACES = {
   }
 };
 
-/** The box of the words of `element`, without the padding around them. */
-const wordsOf = (element) => {
-  element.scrollIntoView({ block: 'center' });
-  const range = globalThis.document.createRange();
-  range.selectNodeContents(element);
-  const { x, y, width, height } = range.getBoundingClientRect();
-  const own = element.getBoundingClientRect();
-  return { x, y, width: Math.min(width, own.right - x), height };
-};
-
-/** Every text of `texts` on the page that stands out by less than 4.5 to 1, as sentences. */
-const weakTexts = async (page, texts, at) => {
-  const shown = page.locator(texts).filter({ visible: true });
-  await shown.first().waitFor();
-  await page.mouse.move(0, 0);
-  await page.evaluate(settle);
-  const weak = [];
-  for (const text of await shown.all()) {
-    const { ratio } = await strongestPixel(page, await text.evaluate(wordsOf), RING_PX);
-    if (ratio < MIN_CONTRAST)
-      weak.push(`${at}: "${await text.innerText()}" reads at ${ratio} to 1`);
-  }
-  return weak;
-};
-
 for (const [place, { target, stub, open, texts }] of Object.entries(PLACES))
-  browserTest(`the smaller texts of ${place} read in every theme`, async (browser) => {
-    const weak = [];
-    for (const theme of THEMES) {
-      const { context, page } = await openTab(browser, {
-        width: 1440,
-        deviceScaleFactor: SCALE,
-        language: 'en',
-        ...target,
-        stored: { lancache_selected_theme: theme, ...target.stored },
-        route: server({ ...themeAnswers(theme), ...stub })
-      });
-      try {
-        await open?.(page);
-        weak.push(...(await weakTexts(page, texts, theme)));
-      } finally {
-        await context.close();
-      }
-    }
-    assert.deepEqual(weak, [], weak.join('\n'));
-  });
+  browserTest(`the smaller texts of ${place} read in every theme`, (browser) =>
+    checkContrast(browser, {
+      target: (theme) => ({ ...target, route: server({ ...themeAnswers(theme), ...stub }) }),
+      open,
+      scope: (page) => page.locator(texts),
+      texts: [],
+      themes: ['dark-default', 'light-default', 'graphite'],
+      widths: [1440]
+    })
+  );
 
 browserTest('the Refresh button of the active downloads reads', async (browser) => {
   const { context, page } = await openActiveDownloads(browser, {
@@ -132,8 +95,12 @@ browserTest('the Refresh button of the active downloads reads', async (browser) 
     events: []
   });
   try {
-    const weak = await weakTexts(page, '.active-downloads-view .refresh-btn', 'dark-default');
-    assert.deepEqual(weak, [], weak.join('\n'));
+    const button = page.locator('.active-downloads-view .refresh-btn');
+    const read = await readContrasts(page, button, { boxless: true });
+    assert.deepEqual(
+      read.filter(({ ratio }) => ratio < MIN_CONTRAST),
+      []
+    );
   } finally {
     await context.close();
   }

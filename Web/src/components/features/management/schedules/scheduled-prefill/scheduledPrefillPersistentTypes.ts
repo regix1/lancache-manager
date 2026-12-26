@@ -19,6 +19,11 @@ export interface ScheduledPrefillPersistentActionState {
   action: NonNullable<ScheduledPrefillPersistentAction>;
 }
 
+/** An action's failure. One that is `unanswered` may still have gone through on the server. */
+export interface ScheduledPrefillPersistentActionFailure extends FailureAttempt {
+  unanswered?: boolean;
+}
+
 export interface ScheduledPrefillPersistentCardProps {
   onStop: () => void;
   onLogout: () => void;
@@ -34,7 +39,7 @@ export interface ScheduledPrefillPersistentCardProps {
   /** True while this service's sign-in dialog is open over the card; it shows the sign-in failure. */
   loginDialogOpen: boolean;
   /** The last Start, Stop, Log in or Log out error for this service. */
-  actionError?: FailureAttempt;
+  actionError?: ScheduledPrefillPersistentActionFailure;
   integrationLoginError?: FailureAttempt;
   authenticating?: boolean;
   integrationLoginAvailability?: PersistentIntegrationLoginAvailability;

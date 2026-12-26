@@ -37,8 +37,19 @@ import { useTimeoutCallback } from '@/hooks/useTimeoutCallback';
 import { useConfig } from '@contexts/useConfig';
 import LoadingSpinner from '@components/common/LoadingSpinner';
 import ApiService from '@services/api.service';
-import { getChangeErrorMessage, getErrorMessage, isAbortError, isTimeoutError } from '@utils/error';
-import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
+import {
+  changeFailure,
+  getChangeErrorMessage,
+  getErrorMessage,
+  isAbortError,
+  isTimeoutError
+} from '@utils/error';
+import {
+  failedAttempt,
+  failedWith,
+  type ChangeFailure,
+  type FailureAttempt
+} from '@utils/failureAttempt';
 import { formatServiceLabel } from '@utils/serviceDisplayName';
 import { useNotifications } from '@contexts/notifications';
 import { useErrorHandler } from '@/hooks/useErrorHandler';
@@ -164,7 +175,7 @@ const StorageSectionContent: React.FC<StorageSectionProps> = ({
   const [showRemoveConfirm, setShowRemoveConfirm] = useState(false);
   const showRemoveConfirmRef = useRef(showRemoveConfirm);
   showRemoveConfirmRef.current = showRemoveConfirm;
-  const [removeConfirmError, setRemoveConfirmError] = useState<FailureAttempt | null>(null);
+  const [removeConfirmError, setRemoveConfirmError] = useState<ChangeFailure | null>(null);
   const [isStartingEvictionScan, setIsStartingEvictionScan] = useState(false);
   const evictionScanInFlightRef = useRef(false);
   const [resettingEvictions, setResettingEvictions] = useState(false);
@@ -415,7 +426,7 @@ const StorageSectionContent: React.FC<StorageSectionProps> = ({
   // re-runs the fetchEvictedItems effect above.
   const [showRemoveAllConfirm, setShowRemoveAllConfirm] = useState(false);
   const [removeAllRunning, setRemoveAllRunning] = useState(false);
-  const [removeAllEvictedError, setRemoveAllEvictedError] = useState<FailureAttempt | null>(null);
+  const [removeAllEvictedError, setRemoveAllEvictedError] = useState<ChangeFailure | null>(null);
   const handleRemoveAllEvicted = useCallback(async () => {
     if (removeAllRunning) return;
     if (
@@ -434,7 +445,9 @@ const StorageSectionContent: React.FC<StorageSectionProps> = ({
       await ApiService.removeAllEvicted();
       setShowRemoveAllConfirm(false);
     } catch (err: unknown) {
-      setRemoveAllEvictedError(failedAttempt(getChangeErrorMessage(err)));
+      setRemoveAllEvictedError(
+        failedWith(changeFailure(t('management.sections.data.removeAllEvictedFailed'), err))
+      );
     } finally {
       // The eviction_removal run owns busy-tracking from here
       // (isAnyEvictedRemovalRunning); the local flag only covers the kick-off.
@@ -445,7 +458,8 @@ const StorageSectionContent: React.FC<StorageSectionProps> = ({
     evictedGames.length,
     evictedServices.length,
     isAdmin,
-    removeAllRunning
+    removeAllRunning,
+    t
   ]);
 
   // The dialog closes only once the server accepts the removal; a refusal stays inside it with its
@@ -562,7 +576,7 @@ const StorageSectionContent: React.FC<StorageSectionProps> = ({
   const [orphanedRetrying, setOrphanedRetrying] = useState(false);
   const [removingOrphaned, setRemovingOrphaned] = useState(false);
   const [confirmRemoveOrphaned, setConfirmRemoveOrphaned] = useState(false);
-  const [removeOrphanedError, setRemoveOrphanedError] = useState<FailureAttempt | null>(null);
+  const [removeOrphanedError, setRemoveOrphanedError] = useState<ChangeFailure | null>(null);
   const orphanedSelection: SelectionSet<string> = useSelectionSet<string>();
 
   // Kick-off flag for the "Remove Selected" evicted batch, kept separate from the
@@ -742,7 +756,9 @@ const StorageSectionContent: React.FC<StorageSectionProps> = ({
       onDataRefresh();
     } catch (err: unknown) {
       // The dialog stays open, so the failure shows beside the removal the person confirmed.
-      setRemoveOrphanedError(failedAttempt(getChangeErrorMessage(err)));
+      setRemoveOrphanedError(
+        failedWith(changeFailure(t('management.sections.data.orphanedDownloadsRemoveFailed'), err))
+      );
     } finally {
       setRemovingOrphaned(false);
     }
@@ -803,12 +819,13 @@ const StorageSectionContent: React.FC<StorageSectionProps> = ({
       return true;
     } catch (err: unknown) {
       console.error('Failed to save eviction settings:', err);
+      const title = t('management.sections.data.evictionSaveError');
       if (fromConfirmModal && showRemoveConfirmRef.current) {
-        setRemoveConfirmError(failedAttempt(getChangeErrorMessage(err)));
+        setRemoveConfirmError(failedWith(changeFailure(title, err)));
       } else if (isTimeoutError(err)) {
         onError(t('common.errors.changeNoAnswer'));
       } else {
-        onError(t('management.sections.data.evictionSaveError'), err);
+        onError(title, err);
       }
       return false;
     } finally {
@@ -1400,9 +1417,10 @@ const StorageSectionContent: React.FC<StorageSectionProps> = ({
         </Alert>
         {removeConfirmError !== null && (
           <Alert
-            color="error"
-            title={t('management.sections.data.evictionSaveError')}
             key={removeConfirmError.attempt}
+            color="error"
+            icon={null}
+            title={removeConfirmError.title}
           >
             {removeConfirmError.text}
           </Alert>
@@ -1439,9 +1457,10 @@ const StorageSectionContent: React.FC<StorageSectionProps> = ({
         )}
         {removeOrphanedError !== null && (
           <Alert
-            color="error"
-            title={t('management.sections.data.orphanedDownloadsRemoveFailed')}
             key={removeOrphanedError.attempt}
+            color="error"
+            icon={null}
+            title={removeOrphanedError.title}
           >
             {removeOrphanedError.text}
           </Alert>
@@ -1467,9 +1486,10 @@ const StorageSectionContent: React.FC<StorageSectionProps> = ({
         </Alert>
         {removeAllEvictedError !== null && (
           <Alert
-            color="error"
-            title={t('management.sections.data.removeAllEvictedFailed')}
             key={removeAllEvictedError.attempt}
+            color="error"
+            icon={null}
+            title={removeAllEvictedError.title}
           >
             {removeAllEvictedError.text}
           </Alert>

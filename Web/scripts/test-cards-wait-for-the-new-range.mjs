@@ -13,6 +13,7 @@ import {
   managementCard,
   openTab,
   pickOption,
+  pickRange,
   sectionToggle,
   shownText,
   waitFor
@@ -62,15 +63,6 @@ const heldServer = (path, stub, reads) => {
       ? route.fulfill({ status: 503, json: {} })
       : route.fulfill({ json: answer });
   };
-};
-
-const pickRange = async (page, range) => {
-  await page.getByRole('button', { name: t('common.timeFilter.title'), exact: true }).click();
-  await page.evaluate(settle);
-  await page
-    .locator('.ed-option')
-    .filter({ hasText: t(`common.timeFilter.options.${range}.description`) })
-    .click();
 };
 
 const heightOf = async (region) => Math.round((await region.boundingBox()).height);

@@ -29,8 +29,8 @@ import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
 import { useActiveExpiry } from '@hooks/useActiveExpiry';
 import { useDefaultGuestPreferences } from '@hooks/useDefaultGuestPreferences';
 import { useSaveFailure } from '@hooks/useSaveFailure';
-import { getChangeErrorMessage, getErrorMessage, isTimeoutError } from '@utils/error';
-import { failedWith, type FailureAttempt } from '@utils/failureAttempt';
+import { changeFailure, getErrorMessage, isTimeoutError } from '@utils/error';
+import { failedWith, type ChangeFailure } from '@utils/failureAttempt';
 import {
   dropPendingPreference,
   getPendingValue,
@@ -125,9 +125,9 @@ const SessionPreferences: React.FC<SessionPreferencesProps> = ({
   const saving = useSyncExternalStore(subscribe, () => getPendingValue<boolean>(saveKey) !== null);
   // The first failure of the newest Save, shown above Save until the next Save ends. One that got no
   // answer also leaves once no change is left unsaved.
-  const [saveFailure, setSaveFailure] = useSaveFailure<FailureAttempt & { unanswered: boolean }>(
-    (failed: FailureAttempt) => ({
-      title: t('activeSessions.errors.savePreferences'),
+  const [saveFailure, setSaveFailure] = useSaveFailure<ChangeFailure & { unanswered: boolean }>(
+    (failed: ChangeFailure) => ({
+      title: failed.title === undefined ? t('user.panes.sections.prefs') : failed.title,
       reason: failed.text
     })
   );
@@ -575,7 +575,7 @@ const SessionPreferences: React.FC<SessionPreferencesProps> = ({
       failed === undefined
         ? null
         : failedWith({
-            text: getChangeErrorMessage(failed.reason),
+            ...changeFailure(t('activeSessions.errors.savePreferences'), failed.reason),
             unanswered: isTimeoutError(failed.reason)
           })
     );
@@ -924,11 +924,7 @@ const SessionPreferences: React.FC<SessionPreferencesProps> = ({
       saving={saving}
       failure={
         saveFailure === null ? null : (
-          <Alert
-            color="error"
-            title={t('activeSessions.errors.savePreferences')}
-            key={saveFailure.attempt}
-          >
+          <Alert color="error" title={saveFailure.title} key={saveFailure.attempt}>
             <p className="text-sm">{saveFailure.text}</p>
           </Alert>
         )

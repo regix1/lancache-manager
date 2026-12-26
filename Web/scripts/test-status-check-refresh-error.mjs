@@ -218,6 +218,10 @@ test('the footer names a failed list reload apart from a failed refresh', () => 
     render({ refreshError: 'resolver unreachable' }),
     /<p [^>]*role="alert"[^>]*>Refresh failed: resolver unreachable/
   );
+  assert.match(
+    render({ refreshError: 'no answer came', refreshUnanswered: true }),
+    /<p [^>]*role="alert"[^>]*>no answer came/
+  );
   assert.doesNotMatch(render({}), /role="alert"/);
 
   const unknownSource = render({

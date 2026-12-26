@@ -26,7 +26,7 @@ import { getOnOffOptions } from '@components/features/user/onOffOptions';
 import { sameStoredValue } from '@components/features/user/preferenceDraftUtils';
 import { noAutofill } from '@utils/autofill';
 import { resolveClientLabel } from '@utils/clientLabel';
-import { getChangeErrorMessage, isUnansweredError } from '@utils/error';
+import { changeFailure, isUnansweredError } from '@utils/error';
 import { failedWith } from '@utils/failureAttempt';
 import { ownCreateIn, type UnansweredCreate } from '@utils/ownCreate';
 import { SAVE_TIMEOUT_MS } from '@utils/saveQueue';
@@ -89,11 +89,11 @@ const holdsFields = (group: ClientGroup, sent: NicknameEdit): boolean =>
   (group.description ?? '') === sent.description &&
   group.separateMemberRows === sent.separateMemberRows;
 
-/** A save that did not finish: which part, and the server's reason when it gave one. */
+/** A save that did not finish, and the server's reason when it gave one. */
 interface PaneFailure {
-  key: string;
-  params?: Record<string, string>;
-  detail: string | null;
+  /** Which part was not saved; unset when no answer came, since that part may still be stored. */
+  title?: string;
+  text: string | null;
   /** A write failed, so Save sends it again; a check that failed before any write is not retried. */
   retry: boolean;
   /** Someone else changed the client first: the box that offers the typed text back says so instead. */
@@ -194,7 +194,10 @@ const ClientPane: React.FC<ClientPaneProps> = ({
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
   const [failure, setFailure] = useSaveFailure<PaneFailure & { attempt: number }>(
-    (failed: PaneFailure) => ({ title: t(failed.key, failed.params), reason: failed.detail })
+    (failed: PaneFailure) => ({
+      title: failed.title === undefined ? title : failed.title,
+      reason: failed.text
+    })
   );
 
   // What this pane's last nickname write stored, with the stamp the nickname list showed then. The
@@ -407,8 +410,8 @@ const ClientPane: React.FC<ClientPaneProps> = ({
     if (needsNickname && nicknameEdit.nickname === '') {
       setFailure(
         failedWith({
-          key: 'modals.clientGroup.errors.nicknameRequired',
-          detail: null,
+          title: t('modals.clientGroup.errors.nicknameRequired'),
+          text: null,
           retry: false
         })
       );
@@ -416,7 +419,11 @@ const ClientPane: React.FC<ClientPaneProps> = ({
     }
     if (pendingIps.length === 0) {
       setFailure(
-        failedWith({ key: 'modals.clientGroup.errors.needsOneAddress', detail: null, retry: false })
+        failedWith({
+          title: t('modals.clientGroup.errors.needsOneAddress'),
+          text: null,
+          retry: false
+        })
       );
       return;
     }
@@ -456,8 +463,8 @@ const ClientPane: React.FC<ClientPaneProps> = ({
           if (answer.status === 'stale') {
             setFailure(
               failedWith({
-                key: 'management.sections.clients.pane.unsavedPart.nickname',
-                detail: t('modals.clientGroup.errors.changedElsewhere'),
+                title: t('management.sections.clients.pane.unsavedPart.nickname'),
+                text: t('modals.clientGroup.errors.changedElsewhere'),
                 retry: false,
                 refused: true
               })
@@ -475,8 +482,8 @@ const ClientPane: React.FC<ClientPaneProps> = ({
             // is nothing to edit: no id is kept.
             setFailure(
               failedWith({
-                key: 'management.sections.clients.pane.unsavedPart.nickname',
-                detail: t('modals.clientGroup.errors.noAddressesAccepted', {
+                title: t('management.sections.clients.pane.unsavedPart.nickname'),
+                text: t('modals.clientGroup.errors.noAddressesAccepted', {
                   addresses: created.rejectedIps.join(', ')
                 }),
                 retry: false
@@ -553,9 +560,10 @@ const ClientPane: React.FC<ClientPaneProps> = ({
       if (rejected.length > 0) {
         setFailure(
           failedWith({
-            key: 'modals.clientGroup.errors.addressesRejected',
-            params: { addresses: rejected.join(', ') },
-            detail: null,
+            title: t('modals.clientGroup.errors.addressesRejected', {
+              addresses: rejected.join(', ')
+            }),
+            text: null,
             retry: false
           })
         );
@@ -573,17 +581,12 @@ const ClientPane: React.FC<ClientPaneProps> = ({
         onSaved({ kind: 'address', ip: pendingIps[0] });
       }
     } catch (err: unknown) {
-      setFailure(
-        failedWith({
-          key: groupWritten
-            ? 'management.sections.clients.pane.unsavedPart.rule'
-            : writesGroup
-              ? 'management.sections.clients.pane.unsavedPart.nickname'
-              : 'management.sections.clients.errors.failedToUpdateExcluded',
-          detail: getChangeErrorMessage(err),
-          retry: true
-        })
-      );
+      const unsaved = groupWritten
+        ? t('management.sections.clients.pane.unsavedPart.rule')
+        : writesGroup
+          ? t('management.sections.clients.pane.unsavedPart.nickname')
+          : t('management.sections.clients.errors.failedToUpdateExcluded');
+      setFailure(failedWith({ ...changeFailure(unsaved, err), retry: true }));
     } finally {
       savingRef.current = false;
       setSaving(false);
@@ -683,8 +686,8 @@ const ClientPane: React.FC<ClientPaneProps> = ({
     }
     if (failure === null || failure.refused) return null;
     return (
-      <Alert color="error" title={t(failure.key, failure.params)} key={failure.attempt}>
-        {failure.detail !== null && <p className="text-sm">{failure.detail}</p>}
+      <Alert color="error" title={failure.title} key={failure.attempt}>
+        {failure.text !== null && <p className="text-sm">{failure.text}</p>}
       </Alert>
     );
   };

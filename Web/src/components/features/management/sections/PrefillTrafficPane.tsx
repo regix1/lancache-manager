@@ -6,8 +6,8 @@ import SaveBar from '@components/common/SaveBar';
 import { Alert } from '@components/ui/Alert';
 import { HelpPopover, HelpSection } from '@components/ui/HelpPopover';
 import { SegmentedControl } from '@components/ui/SegmentedControl';
-import { getChangeErrorMessage } from '@utils/error';
-import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
+import { changeFailure } from '@utils/error';
+import { failedWith, type ChangeFailure } from '@utils/failureAttempt';
 import { useFormattedDateTime } from '@hooks/useFormattedDateTime';
 import { useSaveFailure } from '@hooks/useSaveFailure';
 import type { PersistentPrefillServiceId } from '@components/features/prefill/persistentPrefillTypes';
@@ -68,8 +68,11 @@ const PrefillTrafficPane: React.FC<PrefillTrafficPaneProps> = ({
   const [draft, setDraft] = useState<RuleRowDraft | null>(null);
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
-  const [failure, setFailure] = useSaveFailure<FailureAttempt>((failed: FailureAttempt) => ({
-    title: t('management.sections.clients.errors.failedToUpdateExcluded'),
+  const [failure, setFailure] = useSaveFailure<ChangeFailure>((failed: ChangeFailure) => ({
+    title:
+      failed.title === undefined
+        ? t('management.sections.clients.list.prefillTraffic')
+        : failed.title,
     reason: failed.text
   }));
 
@@ -113,7 +116,8 @@ const PrefillTrafficPane: React.FC<PrefillTrafficPaneProps> = ({
         );
       }
     } catch (err: unknown) {
-      setFailure(failedAttempt(getChangeErrorMessage(err)));
+      const title = t('management.sections.clients.errors.failedToUpdateExcluded');
+      setFailure(failedWith(changeFailure(title, err)));
     } finally {
       savingRef.current = false;
       setSaving(false);
@@ -196,11 +200,7 @@ const PrefillTrafficPane: React.FC<PrefillTrafficPaneProps> = ({
                 </span>
               </Alert>
             ) : failure === null ? null : (
-              <Alert
-                color="error"
-                title={t('management.sections.clients.errors.failedToUpdateExcluded')}
-                key={failure.attempt}
-              >
+              <Alert color="error" title={failure.title} key={failure.attempt}>
                 <p className="text-sm">{failure.text}</p>
               </Alert>
             )

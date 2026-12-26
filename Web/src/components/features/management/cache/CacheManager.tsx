@@ -34,8 +34,8 @@ import { ActionMenuItem, ActionMenuDangerItem, ActionMenuDivider } from '@compon
 import { EmptyState } from '@components/ui/ManagerCard';
 import LoadingSpinner from '@components/common/LoadingSpinner';
 import { formatBytes, formatCount, formatRelativeTime } from '@utils/formatters';
-import { getChangeErrorMessage, getErrorMessage, isTimeoutError } from '@utils/error';
-import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
+import { changeFailure, getErrorMessage, isTimeoutError } from '@utils/error';
+import { failedWith, type ChangeFailure } from '@utils/failureAttempt';
 import { useSectionExpanded } from '@hooks/useSectionExpanded';
 
 interface CacheManagerProps {
@@ -127,7 +127,7 @@ const CacheManager: React.FC<CacheManagerProps> = ({
   const [showConfirmModal, setShowConfirmModal] = useState(false);
   const showConfirmModalRef = useRef(showConfirmModal);
   showConfirmModalRef.current = showConfirmModal;
-  const [clearCacheError, setClearCacheError] = useState<FailureAttempt | null>(null);
+  const [clearCacheError, setClearCacheError] = useState<ChangeFailure | null>(null);
   const [actionLoading, setActionLoading] = useState(false);
   // Read from the config on every draw, so a mode saved in another window shows here too.
   const deleteMode = config.cacheDeleteMode as 'preserve' | 'full' | 'rsync';
@@ -245,10 +245,11 @@ const CacheManager: React.FC<CacheManagerProps> = ({
       setShowConfirmModal(false);
     } catch (err: unknown) {
       console.error('Failed to start cache clear:', err);
+      const title = t('management.cache.errors.startCacheClearing');
       if (showConfirmModalRef.current) {
-        setClearCacheError(failedAttempt(getChangeErrorMessage(err)));
+        setClearCacheError(failedWith(changeFailure(title, err)));
       } else {
-        onError?.(t('management.cache.errors.startCacheClearing'), err);
+        onError?.(title, err);
       }
     } finally {
       setActionLoading(false);
@@ -676,9 +677,10 @@ const CacheManager: React.FC<CacheManagerProps> = ({
 
         {clearCacheError !== null && (
           <Alert
-            color="error"
-            title={t('management.cache.errors.startCacheClearing')}
             key={clearCacheError.attempt}
+            color="error"
+            icon={null}
+            title={clearCacheError.title}
           >
             {clearCacheError.text}
           </Alert>

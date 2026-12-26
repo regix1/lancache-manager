@@ -16,8 +16,8 @@ import { useHeldValue } from '@hooks/useHeldValue';
 import { type AuthMode } from '@services/auth.service';
 import ApiService from '@services/api.service';
 import { APP_EVENTS } from '@utils/constants';
-import { getChangeErrorMessage } from '@utils/error';
-import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
+import { changeFailure } from '@utils/error';
+import { failedWith, type ChangeFailure } from '@utils/failureAttempt';
 import { type ManagementSection } from '../ManagementNav';
 import DataImporter from '../data/DataImporter';
 
@@ -163,7 +163,7 @@ const DataSection: React.FC<DataSectionProps> = ({
   const [showClearModal, setShowClearModal] = useState(false);
   const showClearModalRef = useRef(showClearModal);
   showClearModalRef.current = showClearModal;
-  const [clearError, setClearError] = useState<FailureAttempt | null>(null);
+  const [clearError, setClearError] = useState<ChangeFailure | null>(null);
   const [selectedTables, setSelectedTables] = useState<string[]>([]);
   // A finished clear empties the selection, so the dialog keeps the picked tables while it fades.
   const shownTables = useHeldValue(showClearModal ? selectedTables : null) ?? selectedTables;
@@ -381,10 +381,11 @@ const DataSection: React.FC<DataSectionProps> = ({
       }
     } catch (err: unknown) {
       console.error('Failed to clear selected tables:', err);
+      const title = t('management.database.errors.failedToClear');
       if (showClearModalRef.current) {
-        setClearError(failedAttempt(getChangeErrorMessage(err)));
+        setClearError(failedWith(changeFailure(title, err)));
       } else {
-        onError(t('management.database.errors.failedToClear'), err);
+        onError(title, err);
       }
     } finally {
       setLoading(false);
@@ -607,11 +608,7 @@ const DataSection: React.FC<DataSectionProps> = ({
         </Alert>
 
         {clearError !== null && (
-          <Alert
-            color="error"
-            title={t('management.database.errors.failedToClear')}
-            key={clearError.attempt}
-          >
+          <Alert key={clearError.attempt} color="error" icon={null} title={clearError.title}>
             {clearError.text}
           </Alert>
         )}

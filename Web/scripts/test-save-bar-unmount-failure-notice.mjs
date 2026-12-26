@@ -38,7 +38,9 @@ const settleTicks = async () => {
   for (let step = 0; step < 8; step += 1) await turn();
 };
 
-const runGuestConfigurationCase = async (unmountBeforeAnswer) => {
+// Each case saves on its pane, leaves the pane and only then ends the save; `failure` is the error
+// the save ends with when a test names one.
+const runGuestConfigurationCase = async (unmountBeforeAnswer, failure = null) => {
   const notices = [];
   const heldWrites = [];
   globalThis.fetch = (url, options) => {
@@ -109,14 +111,15 @@ const runGuestConfigurationCase = async (unmountBeforeAnswer) => {
     if (unmountBeforeAnswer) {
       store.unmount();
     }
-    heldWrites[0].resolve({ ok: false, status: 500, json: async () => ({}) });
+    if (failure !== null) heldWrites[0].reject(failure);
+    else heldWrites[0].resolve({ ok: false, status: 500, json: async () => ({}) });
     await settleTicks();
     const inlineFailure = unmountBeforeAnswer
       ? null
       : draw().find(
           (element) => element.type?.name === 'SaveBar' && element.props.label === 'common.save'
         )?.props.failure;
-    return { notices: notices.length, hasInlineFailure: Boolean(inlineFailure) };
+    return { notices, hasInlineFailure: Boolean(inlineFailure) };
   } finally {
     for (const write of heldWrites)
       write.resolve({ ok: true, status: 200, json: async () => ({}) });
@@ -125,7 +128,7 @@ const runGuestConfigurationCase = async (unmountBeforeAnswer) => {
   }
 };
 
-const runSessionPreferencesCase = async () => {
+const runSessionPreferencesCase = async (failure = new Error('save refused')) => {
   const notices = [];
   const write = deferred();
   const session = { id: 'sess-unmount-1', isCurrentSession: false, sessionType: 'admin' };
@@ -166,9 +169,9 @@ const runSessionPreferencesCase = async () => {
     await pane.settle();
 
     pane.unmount();
-    write.reject(new Error('save refused'));
+    write.reject(failure);
     await settleTicks();
-    return notices.length;
+    return notices;
   } finally {
     write.resolve(undefined);
     pane.unmount();
@@ -176,7 +179,7 @@ const runSessionPreferencesCase = async () => {
   }
 };
 
-const runHostnameLookupCase = async (resolveFalse) => {
+const runHostnameLookupCase = async (resolveFalse, failure = new Error('hostname save failed')) => {
   const page = mountClients({
     rules: [rule(DESK_ADDRESS, 'hide')],
     groups: [group(DESK_ID, DESK, [DESK_ADDRESS])]
@@ -202,13 +205,13 @@ const runHostnameLookupCase = async (resolveFalse) => {
   if (resolveFalse) {
     pending.resolve(false);
   } else {
-    pending.reject(new Error('hostname save failed'));
+    pending.reject(failure);
   }
   await settleTicks();
-  return page.notifyErrors.length + page.errors.length;
+  return [...page.notifyErrors, ...page.errors];
 };
 
-const runRulePaneCase = async (firstPick, secondPick) => {
+const runRulePaneCase = async (firstPick, secondPick, failure = 'rule save refused') => {
   const page = mountClients({
     rules: [rule(DESK_ADDRESS, 'hide')],
     groups: [group(DESK_ID, DESK, [DESK_ADDRESS])]
@@ -223,10 +226,31 @@ const runRulePaneCase = async (firstPick, secondPick) => {
   assert.equal(page.server.heldPutRejects.length, 1, `${firstPick}: expected one held rule save`);
 
   await page.choose(secondPick);
-  page.server.heldPutRejects.shift()('rule save refused');
+  page.server.heldPutRejects.shift()(failure);
   await settleTicks();
-  return page.notifyErrors.length + page.errors.length;
+  return [...page.notifyErrors, ...page.errors];
 };
+
+test('a save without an answer that ends after its pane was left names the pane and does not call it failed', async () => {
+  const PREFILL = 'management.sections.clients.list.prefillTraffic';
+  const noAnswer = Object.assign(new Error('no answer'), { name: 'TimeoutError' });
+  const told = await quietConsole(async () => ({
+    guest: (await runGuestConfigurationCase(true, noAnswer)).notices,
+    session: await runSessionPreferencesCase(noAnswer),
+    hostnames: await runHostnameLookupCase(false, noAnswer),
+    client: await runRulePaneCase(DESK, PREFILL, noAnswer),
+    prefill: await runRulePaneCase(PREFILL, DESK, noAnswer)
+  }));
+  const sentence = 'common.errors.changeNoAnswer';
+  assert.deepEqual(told, {
+    guest: [{ message: 'activeSessions.access.title', error: sentence }],
+    session: [{ message: 'user.panes.sections.prefs', error: sentence }],
+    // The Clients page helper draws the error's own words.
+    hostnames: [{ message: 'management.sections.clients.list.hostnameLookup', error: 'no answer' }],
+    client: [{ message: DESK, error: 'no answer' }],
+    prefill: [{ message: PREFILL, error: 'no answer' }]
+  });
+});
 
 test('a nickname refused after its pane was left is named in a notice', async () => {
   const page = mountClients({ groups: [group(DESK_ID, DESK, [DESK_ADDRESS])] });
@@ -258,12 +282,12 @@ test('every SaveBar pane reports a failed save via an app-level notice after unm
   const missingNotices = [];
   await quietConsole(async () => {
     const guestUnmounted = await runGuestConfigurationCase(true);
-    if (guestUnmounted.notices === 0) {
+    if (guestUnmounted.notices.length === 0) {
       missingNotices.push('GuestConfiguration.tsx');
     }
     const guestMounted = await runGuestConfigurationCase(false);
     assert.equal(
-      guestMounted.notices,
+      guestMounted.notices.length,
       0,
       'GuestConfiguration: a mounted pane must not duplicate its inline failure as a notice'
     );
@@ -273,19 +297,23 @@ test('every SaveBar pane reports a failed save via an app-level notice after unm
       'GuestConfiguration: a mounted pane must keep showing its inline failure'
     );
 
-    if ((await runSessionPreferencesCase()) === 0) {
+    if ((await runSessionPreferencesCase()).length === 0) {
       missingNotices.push('SessionPreferences.tsx');
     }
-    if ((await runHostnameLookupCase(false)) === 0) {
+    if ((await runHostnameLookupCase(false)).length === 0) {
       missingNotices.push('HostnameLookupPane.tsx (rejected)');
     }
-    if ((await runHostnameLookupCase(true)) === 0) {
+    if ((await runHostnameLookupCase(true)).length === 0) {
       missingNotices.push('HostnameLookupPane.tsx (returned false)');
     }
-    if ((await runRulePaneCase(DESK, 'management.sections.clients.list.prefillTraffic')) === 0) {
+    if (
+      (await runRulePaneCase(DESK, 'management.sections.clients.list.prefillTraffic')).length === 0
+    ) {
       missingNotices.push('ClientPane.tsx');
     }
-    if ((await runRulePaneCase('management.sections.clients.list.prefillTraffic', DESK)) === 0) {
+    if (
+      (await runRulePaneCase('management.sections.clients.list.prefillTraffic', DESK)).length === 0
+    ) {
       missingNotices.push('PrefillTrafficPane.tsx');
     }
   });

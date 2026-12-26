@@ -21,7 +21,7 @@ import {
 } from './transpile-module.mjs';
 
 const {
-  getChangeErrorMessage,
+  changeFailure,
   getErrorMessage: shippedGetErrorMessage,
   isTimeoutError
 } = await import(
@@ -151,7 +151,7 @@ export const mountSessionPreferencesPane = async ({
     useDefaultGuestPreferences: () => ({ prefs: { allowedTimeFormats: [] } }),
     useAuth: () => ({ sessionType: viewer }),
     useRefreshRate: () => ({ systemRate: 'STANDARD' }),
-    getChangeErrorMessage,
+    changeFailure,
     getErrorMessage,
     isTimeoutError,
     failedWith,

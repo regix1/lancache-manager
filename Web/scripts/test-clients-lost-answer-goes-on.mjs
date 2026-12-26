@@ -10,7 +10,9 @@ import { ApiError } from './failure-attempt.mjs';
  */
 
 const PREFILL = 'management.sections.clients.list.prefillTraffic';
-const NO_ANSWER = /The save got no answer/;
+const HOSTNAMES = 'management.sections.clients.list.hostnameLookup';
+// The whole box: a title in it would call the save failed.
+const NO_ANSWER = /^The save got no answer$/;
 const REFUSED = /common\.changedElsewhere/;
 
 const noAnswer = () => Object.assign(new Error('The save got no answer'), { name: 'TimeoutError' });
@@ -259,7 +261,7 @@ test('a rule stored without an answer is no draft after Retry, so a later change
     await page.save();
     page.server.holdPuts = false;
     page.server.rules = page.server.puts[0];
-    page.server.heldPutRejects.shift()('The save got no answer');
+    page.server.heldPutRejects.shift()(noAnswer());
     await page.settle();
     assert.match(page.failureText(), NO_ANSWER, title);
 
@@ -270,6 +272,40 @@ test('a rule stored without an answer is no draft after Retry, so a later change
     assert.equal(page.modeControl().value, 'exclude', title);
     assert.equal(page.failureText(), '', title);
   }
+});
+
+test('a rule whose save got no answer after its nickname was stored is not called unsaved', async () => {
+  const page = await openPage();
+  await page.typeNickname('Den PC');
+  await page.pickPaneMode('hide');
+  page.server.holdPuts = true;
+  await page.save();
+  page.server.heldPutRejects.shift()(noAnswer());
+  await page.settle();
+  assert.equal(page.nicknames.groups[0].nickname, 'Den PC');
+  assert.match(page.failureText(), NO_ANSWER);
+});
+
+test('a hostname lookup save without an answer is not called failed, and a refused one is', async () => {
+  for (const [write, title] of [
+    ['setSettings', 'saveFailed'],
+    ['setEnabled', 'switchNotSaved']
+  ])
+    for (const failure of [noAnswer(), new Error('Refused')]) {
+      const page = await openPage();
+      await page.choose(HOSTNAMES);
+      page.of(page.stubFor('ToggleSwitch'), page.pane().id)[0].props.onChange('on');
+      page.hostnames[write] = () => Promise.reject(failure);
+      await page.settle();
+      await page.save();
+      assert.equal(
+        page.failureText(),
+        failure.message === 'Refused'
+          ? `management.sections.clients.hostnames.${title} Refused`
+          : failure.message,
+        write
+      );
+    }
 });
 
 test('a row left and opened again while its first save runs keeps what was typed since', async () => {

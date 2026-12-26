@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { makeStub } from './count-dialog-harness.mjs';
+import { openCard } from './count-dialog-harness.mjs';
 import { prefillAnswers, SESSION_ID, steamHubRoute } from './prefill-page.mjs';
 import { scanRow } from './removal-managers.mjs';
 import { openThemePage, themeToml } from './stored-theme-files.mjs';
@@ -37,21 +37,6 @@ const GAME = { appId: 730, name: 'Harbor Quest' };
 const STEAM_SESSION = `/api/steam-daemon/sessions/${SESSION_ID}`;
 // Longer than a message card of the page stays.
 const CARD_GONE_MS = 30_000;
-
-/** Management > Storage with the card `expanded` (its storage key) open; clicks the text `row`. */
-const openCard = async (browser, expanded, row, answers = {}) => {
-  const opened = await openTab(browser, {
-    width: 1440,
-    language: 'en',
-    stored: { 'management-active-section': 'storage', [expanded]: 'true' },
-    route: server({ ...makeStub(), ...answers }),
-    tab: 'management',
-    shown: '.management-nav-container'
-  });
-  await opened.page.getByText(row, { exact: true }).locator('visible=true').first().click();
-  await opened.page.evaluate(settle);
-  return opened;
-};
 
 const openThemesOf = (browser) =>
   openThemePage(browser, {
@@ -103,6 +88,7 @@ const DELETES = {
       await managementCard(page, 'management.themes.title')
         .getByRole('button', { name: t('management.actions.menuLabel'), exact: true })
         .click();
+      await page.evaluate(settle);
       await page.getByText(t('management.themes.deleteAllCustom'), { exact: true }).click();
     },
     ...themeRefusal

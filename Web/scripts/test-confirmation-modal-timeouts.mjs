@@ -1322,7 +1322,8 @@ test('a repeated delete that answers 404 after a timeout counts as deleted', asy
       },
       onSave: () => undefined,
       setDeleteError: (update) => eventErrors.push(shownText(update)),
-      failedAttempt,
+      t: (key) => key,
+      failedWith,
       ...shippedErrors
     }
   );
@@ -1394,7 +1395,8 @@ test('a repeated delete that answers 404 after a timeout counts as deleted', asy
       rowRefs: { current: new Map() },
       addTriggerRef: { current: null },
       actionsRef: { current: null },
-      failedAttempt,
+      baseKey: 'config',
+      failedWith,
       ...shippedErrors,
       notifyError: (msg) => detailErrors.push(msg),
       t: (key) => key
@@ -1480,7 +1482,7 @@ test('a repeated delete that answers 404 after a timeout counts as deleted', asy
         accountDeleteClosed = true;
       },
       setDeleteError: (update) => accountDialogErrors.push(shownText(update)),
-      failedAttempt,
+      failedWith,
       ...shippedErrors,
       notifyError: () => undefined,
       t: (key) => key

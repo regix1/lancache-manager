@@ -1,5 +1,5 @@
 import { adminAnswers, buildBatch, dashboardBatch } from './live-refetch-harness.mjs';
-import { openTab, showing, showTab } from './tab-page.mjs';
+import { failed, openTab, showing, showTab } from './tab-page.mjs';
 import { server } from './transpile-module.mjs';
 
 // The loading pieces, the reads of their room in a page and of the loaded content that replaces
@@ -256,6 +256,23 @@ export const heldRoute = (answer, { hold, from = 'start', extra }) => {
       await Promise.all(held.splice(0).map((waiting) => answer(waiting).catch(() => null)));
     }
   };
+};
+
+/**
+ * The server of `stub` with the reads of `paths` held until `end('answered')` answers them or
+ * `end('failed')` lets them fail.
+ */
+export const heldReads = (stub, paths, serve = server(stub)) => {
+  const hold = (url, request) => request.method() === 'GET' && paths.includes(url.pathname);
+  const held = heldRoute(serve, { hold });
+  const endings = {
+    answered: serve,
+    failed: (route) => {
+      const request = route.request();
+      return hold(new URL(request.url()), request) ? failed(route) : serve(route);
+    }
+  };
+  return { route: held.route, end: (ending) => held.release(endings[ending]) };
 };
 
 /** `heldRoute` over `server(stub)`; its `release(next)` takes the next answers, as `server` does. */

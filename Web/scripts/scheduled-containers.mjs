@@ -2,7 +2,7 @@ import React from 'react';
 import ts from 'typescript';
 import { hookStore } from './component-hooks.mjs';
 import { elementsIn, withStubs } from './component-tree.mjs';
-import { failedAttempt, failedWith, shownTexts } from './failure-attempt.mjs';
+import { failedAttempt, failedWith, isTimeoutError, shownTexts } from './failure-attempt.mjs';
 import {
   compileToUrl,
   compileTree,
@@ -194,13 +194,16 @@ export const mountContainers = (initial, bindings = {}) => {
     getErrorMessage: (error) => error.message,
     getChangeErrorMessage: (error) => error.message,
     failedAttempt,
+    failedWith,
+    isTimeoutError,
     waitForContainerList: containerListWait(),
     ...bindings
   });
   const draw = () => {
     reconnectRefetches = [];
     const drawn = runtime.render(() => hook(null));
-    return { ...drawn, errors: shownTexts(drawn.errors) };
+    // `failures` holds what the container card is given, `errors` only its texts.
+    return { ...drawn, errors: shownTexts(drawn.errors), failures: drawn.errors };
   };
   return {
     api,

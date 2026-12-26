@@ -53,8 +53,8 @@ import type {
   ScheduledPrefillEditTarget,
   StoredTiming
 } from './types';
-import { getChangeErrorMessage, getErrorMessage, isAbortError, isTimeoutError } from '@utils/error';
-import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
+import { changeFailure, getErrorMessage, isAbortError, isTimeoutError } from '@utils/error';
+import { failedWith, type ChangeFailure } from '@utils/failureAttempt';
 import { ConfirmationModal } from '@components/common/ConfirmationModal';
 import { ScheduledPrefillContainerModal } from './ScheduledPrefillContainerModal';
 import { ScheduledPrefillActivityModal } from './ScheduledPrefillActivityModal';
@@ -509,7 +509,7 @@ export function ScheduledPrefillScheduleDetail({
   const shownDeleteTarget = useHeldValue(deleteTarget);
   const deleteTargetRef = useRef(deleteTarget);
   deleteTargetRef.current = deleteTarget;
-  const [deleteFailure, setDeleteFailure] = useState<FailureAttempt | null>(null);
+  const [deleteFailure, setDeleteFailure] = useState<ChangeFailure | null>(null);
   const opening = useRef(0);
   const actionsRef = useRef<HTMLButtonElement | null>(null);
   const rowRefs = useRef(new Map<string, HTMLButtonElement>());
@@ -912,13 +912,14 @@ export function ScheduledPrefillScheduleDetail({
       );
     } catch (failure: unknown) {
       console.error('[ScheduledPrefillScheduleDetail] Failed to delete schedule:', failure);
+      const title = t(`${baseKey}.deleteFailed`);
       if (
         deleteTargetRef.current?.serviceKey === target.serviceKey &&
         deleteTargetRef.current?.scheduleId === target.scheduleId
       ) {
-        setDeleteFailure(failedAttempt(getChangeErrorMessage(failure)));
+        setDeleteFailure(failedWith(changeFailure(title, failure)));
       } else {
-        notifyError(t(`${baseKey}.deleteFailed`), failure);
+        notifyError(title, failure);
       }
     } finally {
       pending.current.delete(key);
@@ -1347,7 +1348,7 @@ export function ScheduledPrefillScheduleDetail({
       >
         <p>{t(`${baseKey}.records.deleteBody`)}</p>
         {deleteFailure !== null && (
-          <Alert color="error" title={t(`${baseKey}.deleteFailed`)} key={deleteFailure.attempt}>
+          <Alert key={deleteFailure.attempt} color="error" icon={null} title={deleteFailure.title}>
             {deleteFailure.text}
           </Alert>
         )}

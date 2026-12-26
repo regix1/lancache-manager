@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { runningEvent } from './live-refetch-harness.mjs';
 import { LIVE, loadedBatch } from './loading-pieces-harness.mjs';
-import { answers, onPhones } from './tab-page.mjs';
+import { answers, onPhones, readBy, SIGNED_OUT } from './tab-page.mjs';
 import { browserTest, server, settle } from './transpile-module.mjs';
 
 // Two places of the built app (run `npm run build` first) that a 320 px phone has little room for,
@@ -53,18 +53,12 @@ browserTest("the event picker's menu lies whole inside the window", (browser) =>
 );
 
 browserTest('the guest button without data keeps its icon and one line whole', (browser) => {
-  const stub = answers();
-  stub['/api/auth/status'] = {
-    ...stub['/api/auth/status'],
-    isAuthenticated: false,
-    sessionType: null,
-    sessionId: null,
-    accountId: null,
-    isMainAdmin: false,
+  const stub = readBy(answers(), {
+    ...SIGNED_OUT,
     hasData: false,
     hasBeenInitialized: false,
     hasDataLoaded: false
-  };
+  });
   return onPhones(browser, {
     target: { route: server(stub), tab: 'dashboard', shown: 'input[autocomplete="username"]' },
     read: async (page, translate) => {

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import React from 'react';
 import { hookStore, quietConsole, turns } from './component-hooks.mjs';
-import { buttonLabeled, elementsIn, inert, withStubs } from './component-tree.mjs';
+import { buttonLabeled, elementsIn, errorBlockOn, inert, withStubs } from './component-tree.mjs';
 import { declaredValue, loadApi, make } from './transpile-module.mjs';
 
 /**
@@ -14,7 +14,6 @@ import { declaredValue, loadApi, make } from './transpile-module.mjs';
 
 const STEAM_CARD = 'src/components/features/management/steam/SteamWebApiStatus.tsx';
 const STEAM_STATUS = 'src/hooks/useSteamWebApiStatus.ts';
-const ERROR_BLOCK = 'src/components/ui/ErrorBlock.tsx';
 const IMPORT_FORM = 'src/components/features/management/data/DatabaseImportForm.tsx';
 const NOTIFICATIONS = 'src/components/common/UniversalNotificationBar.tsx';
 const REFUSED = /management\.sections\.settings\.mockModeActive/;
@@ -115,17 +114,10 @@ test('Retry in the Steam Web API error box is off in demo mode and live without 
       (element) => element.type === ErrorBlock
     );
     const block = hookStore({ effects: false });
-    const ShippedErrorBlock = make(
-      ERROR_BLOCK,
-      'ErrorBlock',
-      withStubs(ERROR_BLOCK, {
-        React: { ...React, ...block.hooks },
-        ...block.hooks,
-        Button,
-        useConnectionLost: () => false,
-        useReconnectRefetch: () => undefined
-      })
-    );
+    const ShippedErrorBlock = errorBlockOn(block.hooks, {
+      Button,
+      useReconnectRefetch: () => undefined
+    });
     const [retry] = elementsIn(block.draw(() => ShippedErrorBlock(box.props))).filter(
       (element) => element.type === Button
     );

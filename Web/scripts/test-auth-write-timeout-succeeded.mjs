@@ -209,7 +209,7 @@ const runSignInPaneRemove = async (nextStatus, answerWrite) =>
         ConfirmationModal,
         PasswordField,
         authService,
-        getChangeErrorMessage: utils('getChangeErrorMessage')
+        changeFailure: utils('changeFailure')
       });
       try {
         let raw = pane.drawOnce();

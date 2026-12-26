@@ -1,5 +1,5 @@
 import React from 'react';
-import { inert, withStubs } from './component-tree.mjs';
+import { inert, retryOn, withStubs } from './component-tree.mjs';
 import { make } from './transpile-module.mjs';
 
 const FILE = 'src/components/ui/FailedReadButton.tsx';
@@ -19,8 +19,10 @@ export const failedReadButton = ({
     'FailedReadButton',
     withStubs(FILE, {
       React,
-      useRef: (initial) => ({ current: initial }),
-      useState: (initial) => [initial, () => undefined],
+      useRetry: retryOn({
+        useRef: (initial) => ({ current: initial }),
+        useState: (initial) => [initial, () => undefined]
+      }),
       useTranslation: () => ({ t: (key) => key }),
       useConnectionLost,
       SectionHeaderChip: chip,

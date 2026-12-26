@@ -9,6 +9,7 @@ import {
   changeFailure,
   failedAttempt,
   failedWith,
+  isTimeoutError,
   isUnansweredError,
   shownTexts
 } from './failure-attempt.mjs';
@@ -1868,9 +1869,12 @@ test('partial settings save retains only the failed dirty field for retry', asyn
     setSaveErrors: (update) => {
       errors = update(errors);
     },
+    setPartlySaved: () => undefined,
     onClose: () => closes++,
-    getErrorMessage: (error) => error.message,
+    t: (_key, { error }) => error,
+    baseKey,
     getChangeErrorMessage: (error) => error.message,
+    isTimeoutError,
     isUnansweredError,
     failedAttempt,
     containers: { loadPersistentContainers: () => undefined },
@@ -1916,6 +1920,7 @@ test('clearing stored logins waits for Save and runs before the other settings',
     setMode: () => undefined,
     setReadErrors: () => undefined,
     setSaveErrors: () => undefined,
+    setPartlySaved: () => undefined,
     setClearing: (value) => calls.push(['clearing', value]),
     setClearOpen: (value) => calls.push(['confirm', value]),
     setClearPending: (value) => {
@@ -1926,8 +1931,7 @@ test('clearing stored logins waits for Save and runs before the other settings',
     },
     setDiscardOpen: (value) => calls.push(['discard', value]),
     onClose: () => calls.push(['close']),
-    getErrorMessage: (error) => error.message,
-    getChangeErrorMessage: (error) => error.message,
+    serviceNames: (services) => services.join(', '),
     failedWith,
     containers: {
       clearLogins: async () => {
@@ -1989,6 +1993,7 @@ test('unread shared settings never write the other field', async () => {
     setMode: () => undefined,
     setReadErrors: () => undefined,
     setSaveErrors: () => undefined,
+    setPartlySaved: () => undefined,
     onClose: () => undefined,
     getErrorMessage: (error) => error.message,
     getChangeErrorMessage: (error) => error.message,
@@ -2314,6 +2319,7 @@ test('shared successful writes cannot be replaced by their delayed opening reads
     setMode: set('Mode'),
     setReadErrors: set('ReadErrors'),
     setSaveErrors: set('SaveErrors'),
+    setPartlySaved: set('PartlySaved'),
     setSaving: set('Saving'),
     setClearing: set('Clearing'),
     setClearPending: set('ClearPending'),
@@ -2392,8 +2398,8 @@ test('a closed settings save reloads containers and reports a failure on the pag
       setSaveErrors: (update) => {
         dialogErrors = update(dialogErrors);
       },
-      getErrorMessage: (error) => error.message,
       getChangeErrorMessage: (error) => error.message,
+      isTimeoutError,
       isUnansweredError,
       t: (key, values) => (values && values.error ? `${key}:${values.error}` : key),
       baseKey,
@@ -2448,6 +2454,7 @@ test('a validity read that started before the write stored does not present the 
     setMode: set('Mode'),
     setReadErrors: set('ReadErrors'),
     setSaveErrors: set('SaveErrors'),
+    setPartlySaved: set('PartlySaved'),
     setSaving: set('Saving'),
     setClearing: set('Clearing'),
     setClearPending: set('ClearPending'),
@@ -2558,6 +2565,7 @@ test('a persistence read that started before the write stored does not present t
     setMode: set('Mode'),
     setReadErrors: set('ReadErrors'),
     setSaveErrors: set('SaveErrors'),
+    setPartlySaved: set('PartlySaved'),
     setSaving: set('Saving'),
     setClearing: set('Clearing'),
     setClearPending: set('ClearPending'),
@@ -3216,6 +3224,7 @@ test('editor and shared persistence commits never write the full configuration',
     setMode: () => undefined,
     setReadErrors: () => undefined,
     setSaveErrors: () => undefined,
+    setPartlySaved: () => undefined,
     onClose: () => undefined,
     getErrorMessage: (error) => error.message,
     getChangeErrorMessage: (error) => error.message,
@@ -3676,7 +3685,8 @@ test('logout keeps the shared container running on refusal and succeeds on retry
     setErrors: (update) => {
       errors = shownTexts(update(errors));
     },
-    failedAttempt,
+    failedWith,
+    isTimeoutError,
     setErrorActions: (update) => {
       errorActions = update(errorActions);
     },
@@ -3762,7 +3772,8 @@ test('a failed Stop keeps its error when a list reload no longer holds the stopp
       setErrors: (update) => {
         errors = shownTexts(update(errors));
       },
-      failedAttempt,
+      failedWith,
+      isTimeoutError,
       setErrorActions: (update) => {
         errorActions = update(errorActions);
       },

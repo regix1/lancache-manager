@@ -3,6 +3,7 @@ import { Alert } from '@components/ui/Alert';
 import { Button } from '@components/ui/Button';
 import { useConnectionLost } from '@hooks/useConnectionLost';
 import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
+import { useRetry } from '@hooks/useRetry';
 
 interface ErrorBlockProps {
   title: string;
@@ -29,10 +30,12 @@ export const ErrorBlock: React.FC<ErrorBlockProps> = ({
   className
 }) => {
   const connectionLost = useConnectionLost();
-  const runningRef = useRef(false);
-  const [running, setRunning] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const retryClickedRef = useRef(false);
+  const { running, retry } = useRetry(() => {
+    retryClickedRef.current = true;
+    return onRetry();
+  });
 
   // The alert announces a node added to it, never a text that did not change, so the end of this
   // block's own Retry draws the message as a new node. A refresh with no click announces nothing.
@@ -42,21 +45,6 @@ export const ErrorBlock: React.FC<ErrorBlockProps> = ({
       setAttempt((count) => count + 1);
     }
   });
-
-  const retry = () => {
-    if (runningRef.current) return;
-    retryClickedRef.current = true;
-    const read = onRetry();
-    if (read instanceof Promise) {
-      runningRef.current = true;
-      setRunning(true);
-      const done = () => {
-        runningRef.current = false;
-        setRunning(false);
-      };
-      read.then(done, done);
-    }
-  };
 
   // While the connection banner is up every request fails for the same reason, so the banner
   // speaks for this section.

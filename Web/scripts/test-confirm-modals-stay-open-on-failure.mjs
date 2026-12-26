@@ -3,7 +3,7 @@ import test, { mock } from 'node:test';
 import React from 'react';
 import { hookStore, quietConsole, turns } from './component-hooks.mjs';
 import { elementsIn, errorAlertsIn, inert, textsIn, withStubs } from './component-tree.mjs';
-import { failedAttempt, isTimeoutError } from './failure-attempt.mjs';
+import { changeFailure, failedAttempt, failedWith, isTimeoutError } from './failure-attempt.mjs';
 import { deferred } from './login-hook-drivers.mjs';
 import { cachedCorruptionScan } from './removal-managers.mjs';
 import { compileTree, make } from './transpile-module.mjs';
@@ -43,7 +43,9 @@ const SLOW_ANSWER_MS = 60_000;
 const sharedHooksOn = (hooks) => ({
   React: { ...React, ...hooks },
   ...hooks,
+  changeFailure,
   failedAttempt,
+  failedWith,
   useHeldValue: make(HELD_VALUE, 'useHeldValue', hooks),
   useSelectionSet: make(SELECTION_SET, 'useSelectionSet', hooks),
   useOptimisticPending: make(OPTIMISTIC_PENDING, 'useOptimisticPending', hooks),
@@ -394,7 +396,7 @@ const runCacheManagerFlow = async () => {
   }
 };
 
-const runLogRemovalFlow = async () => {
+const runLogRemovalFlow = async (verify = verifyDialogLifecycle) => {
   const { hooks, draw, unmount } = hookStore();
   const outsideErrors = [];
   let heldCall = null;
@@ -463,7 +465,7 @@ const runLogRemovalFlow = async () => {
     const tree = render();
     const serviceRow = elementsIn(tree).find((el) => el.type?.name === 'ServiceRow');
     serviceRow.props.onClick();
-    return await verifyDialogLifecycle({
+    return await verify({
       label: 'LogRemovalManager service log removal',
       draw: render,
       findModal: (root) =>
@@ -814,18 +816,41 @@ test('all 8 management ConfirmationModal flows stay open with loading and inline
   }
 });
 
-for (const [mode, title] of [
-  ['service', 'management.corruption.errors.removeCorrupted {"service":"steam"}'],
-  ['selected', 'management.corruption.errors.removeAllCorrupted'],
-  ['all', 'management.corruption.errors.removeAllCorrupted']
+// `name` is the title the dialog had: without an answer the notice names the removal by it, as
+// nobody knows whether it failed.
+for (const [removal, run, name, title] of [
+  [
+    'a corruption removal (service)',
+    (verify) => runCorruptionFlow('service', verify),
+    'management.corruption.modal.repeatedMissTitle',
+    'management.corruption.errors.removeCorrupted {"service":"steam"}'
+  ],
+  [
+    'a corruption removal (selected)',
+    (verify) => runCorruptionFlow('selected', verify),
+    'management.corruption.modal.removeSelectedRepeatedMissTitle',
+    'management.corruption.errors.removeAllCorrupted'
+  ],
+  [
+    'a corruption removal (all)',
+    (verify) => runCorruptionFlow('all', verify),
+    'management.corruption.modal.removeAllRepeatedMissTitle',
+    'management.corruption.errors.removeAllCorrupted'
+  ],
+  [
+    'a removal of log entries',
+    runLogRemovalFlow,
+    'management.logRemoval.modal.removeServiceLogs',
+    'management.logRemoval.errors.removeServiceFailed {"service":"steam"}'
+  ]
 ])
-  test(`a corruption removal (${mode}) that fails after its dialog closed says why`, async () => {
+  test(`${removal} that ends after its dialog closed says which removal and why`, async () => {
     const timedOut = new DOMException('The operation timed out.', 'TimeoutError');
-    const unanswered = await runCorruptionFlow(mode, failAfterClose(timedOut));
-    assert.deepEqual(unanswered, [['common.errors.changeNoAnswer']]);
+    const unanswered = await run(failAfterClose(timedOut));
+    assert.deepEqual(unanswered, [[name, 'common.errors.changeNoAnswer']]);
 
     const refusal = new Error('errors.dialog.refused');
-    const refused = await runCorruptionFlow(mode, failAfterClose(refusal));
+    const refused = await run(failAfterClose(refusal));
     assert.equal(refused.length, 1);
     assert.deepEqual(refused[0].slice(0, 2), [title, refusal]);
   });

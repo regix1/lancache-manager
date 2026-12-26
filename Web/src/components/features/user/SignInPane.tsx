@@ -17,14 +17,9 @@ import ApiService from '@services/api.service';
 import authService from '@services/auth.service';
 import { usesOidc } from '@utils/accountMode';
 import { API_BASE } from '@utils/constants';
-import { changeFailure, getChangeErrorMessage, isTimeoutError } from '@utils/error';
+import { changeFailure, isTimeoutError } from '@utils/error';
 import { SAVE_TIMEOUT_MS } from '@utils/saveQueue';
-import {
-  failedAttempt,
-  failedWith,
-  type ChangeFailure,
-  type FailureAttempt
-} from '@utils/failureAttempt';
+import { failedWith, type ChangeFailure } from '@utils/failureAttempt';
 import type { LoginService } from '@utils/loginService';
 import MetricsAccessRow from './MetricsAccessRow';
 import PaneHeader from '@components/common/PaneHeader';
@@ -57,7 +52,7 @@ const SignInPane: React.FC = () => {
   const heldRemoving = useHeldValue(removing);
   const [removeKey, setRemoveKey] = useState('');
   const [removeBusy, setRemoveBusy] = useState(false);
-  const [removeError, setRemoveError] = useState<FailureAttempt | null>(null);
+  const [removeError, setRemoveError] = useState<ChangeFailure | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [wipeOpened, setWipeOpened] = useState(false);
   const [wiping, setWiping] = useState(false);
@@ -93,7 +88,7 @@ const SignInPane: React.FC = () => {
         setRemoveError(null);
         return;
       }
-      setRemoveError(failedAttempt(getChangeErrorMessage(error)));
+      setRemoveError(failedWith(changeFailure(t('accessSetup.removeFailed'), error)));
     } finally {
       setRemoveBusy(false);
     }
@@ -183,12 +178,7 @@ const SignInPane: React.FC = () => {
             hidePasswordLabel={t('accessSetup.hideSecret')}
           />
           {removeError && (
-            <Alert
-              key={removeError.attempt}
-              color="error"
-              icon={null}
-              title={t('accessSetup.removeFailed')}
-            >
+            <Alert key={removeError.attempt} color="error" icon={null} title={removeError.title}>
               {removeError.text}
             </Alert>
           )}

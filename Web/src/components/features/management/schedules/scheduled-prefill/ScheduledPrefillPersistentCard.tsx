@@ -152,7 +152,9 @@ export function ScheduledPrefillPersistentCard({
   const containerRunning = container?.isRunning === true;
   const actionErrorAlert = actionError && (
     <Alert key={actionError.attempt} color="error">
-      {t(`${baseKey}.persistentContainer.error`, { error: actionError.text })}
+      {actionError.unanswered
+        ? actionError.text
+        : t(`${baseKey}.persistentContainer.error`, { error: actionError.text })}
     </Alert>
   );
 

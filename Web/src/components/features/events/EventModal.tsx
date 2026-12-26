@@ -17,13 +17,13 @@ import { formatTimestamp, type TimestampSettings } from '@utils/dateTimeFormat';
 import { getEventColorVar } from '@utils/eventColors';
 import DateTimePicker from '@components/common/DateTimePicker';
 import ApiService from '@services/api.service';
+import { changeFailure, getErrorMessage, isTimeoutError, isUnansweredError } from '@utils/error';
 import {
-  getChangeErrorMessage,
-  getErrorMessage,
-  isTimeoutError,
-  isUnansweredError
-} from '@utils/error';
-import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
+  failedAttempt,
+  failedWith,
+  type ChangeFailure,
+  type FailureAttempt
+} from '@utils/failureAttempt';
 import { ownCreateIn, type UnansweredCreate } from '@utils/ownCreate';
 import { SAVE_TIMEOUT_MS } from '@utils/saveQueue';
 import type { Event, CreateEventRequest, UpdateEventRequest } from '../../../types';
@@ -62,7 +62,7 @@ const EventModal: React.FC<EventModalProps> = ({
   const savingRef = useRef(false);
   const deletingRef = useRef(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
-  const [deleteError, setDeleteError] = useState<FailureAttempt | null>(null);
+  const [deleteError, setDeleteError] = useState<ChangeFailure | null>(null);
   const [shownEvent, setShownEvent] = useState<Event | null>(event);
   const [error, setError] = useState<FailureAttempt | null>(null);
   // Set only for a failed save; a validation message has no title.
@@ -318,12 +318,12 @@ const EventModal: React.FC<EventModalProps> = ({
       onSave();
     } catch (err) {
       // The confirm stays open with the reason, and Confirm is the retry.
-      setDeleteError(failedAttempt(getChangeErrorMessage(err)));
+      setDeleteError(failedWith(changeFailure(t('events.modal.errors.deleteFailed'), err)));
     } finally {
       deletingRef.current = false;
       setDeleting(false);
     }
-  }, [shownEvent, deleteEvent, onSave]);
+  }, [shownEvent, deleteEvent, onSave, t]);
 
   const handleClose = useCallback(() => {
     if (savingRef.current || deletingRef.current) return;
@@ -591,12 +591,7 @@ const EventModal: React.FC<EventModalProps> = ({
         </p>
         <p className="text-sm text-[var(--theme-text-muted)]">{t('events.modal.deleteWarning')}</p>
         {deleteError && (
-          <Alert
-            key={deleteError.attempt}
-            color="error"
-            icon={null}
-            title={t('events.modal.errors.deleteFailed')}
-          >
+          <Alert key={deleteError.attempt} color="error" icon={null} title={deleteError.title}>
             {deleteError.text}
           </Alert>
         )}

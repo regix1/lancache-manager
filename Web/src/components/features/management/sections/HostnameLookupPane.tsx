@@ -72,14 +72,15 @@ const HostnameLookupPane: React.FC<HostnameLookupPaneProps> = ({
 
   const [savingHostnames, setSavingHostnames] = useState(false);
   const savingHostnamesRef = useRef(false);
-  // The i18n key of the part the last save did not write, or null.
+  // The i18n key of the part the last save did not write, or null. An `unanswered` save may still be
+  // stored, so its box does not show the key.
   const [saveFailure, setSaveFailure] = useSaveFailure<{
     key: string;
     detail: string | null;
     unanswered: boolean;
     attempt: number;
-  }>((failed: { key: string; detail: string | null }) => ({
-    title: t(failed.key),
+  }>((failed: { key: string; detail: string | null; unanswered: boolean }) => ({
+    title: t(failed.unanswered ? 'management.sections.clients.list.hostnameLookup' : failed.key),
     reason: failed.detail
   }));
   const stored = useMemo<HostnameForm>(
@@ -327,7 +328,11 @@ const HostnameLookupPane: React.FC<HostnameLookupPaneProps> = ({
           saving={savingHostnames}
           failure={
             saveFailure === null ? null : (
-              <Alert color="error" title={t(saveFailure.key)} key={saveFailure.attempt}>
+              <Alert
+                color="error"
+                title={saveFailure.unanswered ? undefined : t(saveFailure.key)}
+                key={saveFailure.attempt}
+              >
                 {saveFailure.detail !== null && <p className="text-sm">{saveFailure.detail}</p>}
               </Alert>
             )

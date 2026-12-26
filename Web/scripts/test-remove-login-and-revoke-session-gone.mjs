@@ -1,13 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { stubTimeout } from './component-hooks.mjs';
-import { elementsIn, inert, textsIn } from './component-tree.mjs';
+import { elementsIn, failuresIn, inert } from './component-tree.mjs';
 import { mountSignInPane } from './sign-in-pane.mjs';
 import { bareAnswer, loadAuthService, reply } from './sign-out-auth-service.mjs';
 import { compileTree, loadApi, moduleUrl } from './transpile-module.mjs';
 
 const REMOVE_TITLE = 'accessSetup.removeService';
-const FAILURE_TITLE = 'accessSetup.removeFailed';
 const NO_ANSWER = 'common.errors.changeNoAnswer';
 
 const ConfirmationModal = inert('ConfirmationModal');
@@ -82,10 +81,8 @@ const mountRemoveDialog = async (refreshAuth) => {
 };
 
 const shownFailure = (props) => {
-  const box = elementsIn(props.children).find(
-    (element) => element.type === Alert && element.props.title === FAILURE_TITLE
-  );
-  return box === undefined ? null : textsIn(box).join(' ');
+  const [failure] = failuresIn(props.children);
+  return failure === undefined ? null : failure.filter(Boolean).join(' ');
 };
 
 test('a removed login connection or deleted session reports done on 404 and changeNoAnswer on an unanswered timeout', async (t) => {

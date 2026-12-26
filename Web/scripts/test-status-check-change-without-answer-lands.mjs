@@ -99,6 +99,7 @@ const openSection = async () => {
     mode: () => card().resolverControl.props.value,
     choiceFailure: () => card().runError?.stageKey ?? null,
     listFailure: () => footer().refreshError,
+    listUnanswered: () => footer().refreshUnanswered,
     choose: async (mode) => {
       card().resolverControl.props.onChange(mode);
       await page.settle();
@@ -433,6 +434,7 @@ for (const [source, learn] of [
     await section.fail(timeout());
     await learn(section);
     assert.equal(section.listFailure(), NO_ANSWER, 'the text stays while the old list is shown');
+    assert.equal(section.listUnanswered(), true, 'the footer calls the download failed');
 
     section.storeList();
     await learn(section);
@@ -448,5 +450,6 @@ test('a refused list download keeps its text when a newer list arrives', async (
   section.storeList();
   await section.announceList();
   assert.equal(section.listFailure(), 'refused');
+  assert.equal(section.listUnanswered(), false);
   section.unmount();
 });

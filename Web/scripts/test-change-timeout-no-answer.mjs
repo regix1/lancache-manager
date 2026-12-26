@@ -6,7 +6,7 @@ import { elementsIn, inert, ofType, textsIn, withStubs } from './component-tree.
 import { createDialogHarness } from './count-dialog-harness.mjs';
 import { guestPane, guestProps } from './guest-pane.mjs';
 import { startWizard } from './log-processing-step.mjs';
-import { LOST_ANSWERS } from './lost-answers.mjs';
+import { LOST_ANSWERS, refusedChange } from './lost-answers.mjs';
 import {
   PREFILL_SERVICES,
   guestSession,
@@ -31,7 +31,6 @@ const CANCEL_FAILED = 'common.notifications.cancelOperationFailed';
 const FORCE_KILL_FAILED = 'common.notifications.forceKillOperationFailed';
 const CLOSE_FAILED = 'common.notifications.closeOperationFailed';
 const RETRY_REPAIR_FAILED = 'common.notifications.retryRepairFailed';
-const PREFS_SAVE_TITLE = 'activeSessions.errors.savePreferences';
 
 const timeoutError = LOST_ANSWERS['the answer took too long'];
 
@@ -332,7 +331,7 @@ test('closing a kept card and retrying a repair report no answer instead of fail
   assert.deepEqual(problems, [], problems.join('\n'));
 });
 
-test('session preferences show no answer under save title on timeout and clear once stored', async () => {
+test('session preferences do not call a save without an answer failed, and its text leaves once stored', async () => {
   const problems = [];
   const cases = [
     {
@@ -431,9 +430,9 @@ test('session preferences show no answer under save title on timeout and clear o
     const failedBar = elementsIn(pane.view()).find((element) => element.type === pane.SaveBar);
     const failure = failedBar?.props.failure ?? null;
     const text = failure ? failureAlertText(failure) : null;
-    if (failure?.props.title !== PREFS_SAVE_TITLE || text !== NO_ANSWER) {
+    if (failure?.props.title !== undefined || text !== NO_ANSWER) {
       problems.push(
-        `${item.name}: expected title=${PREFS_SAVE_TITLE} text=${NO_ANSWER}, got title=${JSON.stringify(failure?.props.title)} text=${JSON.stringify(text)}`
+        `${item.name}: expected no title and text=${NO_ANSWER}, got title=${JSON.stringify(failure?.props.title)} text=${JSON.stringify(text)}`
       );
     }
 
@@ -447,7 +446,7 @@ test('session preferences show no answer under save title on timeout and clear o
   assert.deepEqual(problems, [], problems.join('\n'));
 });
 
-test('guest access settings show no answer under each setting title on timeout and clear once stored', async () => {
+test('guest access settings name a refused setting, do not call one without an answer failed, and its text leaves once stored', async () => {
   const ToggleSwitch = inert('ToggleSwitch');
   const EnhancedDropdown = inert('EnhancedDropdown');
   const MultiSelectDropdown = inert('MultiSelectDropdown');
@@ -532,7 +531,7 @@ test('guest access settings show no answer under each setting title on timeout a
     const address = String(url);
     const method = options?.method ?? 'GET';
     if (timeoutMatch && timeoutMatch(address, method)) {
-      return Promise.reject(timeoutError());
+      return Promise.reject(saveError());
     }
     if (method === 'GET' && address === '/api/system/default-guest-preferences') {
       return Promise.resolve(okJson(defaultPrefsResponse));
@@ -546,32 +545,41 @@ test('guest access settings show no answer under each setting title on timeout a
   };
 
   const problems = [];
-  const checkSetting = async (name, expectedTitle, { hostOverrides, fetchMatch, edit, push }) => {
-    const mounted = await mountGuest(
-      (url, options) => baseFetch(url, options, fetchMatch),
-      hostOverrides
-    );
-    try {
-      edit(mounted.draw());
-      const edited = await mounted.settle();
-      edited.save.onSave();
-      const { failure: failed } = await mounted.settle();
-      if (failed?.title !== expectedTitle || failed?.text !== NO_ANSWER) {
-        problems.push(
-          `${name}: expected title=${expectedTitle} text=${NO_ANSWER}, got ${JSON.stringify(failed)}`
-        );
+  // How the save under test ends; each setting is saved once with either ending.
+  let saveError;
+  const checkSetting = async (name, refusedTitle, { hostOverrides, fetchMatch, edit, push }) => {
+    for (const [ending, expected] of [
+      [refusedChange, { title: refusedTitle, text: 'Refused' }],
+      [timeoutError, { title: undefined, text: NO_ANSWER }]
+    ]) {
+      saveError = ending;
+      const mounted = await mountGuest(
+        (url, options) => baseFetch(url, options, fetchMatch),
+        hostOverrides
+      );
+      try {
+        edit(mounted.draw());
+        const edited = await mounted.settle();
+        edited.save.onSave();
+        const { failure: failed } = await mounted.settle();
+        if (failed?.title !== expected.title || failed?.text !== expected.text) {
+          problems.push(
+            `${name}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(failed)}`
+          );
+        }
+        if (ending === refusedChange) continue;
+        push(mounted);
+        if ((await mounted.settle()).failure !== null) {
+          problems.push(`${name}: failure alert stayed visible after the stored value arrived`);
+        }
+      } finally {
+        mounted.unmount();
       }
-      push(mounted);
-      if ((await mounted.settle()).failure !== null) {
-        problems.push(`${name}: failure alert stayed visible after the stored value arrived`);
-      }
-    } finally {
-      mounted.unmount();
     }
   };
 
   await checkSetting('guestModeLocked', 'user.errors.updateGuestLock', {
-    hostOverrides: { onToggleGuestLock: () => Promise.reject(timeoutError()) },
+    hostOverrides: { onToggleGuestLock: () => Promise.reject(saveError()) },
     edit: (view) =>
       elementsIn(view.row('user.panes.prefs.newGuestsCanSignIn'))
         .find((node) => node.type === ToggleSwitch)
@@ -581,7 +589,7 @@ test('guest access settings show no answer under each setting title on timeout a
     }
   });
   await checkSetting('durationHours', 'user.errors.updateGuestDuration', {
-    hostOverrides: { onDurationChange: () => Promise.reject(timeoutError()) },
+    hostOverrides: { onDurationChange: () => Promise.reject(saveError()) },
     edit: (view) =>
       elementsIn(view.row('user.panes.prefs.sessionLength'))
         .find((node) => node.type === EnhancedDropdown)
@@ -591,7 +599,7 @@ test('guest access settings show no answer under each setting title on timeout a
     }
   });
   await checkSetting('theme', 'user.errors.updateGuestTheme', {
-    hostOverrides: { onGuestThemeChange: () => Promise.reject(timeoutError()) },
+    hostOverrides: { onGuestThemeChange: () => Promise.reject(saveError()) },
     edit: (view) =>
       elementsIn(view.row('user.guest.sections.defaultTheme'))
         .find((node) => node.type === EnhancedDropdown)
@@ -601,7 +609,7 @@ test('guest access settings show no answer under each setting title on timeout a
     }
   });
   await checkSetting('refreshRate', 'user.errors.updateGuestRefreshRate', {
-    hostOverrides: { onGuestRefreshRateChange: () => Promise.reject(timeoutError()) },
+    hostOverrides: { onGuestRefreshRateChange: () => Promise.reject(saveError()) },
     edit: (view) =>
       elementsIn(view.row('user.panes.prefs.refreshRate'))
         .find((node) => node.type === EnhancedDropdown)
@@ -611,7 +619,7 @@ test('guest access settings show no answer under each setting title on timeout a
     }
   });
   await checkSetting('refreshRateLocked', 'user.errors.updateGuestRefreshRateLock', {
-    hostOverrides: { onGuestRefreshRateLockChange: () => Promise.reject(timeoutError()) },
+    hostOverrides: { onGuestRefreshRateLockChange: () => Promise.reject(saveError()) },
     edit: (view) =>
       elementsIn(view.row('user.panes.prefs.mayChangeRate'))
         .find((node) => node.type === ToggleSwitch)

@@ -9,7 +9,7 @@ import {
   loadApi,
   parseSource
 } from './transpile-module.mjs';
-import { failedAttempt, shownText } from './failure-attempt.mjs';
+import { changeFailure, failedWith, shownText } from './failure-attempt.mjs';
 
 /**
  * Run All fans a trigger out across every schedule. Each service's own lifecycle or retained-run
@@ -48,9 +48,8 @@ const runAll = async ({ response, failure } = {}) => {
     setRunningAll: (value) => running.push(value),
     setRunAllConfirmOpen: (value) => confirmations.push(value),
     setRunAllError: (update) => shownErrors.push(shownText(update)),
-    failedAttempt,
-    getErrorMessage: (error) => error.message,
-    getChangeErrorMessage: (error) => error.message
+    changeFailure,
+    failedWith
   });
 
   await handler();

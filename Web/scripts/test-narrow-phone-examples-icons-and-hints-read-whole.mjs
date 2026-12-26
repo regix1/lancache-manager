@@ -8,7 +8,16 @@ import {
   openCreateTheme,
   schedulesAnswers
 } from './live-refetch-harness.mjs';
-import { answers, expandAll, managementCard, onPhones, POPUP, readCutText } from './tab-page.mjs';
+import {
+  answers,
+  expandAll,
+  managementCard,
+  onPhones,
+  POPUP,
+  readBy,
+  readCutText,
+  SIGNED_OUT
+} from './tab-page.mjs';
 import { browserTest, builtAppOrigin, server, settle } from './transpile-module.mjs';
 
 // Small things of the built app (run `npm run build` first) that a phone has little room for, at 320
@@ -137,15 +146,7 @@ browserTest('every Grafana query example can be read to its end', (browser) =>
 );
 
 browserTest('the icon beside Continue as Guest keeps its shape', (browser) => {
-  const stub = answers();
-  stub['/api/auth/status'] = {
-    ...stub['/api/auth/status'],
-    isAuthenticated: false,
-    sessionType: null,
-    sessionId: null,
-    accountId: null,
-    isMainAdmin: false
-  };
+  const stub = readBy(answers(), SIGNED_OUT);
   return onPhones(browser, {
     target: { route: server(stub), tab: 'dashboard', shown: 'input[autocomplete="username"]' },
     read: async (page, translate) => {
@@ -335,7 +336,11 @@ const HINTS = {
       await page
         .getByRole('button', { name: translate('accessSetup.continue'), exact: true })
         .click();
-      await form.locator('input[name="login-kind"][value="microsoft"]').check({ force: true });
+      const microsoft = form.locator('input[name="login-kind"][value="microsoft"]');
+      await microsoft.waitFor();
+      // A forced click does not wait for the new step to stand still.
+      await page.evaluate(settle);
+      await microsoft.check({ force: true });
     },
     text: '00000000-0000-0000-0000-000000000000'
   }

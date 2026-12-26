@@ -1,5 +1,6 @@
 import { createComponent, eventHub, reactUrl, turn } from './component-hooks.mjs';
-import { answers } from './tab-page.mjs';
+import { heldRoute, under } from './loading-pieces-harness.mjs';
+import { answers, openTab } from './tab-page.mjs';
 import {
   compileToUrl,
   compileTree,
@@ -180,6 +181,73 @@ export const prefillHubRoute = (hub, serve, results) => {
     }
     return serve(route);
   };
+};
+
+/** The one game in the library of the page `openPrefill` opens. */
+export const LIBRARY_GAME = { appId: '10', name: 'Harbor Quest' };
+
+/**
+ * The Prefill page of a signed-in `service`, with the read of its settings `saved` held until
+ * `release`: `runs` lists the runs it asked for, and `asked.sizes` counts the sizes.
+ */
+export const openPrefill = async (browser, service, saved) => {
+  const settings = '/api/system/prefill-defaults';
+  const path = `/api/${service.serviceBasePath}/sessions/${SESSION_ID}`;
+  const base = prefillAnswers();
+  const serve = server({
+    ...base,
+    '/api/auth/status': { ...base['/api/auth/status'], [service.sessionEnabledField]: true },
+    '/api/prefill-admin/cache': [],
+    [settings]: saved,
+    [`${path}/games`]: [LIBRARY_GAME],
+    [`${path}/runs`]: []
+  });
+  const posts = {
+    [`${path}/cache-status`]: { upToDateAppIds: [], outdatedAppIds: [], unknownAppIds: [] },
+    [`${path}/selected-apps`]: { message: 'Apps selected', count: 1 },
+    [`${path}/prefill`]: { success: true, runId: RUN_ID }
+  };
+  const runs = [];
+  const asked = { sizes: 0 };
+  const answer = (route) => {
+    const request = route.request();
+    const { pathname } = new URL(request.url());
+    if (request.method() !== 'POST' || !posts[pathname]) return serve(route);
+    if (pathname === `${path}/prefill`) runs.push(request.postDataJSON());
+    return route.fulfill({ json: posts[pathname] });
+  };
+  const held = heldRoute(answer, { hold: under(settings) });
+  const opened = await openTab(browser, {
+    width: 1440,
+    language: 'en',
+    stored: { 'lancache-selected-service': service.id },
+    tab: 'prefill',
+    shown: '.prefill-log-card',
+    route: prefillHubRoute(service.hubPath.slice(1), held.route, {
+      GetMySessions: [session()],
+      get GetSelectedAppsStatusAsync() {
+        asked.sizes += 1;
+        return {
+          totalDownloadSize: 5000,
+          apps: [{ ...LIBRARY_GAME, downloadSize: 5000, isUpToDate: false }]
+        };
+      }
+    })
+  });
+  return { ...opened, runs, asked, release: () => held.release(answer) };
+};
+
+/** The button of the Prefill page that starts `command`. */
+export const buttonOf = (page, command) =>
+  page.getByRole('button', { name: t(`prefill.commands.${command}.label`) }).first();
+
+/** Picks the one game of the library, as the button that prefills the picked games needs one. */
+export const pickGame = async (page) => {
+  await buttonOf(page, 'select-apps').click();
+  const dialog = page.locator('[role="dialog"]');
+  await dialog.getByText(LIBRARY_GAME.name, { exact: true }).first().click();
+  await dialog.getByRole('button', { name: t('prefill.gameSelection.saveSelection') }).click();
+  await dialog.waitFor({ state: 'detached' });
 };
 
 let promptCounter = 0;

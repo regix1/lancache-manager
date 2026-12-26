@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { openDemo } from './downloads-demo.mjs';
-import { answers, pickFilter, showing, shownText, showTab } from './tab-page.mjs';
+import { answers, pickFilter, readBy, showing, shownText, showTab } from './tab-page.mjs';
 import { browserTest, server, translator } from './transpile-module.mjs';
 
 // Demo Mode lists no accounts. The empty list tells an admin that the accounts they create show
@@ -12,9 +12,10 @@ const LIST = '.split-view-list-scroll';
 
 /** The words of the empty account list that the reader `account` sees with Demo Mode on. */
 const emptyAccounts = async (browser, account) => {
-  const stub = answers();
-  stub['/api/auth/status'] = { ...stub['/api/auth/status'], ...account };
-  const { context, page } = await openDemo(browser, { width: 1440, route: server(stub) });
+  const { context, page } = await openDemo(browser, {
+    width: 1440,
+    route: server(readBy(answers(), account))
+  });
   try {
     assert.ok(await showTab(page, 'users', showing(page, LIST)), 'the Users page never showed');
     await pickFilter(page, t, 'activeSessions.accountFilter');

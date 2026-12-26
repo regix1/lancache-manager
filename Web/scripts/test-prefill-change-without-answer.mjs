@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { quietConsole } from './component-hooks.mjs';
 import { ask, deferred, openTabOn } from './login-hook-drivers.mjs';
+import { refusedChange } from './lost-answers.mjs';
 import {
   hubServer,
   leavePage,
@@ -12,7 +13,7 @@ import {
   sessionNamed
 } from './prefill-page.mjs';
 import { mountPanel } from './prefill-panel.mjs';
-import { containersOn, importedFrom, steamContainer } from './scheduled-containers.mjs';
+import { cardOn, containersOn, importedFrom, steamContainer } from './scheduled-containers.mjs';
 import { ordersOf } from './transpile-module.mjs';
 
 /**
@@ -238,6 +239,27 @@ test('the no-answer text of a Logout leaves the card once the account shows as s
       if (state.errors.steam) failures.push(`${order.join(', ')}: ${state.errors.steam}`);
     });
   assert.deepEqual(failures, [], `a signed-out account still shows:\n${failures.join('\n')}`);
+});
+
+test('the container card calls a Logout failed when it was refused, and not when no answer came', async (t) => {
+  const FAILED = 'management.schedules.services.scheduledPrefill.config.persistentContainer.error';
+  for (const [failure, text] of [
+    [noAnswer, NO_ANSWER],
+    [refusedChange, FAILED]
+  ]) {
+    const flow = await openTabOn(t);
+    const containers = containersOn(flow, { ...steamContainer('session'), isAuthenticated: true });
+    t.after(containers.unmount);
+    containers.api.logoutPersistentPrefillContainer = () => Promise.reject(failure());
+    let state = await containers.settle();
+    await state.handleLogoutPersistent('steam');
+    state = await containers.settle();
+    const { untitledAlerts } = cardOn(flow)({ actionError: state.failures.steam });
+    assert.deepEqual(
+      untitledAlerts.map((alert) => alert.props.children),
+      [text]
+    );
+  }
 });
 
 /**

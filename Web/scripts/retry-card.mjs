@@ -11,6 +11,7 @@ import {
   steamHubRoute
 } from './prefill-page.mjs';
 import { countsRow } from './removal-managers.mjs';
+import { themeToml } from './stored-theme-files.mjs';
 import {
   answers,
   expandAll,
@@ -29,19 +30,6 @@ const SHIMMER = '.skeleton-shimmer';
 const BATCH = '/api/dashboard/batch';
 const GITHUB_LIST =
   'https://api.github.com/repos/regix1/lancache-manager/contents/community-themes';
-const themeFile = (name) =>
-  [
-    '[meta]',
-    `name = "${name}"`,
-    'id = "harbor"',
-    'version = "1.0.0"',
-    'isDark = true',
-    '[colors]',
-    'primaryColor = "#00aa88"',
-    'bgPrimary = "#101018"',
-    'bgSecondary = "#181824"',
-    'textPrimary = "#f0f0f0"'
-  ].join('\n');
 const crossOrigin = { 'access-control-allow-origin': '*' };
 
 /** Matches the element that holds exactly the text of `key`. */
@@ -53,7 +41,7 @@ export const themesPage = (name = 'Harbor') => {
   return async (route) =>
     new URL(route.request().url()).origin === builtAppOrigin
       ? app(route)
-      : route.fulfill({ headers: crossOrigin, body: themeFile(name) });
+      : route.fulfill({ headers: crossOrigin, body: themeToml('harbor', name) });
 };
 
 /** Clicks the text of `key`: a card's title opens or closes it, a tab's label shows it. */

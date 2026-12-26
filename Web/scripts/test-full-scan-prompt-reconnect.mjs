@@ -184,12 +184,16 @@ for (const between of ['nothing', 'a schedule change', 'a reconnect']) {
         await page.route('**/*', server(answers));
         // The request answers only once the import has ended; the test ends it by hand.
         const importEnd = Promise.withResolvers();
-        await page.route(`${builtAppOrigin}/api/depots/import**`, async (route) => {
-          await importEnd.promise;
-          await route.fulfill({ status: 500, json: {} });
-        });
         let silent = false;
         let unanswered = 0;
+        // The read of the last press on the button can come after the schedules went silent, so only
+        // a read after the failed answer counts as the one the failure sends.
+        let readsBeforeFailure = Infinity;
+        await page.route(`${builtAppOrigin}/api/depots/import**`, async (route) => {
+          await importEnd.promise;
+          readsBeforeFailure = unanswered;
+          await route.fulfill({ status: 500, json: {} });
+        });
         await page.route(`${builtAppOrigin}/api/system/schedules`, (route) => {
           if (!silent) return route.fallback();
           unanswered += 1;
@@ -217,7 +221,10 @@ for (const between of ['nothing', 'a schedule change', 'a reconnect']) {
         });
         await title.waitFor({ state: 'hidden', timeout: 10_000 });
         importEnd.resolve();
-        await waitFor(() => unanswered > 0, 'the schedules are not read after the failure');
+        await waitFor(
+          () => unanswered > readsBeforeFailure,
+          'the schedules are not read after the failure'
+        );
         const reads = unanswered;
         if (between === 'a schedule change') {
           hub.send('SchedulesUpdated', answers['/api/system/schedules']);

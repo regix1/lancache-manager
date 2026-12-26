@@ -3,7 +3,7 @@ import test from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import typescript from 'typescript';
-import { failedAttempt, shownText } from './failure-attempt.mjs';
+import { changeFailure, failedAttempt, failedWith, shownText } from './failure-attempt.mjs';
 import { attributeOf } from './source-contracts.mjs';
 import {
   bindLifted,
@@ -800,9 +800,9 @@ test('a refused Remove all evicted keeps its dialog open with the reason; an acc
       setShowRemoveAllConfirm: dialog.setOpened,
       setRemoveAllRunning: dialog.setBusy,
       setRemoveAllEvictedError: dialog.setError,
-      getErrorMessage,
-      getChangeErrorMessage: getErrorMessage,
-      failedAttempt,
+      t: (key) => key,
+      changeFailure,
+      failedWith,
       ApiService: {
         removeAllEvicted: () =>
           refused ? Promise.reject(new Error('A download is in progress')) : Promise.resolve()

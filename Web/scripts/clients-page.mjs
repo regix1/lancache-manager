@@ -37,6 +37,9 @@ const clientLabel = await import(await compileTree('../src/utils/clientLabel.ts'
 const { sameStoredValue } = await import(
   await compileTree('../src/components/features/user/preferenceDraftUtils.ts')
 );
+const { withoutSent } = await import(
+  await compileTree('../src/components/features/user/draftEdits.ts')
+);
 const prefillConstants = await import(
   await compileTree('../src/components/features/prefill/persistentPrefillConstants.ts')
 );
@@ -97,6 +100,7 @@ const sharedReal = {
   isUnansweredError,
   ApiError,
   sameStoredValue,
+  withoutSent,
   ownCreateIn: make('src/utils/ownCreate.ts', 'ownCreateIn', {}),
   SAVE_TIMEOUT_MS: 30000,
   failedAttempt,
@@ -211,7 +215,9 @@ export const mountClients = ({
         if (server.holdPuts)
           return new Promise((resolve, reject) => {
             server.heldPuts.push(() => resolve(store()));
-            server.heldPutRejects.push((message) => reject(new Error(message)));
+            server.heldPutRejects.push((reason) =>
+              reject(reason instanceof Error ? reason : new Error(reason))
+            );
           });
         return Promise.resolve(store());
       }
@@ -324,6 +330,7 @@ export const mountClients = ({
     }),
     useTimeoutCallback: () => runNow,
     getChangeErrorMessage: (error) => error.message,
+    changeFailure: (title, error) => ({ ...changeFailure(title, error), text: error.message }),
     getClientHostnameReasonKey: () => null,
     ApiService
   };

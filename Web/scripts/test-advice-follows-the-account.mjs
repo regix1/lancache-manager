@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { openDemo } from './downloads-demo.mjs';
 import { dashboardAnswers } from './live-refetch-harness.mjs';
-import { answers, openTab, showing, shownText, showTab } from './tab-page.mjs';
+import { openEvents, openTab, readBy, showing, shownText, showTab } from './tab-page.mjs';
 import { browserTest, declaredValue, server, settle, translator } from './transpile-module.mjs';
 
 // An empty view tells a reader to do something only when this reader can do it. A plain account and
@@ -9,23 +9,7 @@ import { browserTest, declaredValue, server, settle, translator } from './transp
 // account cannot open the page where the cache is scanned. Needs a build and `PLAYWRIGHT_PATH`.
 
 const t = translator('en');
-const CALENDAR = '.calendar-controls';
 const PLAIN = { sessionType: 'user', isMainAdmin: false };
-
-/** Opens the Events page of an install without events, signed in with the fields `account`. */
-const openEvents = (browser, account = {}) => {
-  const stub = answers();
-  stub['/api/auth/status'] = { ...stub['/api/auth/status'], ...account };
-  stub['/api/events'] = [];
-  stub['/api/events/active'] = [];
-  return openTab(browser, {
-    width: 1440,
-    language: 'en',
-    route: server(stub),
-    tab: 'events',
-    shown: CALENDAR
-  });
-};
 
 const READERS = {
   'the main admin': { creates: true, open: openEvents },
@@ -42,7 +26,7 @@ const READERS = {
     open: async (browser) => {
       const opened = await openDemo(browser, { width: 1440 });
       assert.ok(
-        await showTab(opened.page, 'events', showing(opened.page, CALENDAR)),
+        await showTab(opened.page, 'events', showing(opened.page, '.calendar-controls')),
         'the Events page never showed'
       );
       return opened;
@@ -97,9 +81,8 @@ const CARDS_SHOWN = declaredValue(
 browserTest('only an admin is told to scan the cache in Management', async (browser) => {
   /** Everything the Dashboard says to the reader `account` while no cache scan is stored. */
   const dashboardOf = async (account) => {
-    const stub = dashboardAnswers();
+    const stub = readBy(dashboardAnswers(), account);
     const batch = stub['/api/dashboard/batch'];
-    stub['/api/auth/status'] = { ...stub['/api/auth/status'], ...account };
     stub['/api/dashboard/batch'] = { ...batch, cache: { ...batch.cache, hasCacheScan: false } };
     const { context, page } = await openTab(browser, {
       width: 1440,

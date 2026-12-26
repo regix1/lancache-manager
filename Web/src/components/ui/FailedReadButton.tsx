@@ -1,10 +1,11 @@
-import React, { useRef, useState } from 'react';
+import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { AlertCircle } from 'lucide-react';
 import LoadingSpinner from '@components/common/LoadingSpinner';
 import { SectionHeaderChip } from '@components/ui/SectionHeaderActions';
 import { Tooltip } from '@components/ui/Tooltip';
 import { useConnectionLost } from '@hooks/useConnectionLost';
+import { useRetry } from '@hooks/useRetry';
 
 interface FailedReadButtonProps {
   /** Why the read failed, shown in the tooltip. */
@@ -29,22 +30,7 @@ export const FailedReadButton: React.FC<FailedReadButtonProps> = ({
 }) => {
   const { t } = useTranslation();
   const connectionLost = useConnectionLost();
-  const runningRef = useRef(false);
-  const [running, setRunning] = useState(false);
-
-  const retry = (): void => {
-    if (runningRef.current) return;
-    const read = onRetry();
-    if (read instanceof Promise) {
-      runningRef.current = true;
-      setRunning(true);
-      const done = (): void => {
-        runningRef.current = false;
-        setRunning(false);
-      };
-      read.then(done, done);
-    }
-  };
+  const { running, retry } = useRetry(onRetry);
 
   return (
     <Tooltip content={error} className={className}>

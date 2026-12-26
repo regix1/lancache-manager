@@ -3,6 +3,7 @@ import test from 'node:test';
 import React from 'react';
 import { hookStore, turn } from './component-hooks.mjs';
 import { elementsIn, featureTree, ofType } from './component-tree.mjs';
+import { changeFailure, failedWith } from './failure-attempt.mjs';
 import { savedScan } from './tab-page.mjs';
 import {
   englishI18n,
@@ -128,7 +129,8 @@ const mountCard = async (api, onError, mode = { mockMode: false }, cacheReadOnly
     ...hooks,
     useTranslation: () => ({ t: translate }),
     getErrorMessage: (error) => error.message,
-    getChangeErrorMessage: (error) => error.message,
+    changeFailure,
+    failedWith,
     isTimeoutError: () => false,
     ApiService: api,
     useSignalR: () => signalR,
@@ -433,7 +435,8 @@ const openManagement = async (server, isRsyncAvailable, connected) => {
       ...shippedWaits(store.hooks, useNotifications),
       useTranslation: () => ({ t: translate }),
       getErrorMessage: (error) => error.message,
-      getChangeErrorMessage: (error) => error.message,
+      changeFailure,
+      failedWith,
       isTimeoutError: () => false,
       ApiService: api,
       useSignalR: () => signalR,

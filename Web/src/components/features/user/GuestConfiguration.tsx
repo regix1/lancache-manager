@@ -16,12 +16,7 @@ import { Tooltip } from '@components/ui/Tooltip';
 import { ConfirmationModal } from '@components/common/ConfirmationModal';
 import ApiService from '@services/api.service';
 import { assertOk } from '@services/apiError';
-import {
-  changeFailure,
-  getChangeErrorMessage,
-  getErrorMessage,
-  isUnansweredError
-} from '@utils/error';
+import { changeFailure, getErrorMessage, isUnansweredError } from '@utils/error';
 import { failedWith, type ChangeFailure } from '@utils/failureAttempt';
 import { useErrorHandler } from '@hooks/useErrorHandler';
 import { useSaveFailure } from '@hooks/useSaveFailure';
@@ -217,11 +212,16 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
   // The first failure of the newest Save, shown above Save until the next Save ends. One that got no
   // answer also leaves once the pane shows its change as stored.
   const [saveFailure, setSaveFailure] = useSaveFailure<GuestSaveFailure & { attempt: number }>(
-    (failed: GuestSaveFailure) => ({
-      title: failed.title,
-      reason: getChangeErrorMessage(failed.reason)
-    })
+    (failed: GuestSaveFailure) => {
+      const { title, text } = changeFailure(failed.title, failed.reason);
+      return {
+        title: title === undefined ? t('activeSessions.access.title') : title,
+        reason: text
+      };
+    }
   );
+  const shownSaveFailure =
+    saveFailure === null ? null : changeFailure(saveFailure.title, saveFailure.reason);
   // The allowed formats of a save that got no answer, until the pane sees them stored.
   const unansweredFormatsRef = useRef<string[] | null>(null);
 
@@ -1352,9 +1352,9 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
         dirty={hasChanges}
         saving={saving}
         failure={
-          saveFailure === null ? null : (
-            <Alert color="error" title={saveFailure.title} key={saveFailure.attempt}>
-              <p className="text-sm">{getChangeErrorMessage(saveFailure.reason)}</p>
+          shownSaveFailure === null ? null : (
+            <Alert color="error" title={shownSaveFailure.title} key={saveFailure?.attempt}>
+              <p className="text-sm">{shownSaveFailure.text}</p>
             </Alert>
           )
         }

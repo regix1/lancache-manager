@@ -6,6 +6,7 @@ import { failedAttempt, slot } from './failure-attempt.mjs';
 import { adminAnswers, makeBaseStub } from './live-refetch-harness.mjs';
 import { LoadingSpinner } from './markup-shape.mjs';
 import { dialogAttributes, shippedProps } from './source-contracts.mjs';
+import { openTab } from './tab-page.mjs';
 import {
   bindLifted,
   compileToUrl,
@@ -15,7 +16,9 @@ import {
   make,
   moduleUrl,
   operationRunRow,
-  parseSource
+  parseSource,
+  server,
+  settle
 } from './transpile-module.mjs';
 
 /**
@@ -144,6 +147,26 @@ export const makeStub = ({
     }
   }
   return base;
+};
+
+/**
+ * Management > Storage with the card `expanded` (its storage key) open, over `makeStub` and
+ * `answers`; clicks the text `row` when it is not null.
+ */
+export const openCard = async (browser, expanded, row = null, answers = {}) => {
+  const opened = await openTab(browser, {
+    width: 1440,
+    language: 'en',
+    stored: { 'management-active-section': 'storage', [expanded]: 'true' },
+    route: server({ ...makeStub(), ...answers }),
+    tab: 'management',
+    shown: '.management-nav-container'
+  });
+  if (row !== null) {
+    await opened.page.getByText(row, { exact: true }).locator('visible=true').first().click();
+    await opened.page.evaluate(settle);
+  }
+  return opened;
 };
 
 const i18nUrl = moduleUrl('export default { t: (key) => key };');
