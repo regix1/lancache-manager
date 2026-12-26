@@ -17,7 +17,7 @@ import ApiService from '@services/api.service';
 import authService from '@services/auth.service';
 import { usesOidc } from '@utils/accountMode';
 import { API_BASE } from '@utils/constants';
-import { changeFailure, isTimeoutError } from '@utils/error';
+import { changeFailure, isUnansweredError } from '@utils/error';
 import { SAVE_TIMEOUT_MS } from '@utils/saveQueue';
 import { failedWith, type ChangeFailure } from '@utils/failureAttempt';
 import type { LoginService } from '@utils/loginService';
@@ -81,7 +81,7 @@ const SignInPane: React.FC = () => {
       await refreshAuth();
     } catch (error: unknown) {
       // The server keeps going after the browser stops waiting, so it may have removed it.
-      const status = isTimeoutError(error) ? await refreshAuth() : null;
+      const status = isUnansweredError(error) ? await refreshAuth() : null;
       if (status && !status.loginServices.some((service) => service.id === removing.id)) {
         setRemoving(null);
         setRemoveKey('');
@@ -114,7 +114,7 @@ const SignInPane: React.FC = () => {
       setWipeError(failedWith(changeFailure(title, err)));
       notifyError(title, err, { silent: true, logLabel: 'Failed to wipe accounts' });
       // The accounts may be gone, and this sign-in with them, so the state is read again.
-      if (isTimeoutError(err)) void refreshAuth();
+      if (isUnansweredError(err)) void refreshAuth();
       setWiping(false);
       return;
     }

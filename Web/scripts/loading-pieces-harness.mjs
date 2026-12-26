@@ -275,6 +275,19 @@ export const heldReads = (stub, paths, serve = server(stub)) => {
   return { route: held.route, end: (ending) => held.release(endings[ending]) };
 };
 
+/**
+ * A route handler that answers each request of `paths` with `reads.next`, or what the promise there
+ * resolves to (null is a failure), and counts it in `reads.asked`. `rest` answers the others.
+ */
+export const routeReads = (paths, reads, rest) => async (route) => {
+  if (!paths.includes(new URL(route.request().url()).pathname)) return rest(route);
+  reads.asked += 1;
+  const answer = await reads.next;
+  return answer === null
+    ? route.fulfill({ status: 503, json: {} })
+    : route.fulfill({ json: answer });
+};
+
 /** `heldRoute` over `server(stub)`; its `release(next)` takes the next answers, as `server` does. */
 const heldServer = (stub, options) => {
   const held = heldRoute(server(stub), options);

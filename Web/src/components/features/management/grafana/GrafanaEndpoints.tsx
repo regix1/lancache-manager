@@ -19,7 +19,7 @@ import { DisabledActionGate } from '@components/features/management/DisabledActi
 import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
 import { useErrorHandler } from '@/hooks/useErrorHandler';
 import { useCopyFeedback } from '@/hooks/useCopyFeedback';
-import { getErrorMessage, isAbortError, isTimeoutError } from '@utils/error';
+import { getErrorMessage, isAbortError, isUnansweredError } from '@utils/error';
 import { copyText } from '@utils/clipboard';
 import type { MetricsSecurityResponse } from './GrafanaEndpoints.types';
 import MetricsAccessSwitch from './MetricsAccessSwitch';
@@ -263,7 +263,7 @@ const GrafanaEndpoints: React.FC = () => {
       // The server kept the interval it last confirmed, so the control shows it again unless a
       // newer pick replaced this one.
       if (change === refreshRateChangeRef.current) setDataRefreshRate(saves.confirmed);
-      if (isTimeoutError(error)) {
+      if (isUnansweredError(error)) {
         notifyError(t('common.errors.changeNoAnswer'));
         void loadStatus();
       } else {
@@ -301,7 +301,7 @@ const GrafanaEndpoints: React.FC = () => {
       // The server kept the cap it last confirmed, so the control shows it again unless a
       // newer pick replaced this one.
       if (change === topGamesChangeRef.current) setTopGames(saves.confirmed);
-      if (isTimeoutError(error)) {
+      if (isUnansweredError(error)) {
         notifyError(t('common.errors.changeNoAnswer'));
         void loadStatus();
       } else {

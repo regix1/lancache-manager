@@ -129,6 +129,7 @@ public class AuthController : ControllerBase
         // disabled-authentication session all leave AccountId null (UserSession.cs:29).
         var isMainAdmin = false;
         var ownerPasswordEnabled = false;
+        bool noAccountExists = false;
         if (session?.AccountId is { } accountId)
         {
             try
@@ -143,6 +144,15 @@ public class AuthController : ControllerBase
         {
             try { ownerPasswordEnabled = await _accessService.HasOwnerPasswordAsync(); }
             catch (Exception ex) { _logger.LogWarning(ex, "Failed to check if the main admin has local credentials"); }
+
+            // While sign-in is off and no account exists, nobody is the main administrator, yet the setup
+            // takes new credentials for a stored service. The caller gets the allowed users with them, so
+            // the setup shows the list it would replace.
+            if (!authenticationEnabled)
+            {
+                try { noAccountExists = !await _accessService.RequiresMainAdminAsync(); }
+                catch (Exception ex) { _logger.LogWarning(ex, "Failed to check if an account exists"); }
+            }
         }
 
         // Determine per-service prefill access
@@ -227,7 +237,7 @@ public class AuthController : ControllerBase
         var modeState = _accessService?.GetModeState();
         var showsEnvironment = session?.SessionType.IsAccountHolder() == true
             || (modeState?.SetupRequired ?? false);
-        List<LoginServiceResponse> loginServices = _accessService?.GetLoginServices(includeAllowedSubjects: isMainAdmin) ?? [];
+        List<LoginServiceResponse> loginServices = _accessService?.GetLoginServices(includeAllowedSubjects: isMainAdmin || noAccountExists) ?? [];
         if (!showsEnvironment)
         {
             foreach (var loginService in loginServices)

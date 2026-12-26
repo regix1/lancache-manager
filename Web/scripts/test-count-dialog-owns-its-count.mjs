@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { isTimeoutError } from './failure-attempt.mjs';
+import { isUnansweredError } from './failure-attempt.mjs';
 import { bindLifted, liftHookCallback } from './transpile-module.mjs';
 
 /**
@@ -85,7 +85,7 @@ const openDialog = (server, onFailed, { onError = () => undefined, serviceToRemo
     pollCountRef: { current: null },
     COUNT_POLL_INTERVAL_MS: 5,
     COUNT_CANCEL_RETRY_MS: 60,
-    isTimeoutError,
+    isUnansweredError,
     notifyError: () => undefined,
     t: (key) => key
   });

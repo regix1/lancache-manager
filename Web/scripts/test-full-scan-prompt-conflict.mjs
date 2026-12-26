@@ -40,7 +40,7 @@ const errorUrl = await compileToUrl('../src/utils/error.ts', {
   '@/i18n': i18nStub,
   '../services/apiError': apiErrorUrl
 });
-const { getErrorMessage, isAbortError, isTimeoutError } = await import(errorUrl);
+const { getErrorMessage, isAbortError, isTimeoutError, isUnansweredError } = await import(errorUrl);
 
 globalThis.fullScanConflictPopups = [];
 const { useErrorHandler } = await import(
@@ -86,7 +86,7 @@ const click = async (handlerName, answer, open = false) => {
       setFullScanFailure: inside.set,
       failedWith,
       getErrorMessage,
-      isTimeoutError,
+      isUnansweredError,
       notifyError: useErrorHandler().notifyError,
       t
     }),

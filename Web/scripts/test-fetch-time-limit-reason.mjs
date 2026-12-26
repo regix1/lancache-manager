@@ -2,7 +2,13 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import typescript from 'typescript';
 import { quietConsole, stubTimeout, turns } from './component-hooks.mjs';
-import { failedAttempt, isAbortError, isTimeoutError, slot } from './failure-attempt.mjs';
+import {
+  failedAttempt,
+  isAbortError,
+  isTimeoutError,
+  isUnansweredError,
+  slot
+} from './failure-attempt.mjs';
 import { LOST_ANSWERS } from './lost-answers.mjs';
 import {
   bindLifted,
@@ -78,8 +84,8 @@ test('a save a component sends itself says that no answer came', async (t) => {
       setRotatedKey: () => undefined,
       setRegenerateError: shown.set,
       failedAttempt,
-      getChangeErrorMessage: (error) => (isTimeoutError(error) ? 'no answer' : error.message),
-      isTimeoutError,
+      getChangeErrorMessage: (error) => (isUnansweredError(error) ? 'no answer' : error.message),
+      isUnansweredError,
       refreshAuth: () => undefined
     }
   );

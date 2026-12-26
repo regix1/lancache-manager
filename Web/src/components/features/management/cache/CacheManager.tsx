@@ -34,7 +34,7 @@ import { ActionMenuItem, ActionMenuDangerItem, ActionMenuDivider } from '@compon
 import { EmptyState } from '@components/ui/ManagerCard';
 import LoadingSpinner from '@components/common/LoadingSpinner';
 import { formatBytes, formatCount, formatRelativeTime } from '@utils/formatters';
-import { changeFailure, getErrorMessage, isTimeoutError } from '@utils/error';
+import { changeFailure, getErrorMessage, isUnansweredError } from '@utils/error';
 import { failedWith, type ChangeFailure } from '@utils/failureAttempt';
 import { useSectionExpanded } from '@hooks/useSectionExpanded';
 
@@ -205,7 +205,7 @@ const CacheManager: React.FC<CacheManagerProps> = ({
       onSuccess?.(t('management.cache.deleteModeSet', { mode: modeDesc }));
     } catch (err: unknown) {
       console.error('Failed to update delete mode:', err);
-      if (isTimeoutError(err)) onError?.(t('common.errors.changeNoAnswer'));
+      if (isUnansweredError(err)) onError?.(t('common.errors.changeNoAnswer'));
       else onError?.(t('management.cache.errors.updateDeleteMode'), err);
     } finally {
       setDeleteModeLoading(false);

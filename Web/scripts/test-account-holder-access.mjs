@@ -180,7 +180,6 @@ const visibleTabIds = (sessionType) => {
     authMode: authModeFor(sessionType),
     sessionType,
     prefillEnabled: false,
-    isBanned: false,
     dockerAvailable: true
   });
   return navigationTabs.filter((tab) => keep(tab)).map((tab) => tab.id);

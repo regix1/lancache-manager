@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { answers, GUEST, openTab, SIGNED_OUT } from './tab-page.mjs';
-import { browserTest, server, stripNulls } from './transpile-module.mjs';
+import { FORMS, GITHUB, KEY, onForm, OWNER } from './sign-in-forms.mjs';
+import { browserTest } from './transpile-module.mjs';
 
 /**
  * The sign-in forms of the built app (run `npm run build` first) in single sign-on, after the only
@@ -10,53 +10,10 @@ import { browserTest, server, stripNulls } from './transpile-module.mjs';
  * Runs only with PLAYWRIGHT_PATH set.
  */
 
-const GITHUB = { id: 'github', kind: 'github', displayName: 'GitHub', environmentFields: [] };
-const OWNER = { username: 'owner', password: 'Correct-horse-7' };
-const KEY = 'installation-key';
-
-const FORMS = [
-  { place: 'the sign-in page', visitor: SIGNED_OUT, tab: 'dashboard', form: 'form' },
-  { place: 'the guest sign-in tab', visitor: GUEST, tab: 'authenticate', form: '.auth-upgrade' }
-];
 const MODES = [
   { mode: 'oidc', keyBoxes: 0 },
   { mode: 'apiKeyOidc', keyBoxes: 1 }
 ];
-
-/** Opens the form of `visitor` in `mode` with `loginServices`; `sent` holds every sign-in request. */
-const onForm = async (browser, { visitor, tab, form, mode, loginServices }, steps) => {
-  const stub = answers();
-  const status = stripNulls({
-    ...stub['/api/auth/status'],
-    ...visitor,
-    accountMode: mode,
-    loginServices,
-    ownerPasswordEnabled: true
-  });
-  const rest = server(stub);
-  const sent = [];
-  const { context, page } = await openTab(browser, {
-    width: 1440,
-    language: 'en',
-    tab,
-    shown: form,
-    route: (route) => {
-      const request = route.request();
-      const { pathname } = new URL(request.url());
-      if (pathname === '/api/auth/status') return route.fulfill({ json: status });
-      if (request.method() === 'POST' && /^\/api\/auth\/(login|oidc)/.test(pathname)) {
-        sent.push({ pathname, body: request.postDataJSON() });
-        return route.fulfill({ status: 401, json: { error: 'Refused' } });
-      }
-      return rest(route);
-    }
-  });
-  try {
-    await steps(page.locator(form), page, sent);
-  } finally {
-    await context.close();
-  }
-};
 
 /** Runs `act`, which sends a sign-in request, and waits for the answer. */
 const sending = async (page, act) => {

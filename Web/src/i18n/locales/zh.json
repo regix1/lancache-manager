@@ -242,11 +242,6 @@
         "helpLinux": "在 Linux 上，将以下卷挂载添加到 docker-compose.yml 或 Docker run 命令中，然后重新启动容器：",
         "helpWindows": "在 Windows 上，请确保 Docker Desktop 正在运行，且 LANCache Manager 容器能够访问 Docker 守护进程。",
         "helpGeneric": "请确保 Docker 已正确配置，且 LANCache Manager 容器有权创建容器。"
-      },
-      "accessDenied": {
-        "title": "拒绝访问",
-        "description": "您的账户已被禁止使用预填充功能.",
-        "help": "如果您认为这是误判，请联系管理员。"
       }
     },
     "fullScanRequired": {
@@ -7353,6 +7348,7 @@
       "complete": "操作完成",
       "canceled": "操作已取消",
       "skipped": "操作已跳过",
+      "skippedOutsideHours": "本次运行已跳过，因为它会在计划设定的时间段之外开始。下次将按计划时间运行。",
       "nothingToDo": "没有需要处理的内容",
       "interruptedByRestart": "操作因应用重启而中断",
       "stoppedWithoutProgress": "已连续 30 分钟没有进度且未占用 CPU 时间，因此已被停止。请确认缓存和日志文件夹可以访问，然后点击重试。",

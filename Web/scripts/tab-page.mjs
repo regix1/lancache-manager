@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {
   builtAppOrigin,
   declaredValue,
+  english,
   fakeHub,
   server,
   settle,
@@ -262,6 +263,32 @@ export const openPane = async (page, translate, title, filterKey = null) => {
 
 /** The visible detail pane of the split view. */
 export const detail = (page) => page.locator('.split-view-detail').locator('visible=true').first();
+
+/**
+ * Picks the item `item`, its words filled with `values`, in the menu that the button `button` opens
+ * in the part `within(page)` of the page.
+ */
+export const fromMenu =
+  (within, button) =>
+  (item, values) =>
+  async ({ page }) => {
+    await within(page)
+      .getByRole('button', { name: t(button), exact: true })
+      .first()
+      .click();
+    await page.evaluate(settle);
+    await page.getByText(english(item, values), { exact: true }).last().click();
+  };
+
+/** `fromMenu` for the menu of the split view's detail pane. */
+export const fromPaneMenu = fromMenu(
+  (page) => page.locator('.split-view-detail'),
+  'common.moreActions'
+);
+
+/** `fromMenu` for the menu of the Management card titled `card`. */
+export const fromCardMenu = (card, item, values) =>
+  fromMenu((page) => managementCard(page, card), 'management.actions.menuLabel')(item, values);
 
 // An open menu or dropdown, wherever the app portals it.
 export const POPUP = '.am-dropdown, .ed-dropdown, [role="menu"], [role="listbox"]';

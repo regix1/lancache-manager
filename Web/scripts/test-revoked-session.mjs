@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import ts from 'typescript';
-import { compileToUrl } from './transpile-module.mjs';
+import { compileToUrl, compileTree } from './transpile-module.mjs';
 
 /**
  * When an admin revokes a session the browser holding it is pushed UserSessionRevoked, and the
@@ -72,16 +72,14 @@ test('a revoked session stops reporting itself signed in and drops its live feed
     json: async () => SIGNED_IN_ADMIN
   });
 
+  const i18n = moduleUrl(`export default { t: (k) => k };`);
   const authServiceUrl = await compileToUrl('../src/services/auth.service.ts', {
-    '@/i18n': moduleUrl(`export default { t: (k) => k };`),
+    '@/i18n': i18n,
     '@utils/constants': moduleUrl(
       `export const getApiUrl = () => ''; export const APP_EVENTS = { SHOW_TOAST: 'show-toast' };`
     ),
     '@utils/antiforgery': moduleUrl(`export const antiforgeryHeaders = () => ({});`),
-    '@utils/error': moduleUrl(
-      `export const isAbortError = () => false;
-      export const isTimeoutError = (e) => e?.name === 'TimeoutError';`
-    ),
+    '@utils/error': await compileTree('../src/utils/error.ts', { '@/i18n': i18n }),
     '@utils/userInteractionTracker': moduleUrl(
       `export const hasRecentUserInteraction = () => false;`
     ),

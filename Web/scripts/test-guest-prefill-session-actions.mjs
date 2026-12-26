@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
 import { hookStore, turns } from './component-hooks.mjs';
 import { elementsIn, withStubs } from './component-tree.mjs';
-import { changeFailure, failedWith } from './failure-attempt.mjs';
+import { changeFailure, failedWith, isUnansweredError } from './failure-attempt.mjs';
 import {
   bindLifted,
   collectNodes,
@@ -98,7 +98,7 @@ for (const action of ['handleTerminateSession', 'handleTerminateAll', 'handleBan
           assert.equal(action, 'handleTerminateSession', 'a popup repeats what the dialog says');
           events.push(['error', message, error.message]);
         },
-        isTimeoutError: () => false,
+        isUnansweredError: () => false,
         t: (key) => key,
         loadSessions: async () => {
           events.push('sessions');
@@ -877,7 +877,7 @@ const openBanDialog = async () => {
       useRefreshThrottle: () => () => undefined,
       noAutofill: {},
       GAME_SERVICES: [],
-      isTimeoutError: (error) => error.name === 'TimeoutError',
+      isUnansweredError,
       getErrorMessage: (error) => error.message,
       changeFailure,
       failedWith,

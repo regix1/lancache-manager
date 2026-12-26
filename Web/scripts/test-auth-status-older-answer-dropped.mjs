@@ -3,7 +3,7 @@ import test from 'node:test';
 import React from 'react';
 import { hookStore, turn } from './component-hooks.mjs';
 import { inert as stub, withStubs } from './component-tree.mjs';
-import { compileToUrl, make, moduleUrl } from './transpile-module.mjs';
+import { compileToUrl, compileTree, make, moduleUrl } from './transpile-module.mjs';
 
 /**
  * A sign-in in this tab can end the session the browser held, so a request still on the wire with
@@ -29,18 +29,16 @@ const AUTH_STATE_CHANGED = 'auth-state-changed';
 const OLD_SESSION = 'old-session';
 const NEW_SESSION = 'new-session';
 
+const i18n = moduleUrl('export default { t: (key) => key };');
 /** The shipped auth service, with only its browser and translation edges replaced. */
 const { default: authService, isAccountHolder } = await import(
   await compileToUrl('../src/services/auth.service.ts', {
-    '@/i18n': moduleUrl('export default { t: (key) => key };'),
+    '@/i18n': i18n,
     '@utils/constants': moduleUrl(
       "export const getApiUrl = () => ''; export const APP_EVENTS = { SHOW_TOAST: 'show-toast' };"
     ),
     '@utils/antiforgery': moduleUrl('export const antiforgeryHeaders = () => ({});'),
-    '@utils/error': moduleUrl(
-      `export const isAbortError = (e) => e?.name === 'AbortError';
-      export const isTimeoutError = (e) => e?.name === 'TimeoutError';`
-    ),
+    '@utils/error': await compileTree('../src/utils/error.ts', { '@/i18n': i18n }),
     '@utils/userInteractionTracker': moduleUrl(
       'export const hasRecentUserInteraction = () => false;'
     ),

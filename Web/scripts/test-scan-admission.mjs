@@ -353,7 +353,7 @@ const liftStartDetection = ({ startGameCacheDetection }) => {
       ApiError,
       getErrorMessage: (err) => err.message,
       isAbortError: () => false,
-      isTimeoutError: () => false
+      isUnansweredError: () => false
     }
   );
   return { startDetection, state, detectionInFlightRef, ApiError };

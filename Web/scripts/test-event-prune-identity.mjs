@@ -113,8 +113,6 @@ test('a failed refresh for an admin keeps the events on screen and the selected 
       },
       setEvents: (next) => eventWrites.push(next),
       setActiveEvents: () => undefined,
-      selectedEventId: null,
-      setSelectedEventId: () => undefined,
       authMode: 'authenticated',
       getErrorMessage: (err) => err.message,
       console: { error: () => undefined }

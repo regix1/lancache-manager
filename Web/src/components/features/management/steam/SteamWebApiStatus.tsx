@@ -13,7 +13,7 @@ import { usePicsProgress } from '@contexts/usePicsProgress';
 import { useNotifications } from '@contexts/notifications';
 import ApiService from '@services/api.service';
 import { useFormattedDateTime } from '@hooks/useFormattedDateTime';
-import { getErrorMessage, isTimeoutError } from '@utils/error';
+import { getErrorMessage, isUnansweredError } from '@utils/error';
 import { useAuth } from '@contexts/useAuth';
 import { useMockMode } from '@contexts/useMockMode';
 import { getIntegrationReasonKey } from '../../../../types';
@@ -91,7 +91,7 @@ const SteamWebApiStatus: React.FC = () => {
       scheduleAutoDismiss(cardId);
     } catch (error: unknown) {
       if (identityRef.current !== caller) return;
-      const unanswered = isTimeoutError(error);
+      const unanswered = isUnansweredError(error);
       updateNotification(cardId, {
         status: 'failed',
         message: unanswered

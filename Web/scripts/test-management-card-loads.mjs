@@ -259,7 +259,7 @@ test('a refused refresh-rate save puts the control back on the saved value', asy
       return response;
     },
     notifyError: (message) => reported.push(message),
-    isTimeoutError: () => false,
+    isUnansweredError: () => false,
     t: (key) => key
   });
 

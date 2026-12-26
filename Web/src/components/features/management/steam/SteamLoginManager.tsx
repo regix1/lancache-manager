@@ -14,7 +14,7 @@ import { useSteamAuth } from '@contexts/useSteamAuth';
 import ApiService from '@services/api.service';
 import { type AuthMode } from '@services/auth.service';
 import { storage } from '@utils/storage';
-import { isTimeoutError } from '@utils/error';
+import { isUnansweredError } from '@utils/error';
 import { useAuth } from '@contexts/useAuth';
 import { getIntegrationReasonKey } from '../../../../types';
 
@@ -84,7 +84,7 @@ const SteamLoginManager: React.FC<SteamLoginManagerProps> = ({ mockMode, onError
       onSuccess?.(t('management.steamAuth.switchedToAnonymous'));
     } catch (err: unknown) {
       if (identityRef.current !== caller) return;
-      if (isTimeoutError(err)) onError?.(t('common.errors.changeNoAnswer'));
+      if (isUnansweredError(err)) onError?.(t('common.errors.changeNoAnswer'));
       else onError?.(t('modals.steamAuth.errors.failedToSwitchToAnonymous'), err);
     } finally {
       if (identityRef.current === caller) {

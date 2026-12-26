@@ -2,7 +2,7 @@ import React from 'react';
 import { hookStore, turn } from './component-hooks.mjs';
 import { inert as stub, withStubs } from './component-tree.mjs';
 import { make, translator } from './transpile-module.mjs';
-import { failedAttempt, isTimeoutError } from './failure-attempt.mjs';
+import { failedAttempt, isUnansweredError } from './failure-attempt.mjs';
 
 /**
  * The shipped Settings card that rotates the API key, and the shipped new-key dialog it opens.
@@ -53,7 +53,7 @@ export const mountCard = (auth) => {
     formatSessionTimeRemaining: () => null,
     getErrorMessage: (error) => String(error),
     getChangeErrorMessage: (error) => String(error),
-    isTimeoutError,
+    isUnansweredError,
     LONG_CHANGE_TIMEOUT_MS: 120000,
     ApiService: {
       getFetchOptions: (init) => init,

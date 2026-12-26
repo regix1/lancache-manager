@@ -36,16 +36,15 @@ const STORED_SERVICE = {
 
 const { requiresApiKey, usesOidc } = await import(await compileTree('../src/utils/accountMode.ts'));
 const { signInServices } = await import(await compileTree('../src/utils/loginService.ts'));
+const i18n = moduleUrl('export default { t: (key) => key };');
 const { isAccountHolder } = await import(
   await compileToUrl('../src/services/auth.service.ts', {
-    '@/i18n': moduleUrl('export default { t: (key) => key };'),
+    '@/i18n': i18n,
     '@utils/constants': moduleUrl(
       "export const getApiUrl = () => ''; export const APP_EVENTS = { SHOW_TOAST: 'show-toast' };"
     ),
     '@utils/antiforgery': moduleUrl('export const antiforgeryHeaders = () => ({});'),
-    '@utils/error': moduleUrl(
-      "export const isAbortError = (e) => e?.name === 'AbortError'; export const isTimeoutError = (e) => e?.name === 'TimeoutError';"
-    ),
+    '@utils/error': await compileTree('../src/utils/error.ts', { '@/i18n': i18n }),
     '@utils/userInteractionTracker': moduleUrl(
       'export const hasRecentUserInteraction = () => false;'
     ),
@@ -337,7 +336,7 @@ const runManagerGuest = async (nextStatus) =>
 const runAccessSetupSave = async (
   nextStatus,
   confirmedCount = undefined,
-  { initialStatus, ...bindings } = {}
+  { initialStatus, answerWrite, ...bindings } = {}
 ) =>
   withWindow(
     initialStatus ?? authStatus({ accountMode: 'apiKeyPassword', authenticationEnabled: true }),
@@ -368,7 +367,8 @@ const runAccessSetupSave = async (
         wipeCount: calls.wipeCounts.at(-1),
         closed: calls.closed
       };
-    }
+    },
+    answerWrite
   );
 
 /**
@@ -552,4 +552,21 @@ test('timed-out auth writes that succeeded on the server settle as succeeded acr
   }
 
   assert.deepEqual(failures, [], failures.join('\n'));
+});
+
+/** A broken connection leaves open whether the server stored the change, as a timeout does. */
+test('an access save whose connection broke reads the status again and closes when the server stored it', async () => {
+  const stored = authStatus({ accountMode: 'unauthenticated', authenticationEnabled: false });
+  const save = await runAccessSetupSave(stored, undefined, { answerWrite: noAnswer });
+  assert.deepEqual([save.error, save.closed], [null, 1]);
+
+  const wipe = await runAccessSetupSave(stored, 2, { answerWrite: noAnswer });
+  assert.deepEqual([wipe.wipeError, wipe.wipeCount, wipe.closed], [null, null, 1]);
+
+  const unchanged = await runAccessSetupSave(
+    authStatus({ accountMode: 'apiKeyPassword', authenticationEnabled: true }),
+    undefined,
+    { answerWrite: noAnswer }
+  );
+  assert.deepEqual([unchanged.error, unchanged.closed], [NO_ANSWER_TEXT, 0]);
 });

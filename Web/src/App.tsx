@@ -34,8 +34,8 @@ import { FullScanRequiredModal } from '@components/modals/setup/FullScanRequired
 import ApiService from '@services/api.service';
 import { useConfig } from '@contexts/useConfig';
 import { isAdminAccountRequired } from '@utils/adminAccountSetup';
-import { getErrorMessage, isAbortError, isTimeoutError } from '@utils/error';
-import { failedWith, type FailureAttempt } from '@utils/failureAttempt';
+import { getErrorMessage, isAbortError, isTimeoutError, isUnansweredError } from '@utils/error';
+import { failedWith, type ChangeFailure } from '@utils/failureAttempt';
 import { ApiError } from '@services/apiError';
 import themeService from '@services/theme.service';
 import preferencesService from '@services/preferences.service';
@@ -104,7 +104,6 @@ const AppContent: React.FC = () => {
     isLoading: checkingAuth,
     refreshAuth,
     prefillEnabled,
-    isBanned,
     authenticationEnabled,
     accountMode,
     sessionType
@@ -118,9 +117,7 @@ const AppContent: React.FC = () => {
   // The prompt's button whose request is out.
   const [fullScanAction, setFullScanAction] = useState<'scan' | 'download' | null>(null);
   // Why the last click in the open prompt started nothing. A prompt that opens anew starts without it.
-  const [fullScanFailure, setFullScanFailure] = useState<
-    (FailureAttempt & { title?: string }) | null
-  >(null);
+  const [fullScanFailure, setFullScanFailure] = useState<ChangeFailure | null>(null);
   // Read by handlers whose request outlives the render that started them.
   const fullScanPromptOpenRef = useRef(showFullScanRequiredModal);
   fullScanPromptOpenRef.current = showFullScanRequiredModal;
@@ -196,9 +193,6 @@ const AppContent: React.FC = () => {
     window.addEventListener(APP_EVENTS.NAVIGATE_TO_TAB, handleNavigateToTab);
     return () => window.removeEventListener(APP_EVENTS.NAVIGATE_TO_TAB, handleNavigateToTab);
   }, [handleTabChange]);
-
-  // Redirect banned users away from prefill tab (but keep them there to see the error message)
-  // The error message is shown in renderContent() when isBanned && activeTab === 'prefill'
 
   // Setup SignalR listeners for preferences and theme
   useEffect(() => {
@@ -482,11 +476,11 @@ const AppContent: React.FC = () => {
       const failure: { text: string; title?: string } =
         error === undefined
           ? { text: failed }
-          : isTimeoutError(error)
+          : isUnansweredError(error)
             ? { text: t('common.errors.changeNoAnswer') }
             : { title: failed, text: getErrorMessage(error) };
       setFullScanFailure(failedWith(failure));
-    } else if (isTimeoutError(error)) {
+    } else if (isUnansweredError(error)) {
       notifyError(t('common.errors.changeNoAnswer'));
     } else {
       notifyError(failed, error);
@@ -645,39 +639,6 @@ const AppContent: React.FC = () => {
 
               <p className="text-sm">{t('app.prefill.dockerNotAvailable.helpGeneric')}</p>
             </Alert>
-          </div>
-        ) : shownTab === 'prefill' && isBanned ? (
-          <div className="container mx-auto px-3 sm:px-4 py-4 sm:py-6">
-            <div className="rounded-xl p-6 text-center bg-themed-error border border-[var(--theme-error)]">
-              <div className="flex flex-col items-center gap-4">
-                <div className="w-16 h-16 rounded-full flex items-center justify-center bg-[var(--theme-error)]">
-                  <svg
-                    className="w-8 h-8 text-white"
-                    fill="none"
-                    stroke="currentColor"
-                    viewBox="0 0 24 24"
-                  >
-                    <path
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      strokeWidth={2}
-                      d="M18.364 18.364A9 9 0 005.636 5.636m12.728 12.728A9 9 0 015.636 5.636m12.728 12.728L5.636 5.636"
-                    />
-                  </svg>
-                </div>
-                <div>
-                  <h2 className="text-xl font-bold mb-2 icon-error">
-                    {t('app.prefill.accessDenied.title')}
-                  </h2>
-                  <p className="text-themed-secondary">
-                    {t('app.prefill.accessDenied.description')}
-                  </p>
-                  <p className="text-sm mt-2 text-themed-muted">
-                    {t('app.prefill.accessDenied.help')}
-                  </p>
-                </div>
-              </div>
-            </div>
           </div>
         ) : shownTab === 'management' ? (
           <ManagementTab />
@@ -840,7 +801,6 @@ const AppContent: React.FC = () => {
           onTabHover={handleTabHover}
           authMode={authMode}
           prefillEnabled={prefillEnabled}
-          isBanned={isBanned}
           dockerAvailable={isDockerAvailable || dockerLoadError !== null}
         />
         {/* Only show Universal Notification Bar to authenticated users */}

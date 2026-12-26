@@ -7,7 +7,7 @@ import ApiService from '@services/api.service';
 import { useAuth } from '@contexts/useAuth';
 import { useMockMode } from '@contexts/useMockMode';
 import { useErrorHandler } from '@/hooks/useErrorHandler';
-import { isTimeoutError } from '@utils/error';
+import { isUnansweredError } from '@utils/error';
 import type { MetricsSecurityResponse } from './GrafanaEndpoints.types';
 
 interface MetricsAccessSwitchProps {
@@ -52,7 +52,7 @@ const MetricsAccessSwitch: React.FC<MetricsAccessSwitchProps> = ({
       setSecurity((prev) => (prev === optimistic ? saved : prev));
     } catch (error: unknown) {
       setSecurity((prev) => (prev === optimistic ? security : prev));
-      if (isTimeoutError(error)) notifyError(t('common.errors.changeNoAnswer'));
+      if (isUnansweredError(error)) notifyError(t('common.errors.changeNoAnswer'));
       else notifyError(t('management.grafana.metricsToggle.error'), error);
     } finally {
       setIsToggling(false);
@@ -66,7 +66,7 @@ const MetricsAccessSwitch: React.FC<MetricsAccessSwitchProps> = ({
       const saved = await ApiService.setMetricsSecurity(null);
       setSecurity((prev) => (prev === security ? saved : prev));
     } catch (error: unknown) {
-      if (isTimeoutError(error)) notifyError(t('common.errors.changeNoAnswer'));
+      if (isUnansweredError(error)) notifyError(t('common.errors.changeNoAnswer'));
       else notifyError(t('management.grafana.metricsToggle.error'), error);
     } finally {
       setIsResetting(false);

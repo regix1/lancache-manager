@@ -42,7 +42,7 @@ export default {
   }
 };`),
     '@utils/error': moduleUrl(
-      `export { isTimeoutError } from '${errorUrl}'; export const getErrorMessage = (error) => error.message;`
+      `export { isUnansweredError } from '${errorUrl}'; export const getErrorMessage = (error) => error.message;`
     ),
     '@contexts/useAuth': moduleUrl(
       "const auth = { authenticationEnabled: true, authMode: 'authenticated', accountId: 'owner', sessionId: 's1', isLoading: false }; export const useAuth = () => auth;"

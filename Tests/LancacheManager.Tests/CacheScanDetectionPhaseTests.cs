@@ -2370,6 +2370,8 @@ public sealed partial class CacheScanDetectionPhaseTests
         var ended = await WaitForTerminalAsync(tracker, scanId);
         Assert.Equal(OperationStatus.Skipped, ended.Status);
         Assert.True(ended.SkippedForDownload);
+        Assert.Equal("management.sections.data.runEvictionScanWaitsForDownload", ended.Message);
+        Assert.Null(ended.FailureReason);
     }
 
     [Theory]

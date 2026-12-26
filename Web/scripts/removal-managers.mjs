@@ -7,7 +7,7 @@ import {
   changeFailure,
   failedAttempt,
   failedWith,
-  isTimeoutError
+  isUnansweredError
 } from './failure-attempt.mjs';
 import { shippedUtils } from './lifted-handlers.mjs';
 import { deferred } from './login-hook-drivers.mjs';
@@ -90,7 +90,7 @@ export const bindingsOn = (hooks, timers) => ({
   getErrorMessage: (error) => (error instanceof Error ? error.message : String(error)),
   getChangeErrorMessage: (error) => (error instanceof Error ? error.message : String(error)),
   isAbortError: (error) => error?.name === 'AbortError',
-  isTimeoutError,
+  isUnansweredError,
   formatCount: String,
   formatServiceLabel: (service) => service,
   getNginxReopenGate: () => ({ available: true, reason: '' }),
@@ -197,7 +197,7 @@ export const mountHistory = ({ onCurrentSnapshotDeleted = () => undefined } = {}
     changeFailure,
     failedWith,
     useHeldValue: make('src/hooks/useHeldValue.ts', 'useHeldValue', store.hooks),
-    isTimeoutError: historyUtil('isTimeoutError'),
+    isUnansweredError: historyUtil('isUnansweredError'),
     React: { ...React, ...store.hooks },
     ...store.hooks,
     useTranslation: () => ({ t: translate }),
@@ -385,6 +385,63 @@ export const detectorOn = (hooks, bindings) =>
     failedResetIncludes: () => false,
     ...bindings
   });
+
+/** Saved detection results as `loadCachedDetectionSnapshot` returns them: none, and one game. */
+export const EMPTY = { hasCachedResults: false, games: [], services: [], unmappedServices: null };
+export const FOUND = {
+  hasCachedResults: true,
+  games: [{ game_name: 'Dota 2', total_size_bytes: 1, datasources: [] }],
+  services: [],
+  unmappedServices: null,
+  lastDetectionTime: null,
+  totalGamesDetected: 1,
+  totalServicesDetected: 0
+};
+
+/** The mounted detection section with every read of its saved results held until the test answers it. */
+export const mountDetector = (bindings = {}) => {
+  const { hooks, draw, unmount } = hookStore();
+  const hub = eventHub();
+  const counts = { pictures: 0 };
+  const askForPictures = () => {
+    counts.pictures += 1;
+  };
+  const props = { isAdmin: true, mockMode: false, refreshKey: 0 };
+  let due = null;
+  let page;
+  const Detector = detectorOn(hooks, {
+    loadCachedDetectionSnapshot: (...args) => page.held('results')(...args),
+    buildLoadedResultsSummary: () => null,
+    useSignalR: () => hub,
+    useInvalidateImages: () => askForPictures,
+    useOperationBusy: () => false,
+    useCompletedRemovalPruning: () => undefined,
+    useNotifications: () => ({ addNotification: () => 'n1', runs: [] }),
+    // One timer, as shipped: a new schedule replaces the one that waits.
+    useTimeoutCallback: () => (callback) => {
+      due = callback;
+    },
+    ...bindings
+  });
+  page = heldPage(() => draw(() => Detector(props)), unmount);
+  const body = () => {
+    const tree = page.drawOnce();
+    const names = ['LoadingState', 'EmptyState', 'ErrorBlock', 'GamesList'];
+    return names.filter((name) => ofType(tree, name).length > 0);
+  };
+  const timerWaits = () => due !== null;
+  /** Runs the waiting timer and returns the read it sent. */
+  const timerFires = () => {
+    assert.ok(due, 'no read was scheduled');
+    const before = page.reads.length;
+    const callback = due;
+    due = null;
+    callback();
+    assert.equal(page.reads.length, before + 1, 'the timer sent no read');
+    return page.reads.at(-1);
+  };
+  return { ...page, hub, props, body, counts, timerWaits, timerFires };
+};
 
 /**
  * LogRemovalManager on `hooks` and `timers` with the stand-ins every Log Removal card test draws it

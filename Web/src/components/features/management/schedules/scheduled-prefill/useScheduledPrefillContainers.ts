@@ -6,7 +6,12 @@ import { useSteamAuth } from '@contexts/useSteamAuth';
 import { useSignalR } from '@contexts/SignalRContext/useSignalR';
 import type { DaemonSessionTerminatedEvent } from '@contexts/SignalRContext/types';
 import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
-import { getChangeErrorMessage, getErrorMessage, isAbortError, isTimeoutError } from '@utils/error';
+import {
+  getChangeErrorMessage,
+  getErrorMessage,
+  isAbortError,
+  isUnansweredError
+} from '@utils/error';
 import { failedAttempt, failedWith, type FailureAttempt } from '@utils/failureAttempt';
 import { SAVE_TIMEOUT_MS } from '@utils/saveQueue';
 import {
@@ -116,7 +121,7 @@ export function useScheduledPrefillContainers(activeService: ScheduledPrefillSer
   >({});
   const [cancelingRunIds, setCancelingRunIds] = useState<string[]>([]);
   const cancelingRunsRef = useRef(new Set<string>());
-  // Runs whose Cancel got no answer in time. Their text is over once a list of the server shows the cancel or
+  // Runs whose Cancel got no answer. Their text is over once a list of the server shows the cancel or
   // the run's end.
   const unansweredCancelsRef = useRef(new Set<string>());
   const [endingRunIds, setEndingRunIds] = useState<string[]>([]);
@@ -921,7 +926,7 @@ export function useScheduledPrefillContainers(activeService: ScheduledPrefillSer
         [serviceKey]: failed
           ? failedWith({
               text: getChangeErrorMessage(error),
-              unanswered: isTimeoutError(error)
+              unanswered: isUnansweredError(error)
             })(previous[serviceKey] ?? null)
           : undefined
       }));
@@ -981,7 +986,7 @@ export function useScheduledPrefillContainers(activeService: ScheduledPrefillSer
           // The sign-in is over on this card either way, so the Logout's failure replaces its
           // last failure.
           if (current()) resetPersistentLoginState(serviceId);
-          throw isTimeoutError(refusal)
+          throw isUnansweredError(refusal)
             ? refusal
             : new Error(t('prefill.persistent.cancelLoginFailed'));
         }
@@ -1139,7 +1144,7 @@ export function useScheduledPrefillContainers(activeService: ScheduledPrefillSer
         ...errors,
         [runId]: failedAttempt(getChangeErrorMessage(error))(errors[runId] ?? null)
       }));
-      if (isTimeoutError(error)) {
+      if (isUnansweredError(error)) {
         unansweredCancelsRef.current.add(runId);
         // The server may have accepted the cancel before the limit ended.
         void loadPersistentContainers();

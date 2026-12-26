@@ -47,10 +47,14 @@ export const stubTimeout = (t) => {
   return { timeouts, controllers };
 };
 
-/** Replaces `fetch` for one test: every request must ask for `path`, and the returned list holds each until the test answers it. */
-export const holdFetch = (t, path) => {
+/**
+ * Replaces `fetch` for one test: the returned list holds each request for `path` until the test
+ * answers it. Any other request goes to `others`, or fails the test without one.
+ */
+export const holdFetch = (t, path, others = null) => {
   const requests = [];
-  t.mock.method(globalThis, 'fetch', (url) => {
+  t.mock.method(globalThis, 'fetch', (url, options) => {
+    if (url !== path && others !== null) return others(url, options);
     assert.equal(url, path);
     const request = Promise.withResolvers();
     requests.push(request);

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { turns } from './component-hooks.mjs';
-import { ApiError, isTimeoutError } from './failure-attempt.mjs';
+import { ApiError, isUnansweredError } from './failure-attempt.mjs';
 import { deferred } from './login-hook-drivers.mjs';
 import { LOST_ANSWERS } from './lost-answers.mjs';
 import { bindLifted, liftHookCallback } from './transpile-module.mjs';
@@ -131,7 +131,7 @@ export const openPage = ({ getStatusCheck, getCacheDomains } = {}) => {
       ...refs,
       ApiService,
       ApiError,
-      isTimeoutError,
+      isUnansweredError,
       clearCancel,
       loadAll,
       setCanceling: (value) => {

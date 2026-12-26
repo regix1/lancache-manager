@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { eventHub, heldPage, mount, reconnectHub } from './component-hooks.mjs';
 import { ofType } from './component-tree.mjs';
-import { ApiError, isAbortError, isTimeoutError } from './failure-attempt.mjs';
+import { ApiError, isAbortError, isUnansweredError } from './failure-attempt.mjs';
+import { LOST_ANSWERS } from './lost-answers.mjs';
 import { refusal } from './status-check-cancel.mjs';
 import { authModule, compileToUrl } from './transpile-module.mjs';
 
@@ -20,7 +21,7 @@ const NO_ANSWER = 'common.errors.changeNoAnswer';
 const OLD_LIST = '2026-01-01T00:00:00Z';
 const NEW_LIST = '2026-01-02T00:00:00Z';
 const listOf = (fetchedAtUtc) => ({ fetchedAtUtc });
-const timeout = () => new DOMException('signal timed out', 'TimeoutError');
+const timeout = LOST_ANSWERS['the answer took too long'];
 const { url: authUrl } = await authModule('admin-session');
 const { saveInTurn, unfinishedSave } = await import(
   await compileToUrl('../src/utils/saveQueue.ts', { '@services/auth.service': authUrl })
@@ -45,11 +46,11 @@ const openSection = async () => {
       RESOLVER_MODE_OPTIONS: [],
       ApiError,
       isAbortError,
-      isTimeoutError,
+      isUnansweredError,
       getErrorMessage: (error) => error.message,
       saveInTurn,
       unfinishedSave,
-      getChangeErrorMessage: (error) => (isTimeoutError(error) ? NO_ANSWER : error.message),
+      getChangeErrorMessage: (error) => (isUnansweredError(error) ? NO_ANSWER : error.message),
       ApiService: {
         getStatusCheck: async () => {
           if (server.held) await page.held('status')();
@@ -137,16 +138,18 @@ const openSection = async () => {
   };
 };
 
-test('a resolver choice that landed before its time-out leaves no failure text', async () => {
-  const section = await openSection();
-  await section.choose('host');
-  section.storeMode('host');
-  await section.announceMode();
-  await section.fail(timeout());
-  assert.equal(section.mode(), 'host');
-  assert.equal(section.choiceFailure(), null);
-  section.unmount();
-});
+for (const [lost, failure] of Object.entries(LOST_ANSWERS)) {
+  test(`a resolver choice that landed leaves no failure text when ${lost}`, async () => {
+    const section = await openSection();
+    await section.choose('host');
+    section.storeMode('host');
+    await section.announceMode();
+    await section.fail(failure());
+    assert.equal(section.mode(), 'host');
+    assert.equal(section.choiceFailure(), null);
+    section.unmount();
+  });
+}
 
 for (const [source, learn] of [
   ['event', (section) => section.announceMode()],

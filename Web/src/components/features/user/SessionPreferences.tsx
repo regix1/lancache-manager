@@ -29,7 +29,7 @@ import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
 import { useActiveExpiry } from '@hooks/useActiveExpiry';
 import { useDefaultGuestPreferences } from '@hooks/useDefaultGuestPreferences';
 import { useSaveFailure } from '@hooks/useSaveFailure';
-import { changeFailure, getErrorMessage, isTimeoutError } from '@utils/error';
+import { changeFailure, getErrorMessage, isUnansweredError } from '@utils/error';
 import { failedWith, type ChangeFailure } from '@utils/failureAttempt';
 import {
   dropPendingPreference,
@@ -576,7 +576,7 @@ const SessionPreferences: React.FC<SessionPreferencesProps> = ({
         ? null
         : failedWith({
             ...changeFailure(t('activeSessions.errors.savePreferences'), failed.reason),
-            unanswered: isTimeoutError(failed.reason)
+            unanswered: isUnansweredError(failed.reason)
           })
     );
   };

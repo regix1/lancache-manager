@@ -203,7 +203,10 @@ export const preferencesServiceUrl = async (aliases = {}) => {
   );
   const authUrl =
     aliases['@services/auth.service'] ?? moduleUrl(`export default { sessionId: null };`);
+  const translations = { '@/i18n': moduleUrl('export default { t: (key) => key };') };
   return compileToUrl('../src/services/preferences.service.ts', {
+    './apiError': await compileTree('../src/services/apiError.ts', translations),
+    '@utils/error': await compileTree('../src/utils/error.ts', translations),
     '../utils/constants': constants,
     '@utils/constants': constants,
     './api.service': moduleUrl(

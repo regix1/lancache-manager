@@ -5,6 +5,7 @@ import {
   schedulesAnswers,
   SLACK_PX
 } from './live-refetch-harness.mjs';
+import { routeReads } from './loading-pieces-harness.mjs';
 import { deferred } from './login-hook-drivers.mjs';
 import { widget } from './retry-card.mjs';
 import {
@@ -52,19 +53,6 @@ const QUIET = {
   }
 };
 
-/** A server whose GET of `path` gets what `reads.next` resolves to; null is a failure. */
-const heldServer = (path, stub, reads) => {
-  const rest = server(stub);
-  return async (route) => {
-    if (new URL(route.request().url()).pathname !== path) return rest(route);
-    reads.asked += 1;
-    const answer = await reads.next;
-    return answer === null
-      ? route.fulfill({ status: 503, json: {} })
-      : route.fulfill({ json: answer });
-  };
-};
-
 const heightOf = async (region) => Math.round((await region.boundingBox()).height);
 
 /** The visible loading rows of `region`; the ones that only hold a height are not drawn. */
@@ -81,7 +69,7 @@ const whileRangeIsOut = async (browser, { tab, width, cards, range, look }) => {
     width,
     language: 'en',
     stored: { lancache_time_range: '24h' },
-    route: heldServer(BATCH, dashboardAnswers(), reads),
+    route: routeReads([BATCH], reads, server(dashboardAnswers())),
     tab,
     shown: `text="${t(Object.values(cards)[0].empty)}"`
   });
@@ -218,7 +206,7 @@ browserTest(
       width: 1440,
       language: 'en',
       stored: { lancache_time_range: '24h' },
-      route: heldServer(BATCH, dashboardAnswers(), reads),
+      route: routeReads([BATCH], reads, server(dashboardAnswers())),
       tab: 'dashboard',
       shown: '[data-card-key="bandwidthSaved"] canvas'
     });
@@ -260,7 +248,7 @@ browserTest('the run history shows loading rows until a filter is answered', asy
     width: 1440,
     language: 'en',
     stored: { 'management-active-section': 'schedules' },
-    route: heldServer(HISTORY, stub, reads),
+    route: routeReads([HISTORY], reads, server(stub)),
     tab: 'management',
     shown: `text="${t(title)}"`
   });
@@ -322,7 +310,7 @@ browserTest(
       width: 1440,
       language: 'en',
       stored: { 'management-active-section': 'integrations' },
-      route: heldServer(`${PATH}/search`, stub, reads),
+      route: routeReads([`${PATH}/search`], reads, server(stub)),
       tab: 'management',
       shown: `text="${t(CARD)}"`
     });

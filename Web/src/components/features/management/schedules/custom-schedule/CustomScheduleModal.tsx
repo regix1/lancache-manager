@@ -17,7 +17,7 @@ import { prefersReducedMotion } from '@components/features/management/status-che
 import { useReaderClock } from '@hooks/useReaderClock';
 import { useRefusedSave } from '@hooks/useRefusedSave';
 import { formatTimestamp, type TimestampSettings } from '@utils/dateTimeFormat';
-import { getErrorMessage, isTimeoutError, isUnansweredError } from '@utils/error';
+import { getErrorMessage, isUnansweredError } from '@utils/error';
 import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
 import { getEffectiveTimezone, getLocalTimezone, getServerTimezone } from '@utils/timezone';
 import type { SaveResult } from '@/types';
@@ -656,7 +656,7 @@ function CustomScheduleModal({
       if (isUnansweredError(failure)) setSaveUnanswered(true);
       setSaveError(
         failedAttempt(
-          isTimeoutError(failure)
+          isUnansweredError(failure)
             ? t('common.errors.changeNoAnswer')
             : t('management.schedules.services.scheduledPrefill.config.saveError', {
                 error: getErrorMessage(failure)

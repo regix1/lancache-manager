@@ -6,8 +6,9 @@ import { openThemePage, themeToml } from './stored-theme-files.mjs';
 import {
   answerRequest,
   answers,
+  fromCardMenu,
+  fromPaneMenu,
   GUEST_SESSION,
-  managementCard,
   openClients,
   openPane,
   openTab,
@@ -29,7 +30,6 @@ const HISTORY = '/api/cache/corruption/history';
 const SCAN = '11111111-1111-4111-8111-111111111111';
 const SAVED_SCANS = t('management.corruption.history.title');
 const DELETE_SCAN = t('management.corruption.history.deleteSavedScan');
-const DELETE_NICKNAME = t('management.sections.clients.deleteNickname');
 const GUEST_FILTER = 'user.panes.list.filters.guests';
 const DATASOURCE = 'default';
 const DATABASE_DOWN = 'The database is unavailable';
@@ -84,13 +84,7 @@ const DELETES = {
   },
   'all custom themes': {
     open: openThemesOf,
-    ask: async ({ page }) => {
-      await managementCard(page, 'management.themes.title')
-        .getByRole('button', { name: t('management.actions.menuLabel'), exact: true })
-        .click();
-      await page.evaluate(settle);
-      await page.getByText(t('management.themes.deleteAllCustom'), { exact: true }).click();
-    },
+    ask: fromCardMenu('management.themes.title', 'management.themes.deleteAllCustom'),
     ...themeRefusal
   },
   'a client nickname': {
@@ -104,15 +98,7 @@ const DELETES = {
       await openPane(opened.page, t, 'uitest-desk');
       return opened;
     },
-    ask: async ({ page }) => {
-      await page
-        .locator('.split-view-detail')
-        .getByRole('button', { name: t('common.moreActions'), exact: true })
-        .first()
-        .click();
-      await page.evaluate(settle);
-      await page.getByText(DELETE_NICKNAME, { exact: true }).last().click();
-    },
+    ask: fromPaneMenu('management.sections.clients.deleteNickname'),
     path: '/api/client-groups/',
     confirm: t('management.sections.clients.delete'),
     status: 500

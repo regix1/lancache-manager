@@ -8,7 +8,7 @@ import { useErrorHandler } from '@hooks/useErrorHandler';
 import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
 import { useTimeoutCallback } from '@hooks/useTimeoutCallback';
 import { useManagerLoading } from '@hooks/useManagerLoading';
-import { getErrorMessage, isTimeoutError, isUnansweredError } from '@utils/error';
+import { getErrorMessage, isUnansweredError } from '@utils/error';
 import { ownCreateIn, type UnansweredCreate } from '@utils/ownCreate';
 import { SAVE_TIMEOUT_MS } from '@utils/saveQueue';
 import { API_BASE } from '@utils/constants';
@@ -281,7 +281,7 @@ export const useUserAccounts = (): UserAccountsState => {
         prev.map((existing: UserAccount) => (existing.id === saved.id ? saved : existing))
       );
     } catch (err: unknown) {
-      if (isTimeoutError(err)) {
+      if (isUnansweredError(err)) {
         notifyError(t('common.errors.changeNoAnswer'));
       } else {
         notifyError(t('user.accounts.errors.disabled'), err, {

@@ -30,7 +30,6 @@ import {
   useCacheSnapshot
 } from '@contexts/DashboardDataContext/hooks';
 import { useTimeFilter } from '@contexts/useTimeFilter';
-import { useEvents } from '@contexts/useEvents';
 import { useSpeed } from '@contexts/SpeedContext/useSpeed';
 import { useMockMode } from '@contexts/useMockMode';
 import { useAuth } from '@contexts/useAuth';
@@ -215,7 +214,6 @@ const Dashboard: React.FC = () => {
   const dashboardStats = failedSections.dashboard ? null : fetchedDashboardStats;
   const { timeRange, getTimeRangeParams, customStartDate, customEndDate, selectedEventIds } =
     useTimeFilter();
-  const { selectedEvent: _selectedEvent } = useEvents();
   const { speedSnapshot, isLoading: speedLoading } = useSpeed();
   const { mockMode } = useMockMode();
   const { isAdmin, sessionType } = useAuth();

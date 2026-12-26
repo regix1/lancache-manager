@@ -240,7 +240,7 @@ test('the page offers Default only on rows and clears an override through DELETE
     dropScheduleReads: () => undefined,
     fetchSchedules: async () => calls.push(['refresh']),
     notifyError: (message, error) => calls.push(['error', message, error]),
-    isTimeoutError: () => false
+    isUnansweredError: () => false
   });
   await change('cacheReconciliation', 'default');
   assert.deepEqual(calls, [['delete', 'cacheReconciliation'], ['refresh']]);

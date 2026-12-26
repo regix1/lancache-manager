@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import test from 'node:test';
 import ts from 'typescript';
-import { isTimeoutError } from './failure-attempt.mjs';
+import { isUnansweredError } from './failure-attempt.mjs';
 import {
   bindLifted,
   bulkRemovalCard,
@@ -79,7 +79,7 @@ test('cancel requests serialize clicks and protect replacement operations', asyn
       { isTerminalNotificationStatus }
     ),
     isAbortError: (error) => error?.name === 'AbortError',
-    isTimeoutError,
+    isUnansweredError,
     ApiError: class extends Error {},
     ApiService: {
       cancelOperation: () => {

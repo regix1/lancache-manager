@@ -87,7 +87,7 @@ export default {
   saveSteamApiKey: async () => undefined
 };`),
     '@utils/error': moduleUrl(
-      `export { isTimeoutError } from '${errorUrl}'; export const getErrorMessage = (error) => error.message;`
+      `export { isUnansweredError } from '${errorUrl}'; export const getErrorMessage = (error) => error.message;`
     ),
     '@contexts/useAuth': moduleUrl(
       "const auth={authenticationEnabled:false,authMode:'authenticated',accountId:null,sessionId:null,isLoading:false};export const useAuth=()=>auth;"

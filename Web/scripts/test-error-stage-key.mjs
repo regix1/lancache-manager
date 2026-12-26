@@ -15,7 +15,7 @@ import {
   moduleUrl,
   parseSource
 } from './transpile-module.mjs';
-import { failedAttempt, isTimeoutError, shownText } from './failure-attempt.mjs';
+import { failedAttempt, isUnansweredError, shownText } from './failure-attempt.mjs';
 import { statusRead } from './status-check-cancel.mjs';
 
 /**
@@ -50,12 +50,12 @@ const apiErrorUrl = await compileToUrl('../src/services/apiError.ts', {
 
 const { buildApiError, ApiError } = await import(apiErrorUrl);
 
-const { getErrorMessage, getChangeErrorMessage, isAbortError } = await import(
-  await compileToUrl('../src/utils/error.ts', {
-    '@/i18n': i18nStub,
-    '../services/apiError': apiErrorUrl
-  })
-);
+const errorUrl = await compileToUrl('../src/utils/error.ts', {
+  '@/i18n': i18nStub,
+  '../services/apiError': apiErrorUrl
+});
+
+const { getErrorMessage, getChangeErrorMessage, isAbortError } = await import(errorUrl);
 
 const { translateStageKeyMessage, translateRecoveryStage, datasourceFailureValues } = await import(
   // compileTree, because the recovery stage reads `import.meta.env`, which only vite supplies.
@@ -621,10 +621,7 @@ const loadAuthService = async (answer) => {
       `export const getApiUrl = () => ''; export const APP_EVENTS = { SHOW_TOAST: 'show-toast' };`
     ),
     '@utils/antiforgery': moduleUrl(`export const antiforgeryHeaders = () => ({});`),
-    '@utils/error': moduleUrl(
-      `export const isAbortError = () => false;
-      export const isTimeoutError = (e) => e?.name === 'TimeoutError';`
-    ),
+    '@utils/error': errorUrl,
     '@utils/userInteractionTracker': moduleUrl(
       `export const hasRecentUserInteraction = () => false;`
     ),
@@ -840,7 +837,7 @@ test('a failed resolver choice save says the choice was not saved, not that the 
         }
       },
       getErrorMessage,
-      isTimeoutError,
+      isUnansweredError,
       t: (key, options) => translator.t(key, options),
       keys: 'management.sections.statusCheck'
     }
@@ -910,7 +907,7 @@ test('a Status Check failure box follows a language switch, reason included', as
       keepPickedMode: (current) => current,
       readCurrentStatus: getStatusCheck,
       getErrorMessage,
-      isTimeoutError,
+      isUnansweredError,
       t,
       keys
     });
@@ -937,7 +934,7 @@ test('a Status Check failure box follows a language switch, reason included', as
       }
     },
     getErrorMessage,
-    isTimeoutError,
+    isUnansweredError,
     t,
     keys
   })('host');
@@ -1006,7 +1003,7 @@ test('a Run that another sweep refuses or outruns never shows a failure or a spi
       ApiService,
       readCurrentStatus: statusRead({ ...refs, ApiService }),
       getErrorMessage,
-      isTimeoutError,
+      isUnansweredError,
       keys
     });
     return {

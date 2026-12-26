@@ -13,7 +13,7 @@ import type { DaemonAuthState } from '@/types/operations';
 import type { GameServiceId } from '@/types/gameService';
 import type { LogEntryType } from '../ActivityLog.utils';
 import i18n from '@/i18n';
-import { getErrorMessage, isTimeoutError } from '@utils/error';
+import { getErrorMessage, isUnansweredError } from '@utils/error';
 import { resetPersistentLoginState } from '@components/features/management/schedules/scheduled-prefill/persistentLoginStore';
 import { prefillServiceConfig } from './prefillServiceConfig';
 import { getPrefillLoginKey, registerPrefillEventHandlers } from './usePrefillEventHandlers';
@@ -126,7 +126,7 @@ export function usePrefillSignalR(options: UsePrefillSignalROptions): UsePrefill
   const runsRequestRef = useRef<Map<string, Promise<void>>>(new Map());
   const runsAgainRef = useRef(new Set<string>());
   const cancelRunsRef = useRef(new Set<string>());
-  // Runs whose Cancel got no answer in time. Their text is over once a list of the server shows the cancel or
+  // Runs whose Cancel got no answer. Their text is over once a list of the server shows the cancel or
   // the run's end; the text an End left on the same run is not in here.
   const unansweredCancelsRef = useRef(new Set<string>());
   const clearSettledCancels = useCallback((listed: PrefillRun[]) => {
@@ -299,7 +299,7 @@ export function usePrefillSignalR(options: UsePrefillSignalROptions): UsePrefill
           item.runId === runId ? { ...item, cancelRequested: false } : item
         );
         setRuns(runsRef.current);
-        const unanswered = isTimeoutError(error);
+        const unanswered = isUnansweredError(error);
         const text = unanswered
           ? t('common.errors.changeNoAnswer')
           : t('prefill.log.failedCancelPrefill');
@@ -337,7 +337,7 @@ export function usePrefillSignalR(options: UsePrefillSignalROptions): UsePrefill
       } catch (error: unknown) {
         if (sessionRef.current?.id !== currentSession.id) return;
         unansweredCancelsRef.current.delete(runId);
-        const text = isTimeoutError(error)
+        const text = isUnansweredError(error)
           ? t('common.errors.changeNoAnswer')
           : t('prefill.log.failedEndRun');
         setRunErrors((errors) => ({ ...errors, [runId]: text }));

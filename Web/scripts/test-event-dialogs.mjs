@@ -20,7 +20,7 @@ import {
 } from './transpile-module.mjs';
 import { ApiError, changeFailure, failedAttempt, failedWith } from './failure-attempt.mjs';
 
-const { isTimeoutError, isUnansweredError } = await import(
+const { isUnansweredError } = await import(
   await compileTree('../src/utils/error.ts', {
     '@/i18n': moduleUrl('export default { t: (key) => key };')
   })
@@ -127,7 +127,6 @@ function createEditor({
     ApiService: { getEvents: getEvents ?? (async () => []) },
     SAVE_TIMEOUT_MS: 30000,
     ownCreateIn: make('src/utils/ownCreate.ts', 'ownCreateIn', {}),
-    isTimeoutError,
     isUnansweredError,
     useRefusedSave: make('src/hooks/useRefusedSave.ts', 'useRefusedSave', {
       ApiError,

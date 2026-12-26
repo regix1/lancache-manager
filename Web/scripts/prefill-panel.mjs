@@ -313,7 +313,7 @@ export const drawPicker = async (props) => {
       FILE_SIZE_UNITS: declaredValue('src/utils/constants.ts', 'FILE_SIZE_UNITS')
     }),
     changeFailure,
-    isTimeoutError: () => false
+    isUnansweredError: () => false
   });
   return draw(() =>
     GameSelectionModal({
@@ -617,7 +617,7 @@ export const mountPanel = async ({
     changeFailure,
     getErrorMessage: (error) => error.message,
     getChangeErrorMessage: (error) => error.message,
-    isTimeoutError: utils('isTimeoutError'),
+    isUnansweredError: utils('isUnansweredError'),
     saveInTurn,
     unfinishedSave,
     LONG_CHANGE_TIMEOUT_MS: 120000,

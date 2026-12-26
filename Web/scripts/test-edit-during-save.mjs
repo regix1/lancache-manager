@@ -23,7 +23,7 @@ import {
 import { changeFailure, failedAttempt, failedWith, shownText, slot } from './failure-attempt.mjs';
 import { english, openForm } from './lifted-handlers.mjs';
 
-const { isTimeoutError, isUnansweredError } = await import(
+const { isUnansweredError } = await import(
   await compileTree('../src/utils/error.ts', {
     '@/i18n': moduleUrl('export default { t: (key) => key };')
   })
@@ -222,7 +222,7 @@ test('user accounts: Disable on a second account while the first one runs sends 
       },
       API_BASE: '/api',
       SAVE_TIMEOUT_MS: 30000,
-      isTimeoutError: () => false,
+      isUnansweredError: () => false,
       ApiService: {
         getJsonFetchOptions: () => ({}),
         handleResponse: async () => ({ id: 'x' })
@@ -260,7 +260,7 @@ test('user accounts: a Disable ending on another account leaves the running dele
     },
     API_BASE: '/api',
     SAVE_TIMEOUT_MS: 30000,
-    isTimeoutError: () => false,
+    isUnansweredError: () => false,
     ApiService: {
       getJsonFetchOptions: (_body, options) => options,
       getFetchOptions: (options) => options,
@@ -1995,7 +1995,6 @@ test('scheduled prefill schedule: after a timed-out create, the next Save update
           isSamePrefillSchedule: (left, right) => JSON.stringify(left) === JSON.stringify(right),
           getPersistentServiceId: () => 'steam',
           SAVE_TIMEOUT_MS: 30000,
-          isTimeoutError,
           isUnansweredError,
           saveUnanswered: { current: false },
           failedAttempt,
@@ -2048,7 +2047,7 @@ test('non-dialog schedule timing timeouts report common.errors.changeNoAnswer', 
         }
       },
       fetchSchedules: () => intervalRead.promise,
-      isTimeoutError,
+      isUnansweredError,
       notifyError: (message, err) => intervalNotices.push({ message, hasErr: err !== undefined })
     }
   );
@@ -2117,7 +2116,7 @@ test('non-dialog schedule timing timeouts report common.errors.changeNoAnswer', 
         setSchedules: () => undefined,
         ApiService: apiStub,
         fetchSchedules: () => read.promise,
-        isTimeoutError,
+        isUnansweredError,
         notifyError: (message, err) => notices.push({ message, hasErr: err !== undefined })
       }
     );
@@ -2150,7 +2149,7 @@ test('non-dialog schedule timing timeouts report common.errors.changeNoAnswer', 
       setPatches: () => undefined,
       baseKey: 'base',
       t: (key) => key,
-      isTimeoutError,
+      isUnansweredError,
       notifyError: (message, err) => detailNotices.push({ message, hasErr: err !== undefined }),
       ApiService: {
         setScheduledPrefillScheduleTiming: async () => {

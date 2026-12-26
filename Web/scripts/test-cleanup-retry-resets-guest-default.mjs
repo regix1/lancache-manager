@@ -82,8 +82,8 @@ test('retrying delete all custom themes after a state write failure still resets
       const secondModal = cleanupModalIn(manager.drawn());
       assert.deepEqual(
         failuresIn(secondModal),
-        [['management.themes.notifications.cleanupFailed', 'common.errors.serverUnreachable']],
-        'first press must report cleanup failure'
+        [[undefined, 'common.errors.changeNoAnswer']],
+        'first press must say that no answer came'
       );
       assert.deepEqual(manager.notified, [], 'a popup repeats what the open dialog says');
       assert.equal(secondModal.props.opened, true, 'modal must stay open for retry');

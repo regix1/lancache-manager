@@ -185,10 +185,18 @@ test(
   () =>
     withBrowser(async (browser) => {
       const reads = { mode: 'late' };
+      const answer = lateServer(withMember(), MEMBER_PREFERENCES, reads);
       const { context, page } = await openUsers(browser, {
         width: 1440,
         language: 'en',
-        route: lateServer(withMember(), MEMBER_PREFERENCES, reads)
+        // The server refuses the save and says why.
+        route: (route) => {
+          const request = route.request();
+          return request.method() === 'PATCH' &&
+            new URL(request.url()).pathname === `${MEMBER_PREFERENCES}/sharpCorners`
+            ? route.fulfill({ status: 500, json: { error: 'save failed' } })
+            : answer(route);
+        }
       });
       try {
         assert.equal(await page.evaluate(() => globalThis.innerWidth), 1440, 'viewport width');

@@ -203,13 +203,12 @@ public sealed class OperationWaitlistService : IOperationWaitlist
                         // A request that already has a waiting card hands it on to this row, so the run's
                         // end finds no waiting card to end as skipped and a hold that follows links to this row.
                         if (notice is { OperationId: not null }) notice.Attach(_tracker, declinedId);
-                        // No error text. The card prints this field VERBATIM and only translates the
-                        // stage key beside it, so the gate's English would reach every locale as-is
-                        // and a translation key would show as the key itself. Leaving it null lets
-                        // the card say why in the reader's own language.
+                        // The row ends on the key of the sentence its waiting card shows, so Schedule History
+                        // says why in the reader's own language. The gate's own text asks to try again, but
+                        // this run is held and starts by itself once downloads stop.
                         // Marked as a download refusal on its own row, so the schedule holds the run on the
                         // refusal itself and not on the download gate asked again later.
-                        _tracker.CompleteOperation(declinedId, success: true, skipped: true, onCompleting: MarkSkippedForDownload);
+                        _tracker.CompleteOperation(declinedId, success: true, error: "management.sections.data.runEvictionScanWaitsForDownload", skipped: true, onCompleting: MarkSkippedForDownload);
                     }
 
                     throw;

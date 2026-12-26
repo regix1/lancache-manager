@@ -17,7 +17,7 @@ import { useClientHostnames } from '@contexts/useClientHostnames';
 import { useSaveFailure } from '@hooks/useSaveFailure';
 import { noAutofill } from '@utils/autofill';
 import { getClientHostnameReasonKey } from '@utils/clientHostnameReason';
-import { getChangeErrorMessage, isTimeoutError } from '@utils/error';
+import { getChangeErrorMessage, isUnansweredError } from '@utils/error';
 import { failedWith } from '@utils/failureAttempt';
 
 // Everything in the pane is written by its one Save button, so the controls hold their own state
@@ -186,7 +186,7 @@ const HostnameLookupPane: React.FC<HostnameLookupPaneProps> = ({
             ? 'management.sections.clients.hostnames.switchNotSaved'
             : 'management.sections.clients.hostnames.saveFailed',
           detail: getChangeErrorMessage(err),
-          unanswered: isTimeoutError(err)
+          unanswered: isUnansweredError(err)
         })
       );
     } finally {

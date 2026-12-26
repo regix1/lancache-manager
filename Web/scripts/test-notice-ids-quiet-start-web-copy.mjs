@@ -5,11 +5,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import { bindLifted, compileTree, liftHookCallback, moduleUrl } from './transpile-module.mjs';
+import { ApiError, isAbortError, isUnansweredError } from './failure-attempt.mjs';
+import { LOST_ANSWERS, refusedChange } from './lost-answers.mjs';
+import { bindLifted, liftHookCallback } from './transpile-module.mjs';
 
 /**
  * Three edges next to the notice, detection-start and stage-key gate paths: each notice id is its
- * own, a start whose request never reached the server says so,
+ * own, a start whose answer was lost says that no answer came,
  * and the stage-key gate still passes in the Docker web stage, which copies Web/ alone.
  */
 
@@ -39,69 +41,39 @@ test('two generic notices get two ids, so updating one never reaches the other',
   );
 });
 
-test('a detection start that never reached the server says it failed', async () => {
-  const i18nStub = moduleUrl('export default { t: (key) => key };');
-  const { ApiError } = await import(
-    await compileTree('../src/services/apiError.ts', { '@/i18n': i18nStub })
-  );
-  const { isAbortError, isTimeoutError } = await import(
-    await compileTree('../src/utils/error.ts', { '@/i18n': i18nStub })
-  );
-  const notices = [];
-  const startDetection = bindLifted(
-    liftHookCallback(DETECTOR, 'useCallback', 'startGameCacheDetection'),
-    {
-      mockMode: false,
-      loading: false,
-      detectionInFlightRef: { current: false },
-      setIsStartingDetection: () => undefined,
-      setScanType: () => undefined,
-      t: (key) => key,
-      addNotification: (notification) => notices.push(notification.message),
-      notifyError: (message) => notices.push(message),
-      ApiService: {
-        startGameCacheDetection: async () => {
-          throw new TypeError('Failed to fetch');
-        }
-      },
-      ApiError,
-      isAbortError,
-      isTimeoutError,
-      console: { ...console, error: () => undefined, warn: () => undefined }
-    }
-  );
+test('a detection start says whether the server refused it or gave no answer', async () => {
+  for (const [failure, shown] of [
+    [refusedChange, 'management.gameDetection.errors.startFailed'],
+    ...Object.values(LOST_ANSWERS).map((lost) => [lost, 'common.errors.changeNoAnswer'])
+  ]) {
+    const notices = [];
+    const startDetection = bindLifted(
+      liftHookCallback(DETECTOR, 'useCallback', 'startGameCacheDetection'),
+      {
+        mockMode: false,
+        loading: false,
+        detectionInFlightRef: { current: false },
+        setIsStartingDetection: () => undefined,
+        setScanType: () => undefined,
+        t: (key) => key,
+        addNotification: (notification) => notices.push(notification.message),
+        notifyError: (message) => notices.push(message),
+        ApiService: {
+          startGameCacheDetection: async () => {
+            throw failure();
+          }
+        },
+        ApiError,
+        isAbortError,
+        isUnansweredError,
+        console: { ...console, error: () => undefined, warn: () => undefined }
+      }
+    );
 
-  await startDetection(false, 'incremental');
+    await startDetection(false, 'incremental');
 
-  assert.deepEqual(notices, ['management.gameDetection.errors.startFailed']);
-
-  const timeoutNotices = [];
-  const startTimedOut = bindLifted(
-    liftHookCallback(DETECTOR, 'useCallback', 'startGameCacheDetection'),
-    {
-      mockMode: false,
-      loading: false,
-      detectionInFlightRef: { current: false },
-      setIsStartingDetection: () => undefined,
-      setScanType: () => undefined,
-      t: (key) => key,
-      addNotification: (notification) => timeoutNotices.push(notification.message),
-      notifyError: (message) => timeoutNotices.push(message),
-      ApiService: {
-        startGameCacheDetection: async () => {
-          throw new DOMException('timed out', 'TimeoutError');
-        }
-      },
-      ApiError,
-      isAbortError,
-      isTimeoutError,
-      console: { ...console, error: () => undefined, warn: () => undefined }
-    }
-  );
-
-  await startTimedOut(false, 'incremental');
-
-  assert.deepEqual(timeoutNotices, ['common.errors.changeNoAnswer']);
+    assert.deepEqual(notices, [shown], String(failure()));
+  }
 });
 
 test('the stage-key gate passes in a web-only copy, as the Docker web stage builds it', (t) => {

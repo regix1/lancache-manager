@@ -514,8 +514,9 @@ public sealed class CacheScanGateTests
     }
 
     /// <summary>
-    /// A refused eviction scan announces the gate's own sentence, with the generic skip key beside it
-    /// so every terminal the browser reads carries a key.
+    /// A refused eviction scan announces the generic skip key and no error: its waiting card keeps the
+    /// sentence that says why only while the event names none. The reason stays on the scan's row,
+    /// where Schedule History reads it.
     /// </summary>
     [Fact]
     public async Task RefusedEvictionScanAnnouncesTheReasonAsync()
@@ -536,15 +537,16 @@ public sealed class CacheScanGateTests
         var operationId = (Guid)register.Invoke(
             service, ["Eviction Scan", new CancellationTokenSource(), new RunNotice(NotificationMode.All, RunTrigger.Scheduled)])!;
 
-        const string reason = "A client download is writing to the cache right now.";
+        const string reason = "management.sections.data.runEvictionScanWaitsForDownload";
         operationTracker.CompleteOperation(operationId, success: true, error: reason, skipped: true);
 
         var terminal = Assert.IsType<EvictionScanComplete>(
             await ((RecordingNotifications)(object)notifications).FirstPayload.WaitAsync(TimeSpan.FromSeconds(5)));
 
         Assert.True(terminal.Skipped);
-        Assert.Equal(reason, terminal.Error);
+        Assert.Null(terminal.Error);
         Assert.Equal("signalr.generic.skipped", terminal.StageKey);
+        Assert.Equal(reason, operationTracker.GetOperation(operationId)!.Message);
     }
 
     /// <summary>
@@ -687,9 +689,8 @@ public sealed class CacheScanGateTests
 
         Assert.NotNull(promotedOutcome);
         Assert.False(promotedOutcome!.Value.Success);
-        // No reason text: the card prints that field verbatim, so a held run says why through the
-        // stage key the card translates instead.
-        Assert.Null(promotedOutcome.Value.Error);
+        // The key of the sentence the waiting card shows, never the gate's own English text.
+        Assert.Equal("management.sections.data.runEvictionScanWaitsForDownload", promotedOutcome.Value.Error);
         // The scan's own refusal is what marks its row as turned away for a download.
         Assert.True(promotedOutcome.Value.Skipped);
     }
@@ -862,6 +863,11 @@ public sealed class CacheScanGateTests
 
         var row = await skipped.Task.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.True(row.SkippedForDownload);
+        if (!afterParking)
+        {
+            Assert.Equal("management.sections.data.runEvictionScanWaitsForDownload", row.Message);
+            Assert.Null(row.FailureReason);
+        }
     }
 
     /// <summary>

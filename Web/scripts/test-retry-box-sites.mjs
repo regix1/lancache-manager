@@ -424,8 +424,6 @@ test('events: the box stays through Retry until the pair of reads answers', asyn
     ApiService: { getEvents: () => read.promise, getActiveEvents: async () => [] },
     setActiveEvents: noop,
     setEvents: noop,
-    selectedEventId: null,
-    setSelectedEventId: noop,
     authMode: 'authenticated',
     getErrorMessage: (error) => error.message,
     console: quiet
@@ -991,7 +989,7 @@ test('Corruption results: Start scan keeps the saved-scan failure until the star
       lookbackDays: 30,
       loadCachedData: noop,
       notifyError: noop,
-      isTimeoutError: () => false,
+      isUnansweredError: () => false,
       t: (key) => key
     })();
 
@@ -1079,7 +1077,7 @@ for (const [ending, handler, event] of [
         lookbackDays: 30,
         loadCachedData: noop,
         notifyError: noop,
-        isTimeoutError: () => false,
+        isUnansweredError: () => false,
         t: (key) => key
       }
     )();

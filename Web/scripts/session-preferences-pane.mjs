@@ -23,7 +23,7 @@ import {
 const {
   changeFailure,
   getErrorMessage: shippedGetErrorMessage,
-  isTimeoutError
+  isUnansweredError
 } = await import(
   await compileTree('../src/utils/error.ts', {
     '@/i18n': moduleUrl('export default { t: (key) => key };')
@@ -153,7 +153,7 @@ export const mountSessionPreferencesPane = async ({
     useRefreshRate: () => ({ systemRate: 'STANDARD' }),
     changeFailure,
     getErrorMessage,
-    isTimeoutError,
+    isUnansweredError,
     failedWith,
     assertOk: async () => undefined,
     isAccountHolder: (sessionType) => sessionType === 'admin' || sessionType === 'user',

@@ -200,6 +200,12 @@ public sealed class NginxReopenCheck : IAsyncDisposable
     internal IReadOnlyList<NginxHeldProof> Proofs { get; }
     internal string? CheckPath { get; }
     internal string? ResultPath { get; }
+
+    /// <summary>
+    /// The file in which the log child notes each log as soon as it has replaced or deleted it, one record per line.
+    /// The child adds the same ending to the result path.
+    /// </summary>
+    internal string? ReplacedLogsPath => ResultPath is null ? null : ResultPath + ".replaced";
     internal bool ExpectsPublication { get; }
 
     /// <summary>The logs with a writer, by path. One the child replaced or deleted is taken out to copy its late lines.</summary>
@@ -246,7 +252,8 @@ public sealed class NginxReopenCheck : IAsyncDisposable
             CheckPath,
             CheckPath is null ? null : CheckPath + ".new",
             ResultPath,
-            ResultPath is null ? null : ResultPath + ".new"
+            ResultPath is null ? null : ResultPath + ".new",
+            ReplacedLogsPath
         }.Where(path => path is not null))
         {
             try

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { isUnansweredError } from './failure-attempt.mjs';
 import { LOST_ANSWERS } from './lost-answers.mjs';
 import { bindLifted, liftHookCallback } from './transpile-module.mjs';
 
@@ -54,7 +55,7 @@ const pick = async ({ job, intervalHours, failing, stored, failure }) => {
         save(() => (server.runOnStartup = runOnStartup))()
     },
     fetchSchedules: async () => undefined,
-    isTimeoutError: (error) => error.name === 'TimeoutError',
+    isUnansweredError,
     notifyError: () => (notices += 1),
     t: (key) => key
   });

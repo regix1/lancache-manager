@@ -756,8 +756,6 @@ export type SaveResult<TSaved, TCurrent> =
   | { status: 'saved'; saved: TSaved }
   | { status: 'stale'; current: TCurrent };
 
-export type EventDataStackMode = 'eventOnly' | 'eventAndCurrent';
-
 export interface EventSummary {
   id: number;
   name: string;

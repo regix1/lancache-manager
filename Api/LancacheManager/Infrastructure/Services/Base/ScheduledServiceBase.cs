@@ -299,7 +299,7 @@ public abstract class ScheduledServiceBase : BackgroundService
             return owed;
         }
 
-        await EndRunAsync(owed, serviceKey, error: null, reason: null, canceled: false, report: true);
+        await EndRunAsync(owed, serviceKey, error: null, reason: RunWarning.FromKey("signalr.generic.skippedOutsideHours"), canceled: false, report: true);
         return null;
     }
 

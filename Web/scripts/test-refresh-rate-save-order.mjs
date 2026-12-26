@@ -22,7 +22,7 @@ import { authModule, compileToUrl, compileTree, englishI18n } from './transpile-
  */
 
 const rates = { LIVE: 1000, ULTRA: 2000, STANDARD: 10000, RELAXED: 30000, SLOW: 60000 };
-const { isTimeoutError } = await import(
+const { isUnansweredError } = await import(
   await compileTree('../src/utils/error.ts', { '@/i18n': englishI18n })
 );
 
@@ -55,7 +55,7 @@ const mountRefreshRates = async (auth, currentPreferences) => {
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
       },
       getErrorMessage: (error) => error.message,
-      isTimeoutError,
+      isUnansweredError,
       saveInTurn,
       SAVE_TIMEOUT_MS,
       useSignalR: () => ({ on: () => undefined, off: () => undefined, isConnected: true }),

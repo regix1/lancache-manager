@@ -69,7 +69,7 @@ const openPane = async () => {
     useSaveFailure: saveFailure(store.hooks),
     getClientHostnameReasonKey: () => null,
     getChangeErrorMessage: (error) => error.message,
-    isTimeoutError: () => false,
+    isUnansweredError: () => false,
     failedWith,
     withoutSent,
     noAutofill: {},

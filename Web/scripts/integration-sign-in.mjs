@@ -75,7 +75,7 @@ const aliases = {
     'export const createUuid=()=>`attempt-${++globalThis.integrationTest.sequence}`;'
   ),
   '@utils/error': moduleUrl(
-    `import { isTimeoutError } from '${errorUrl}'; export { isTimeoutError }; export const getErrorMessage = (error) => error.message; export const getChangeErrorMessage = (error) => isTimeoutError(error) ? 'common.errors.changeNoAnswer' : error.message;`
+    `import { isUnansweredError } from '${errorUrl}'; export { isUnansweredError }; export const getErrorMessage = (error) => error.message; export const getChangeErrorMessage = (error) => isUnansweredError(error) ? 'common.errors.changeNoAnswer' : error.message;`
   ),
   '@utils/saveQueue': moduleUrl('export const SAVE_TIMEOUT_MS=30000;'),
   '../types': reasonUrl,

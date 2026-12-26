@@ -49,7 +49,7 @@ import {
 } from './types';
 import { APP_EVENTS } from '@utils/constants';
 import { formatCount } from '@utils/formatters';
-import { changeFailure, getErrorMessage, isTimeoutError } from '@utils/error';
+import { changeFailure, getErrorMessage, isUnansweredError } from '@utils/error';
 import { failedWith, type ChangeFailure } from '@utils/failureAttempt';
 import { translateStageKeyMessage } from '@utils/stageKeyMessage';
 import { VARIANT_BY_STATUS } from '@utils/statusVariant';
@@ -1599,7 +1599,7 @@ const SchedulesSection: React.FC<SchedulesSectionProps> = ({
 
         await fetchSchedules();
       } catch (err) {
-        if (isTimeoutError(err)) {
+        if (isUnansweredError(err)) {
           notifyError(t('common.errors.changeNoAnswer'));
         } else {
           notifyError(t('management.schedules.intervalFailed', { service: displayName }), err);
@@ -1664,7 +1664,7 @@ const SchedulesSection: React.FC<SchedulesSectionProps> = ({
         dropScheduleReads();
         await fetchSchedules();
       } catch (err) {
-        if (isTimeoutError(err)) {
+        if (isUnansweredError(err)) {
           notifyError(t('common.errors.changeNoAnswer'));
         } else {
           notifyError(t('management.schedules.runOnStartupFailed', { service: displayName }), err);
@@ -1690,7 +1690,7 @@ const SchedulesSection: React.FC<SchedulesSectionProps> = ({
         dropScheduleReads();
         await fetchSchedules();
       } catch (err) {
-        if (isTimeoutError(err)) {
+        if (isUnansweredError(err)) {
           notifyError(t('common.errors.changeNoAnswer'));
         } else {
           notifyError(
@@ -1731,7 +1731,7 @@ const SchedulesSection: React.FC<SchedulesSectionProps> = ({
         dropScheduleReads();
         await fetchSchedules();
       } catch (err) {
-        if (isTimeoutError(err)) {
+        if (isUnansweredError(err)) {
           notifyError(t('common.errors.changeNoAnswer'));
         } else {
           notifyError(
@@ -1754,7 +1754,7 @@ const SchedulesSection: React.FC<SchedulesSectionProps> = ({
         await ApiService.setGlobalNotificationDisplayMode(value);
         await fetchSchedules();
       } catch (err) {
-        if (isTimeoutError(err)) notifyError(t('common.errors.changeNoAnswer'));
+        if (isUnansweredError(err)) notifyError(t('common.errors.changeNoAnswer'));
         else notifyError(t('management.schedules.defaultNotificationStyleFailed'), err);
       }
     },
@@ -1772,7 +1772,7 @@ const SchedulesSection: React.FC<SchedulesSectionProps> = ({
         dropScheduleReads();
         await fetchSchedules();
       } catch (err) {
-        if (isTimeoutError(err)) {
+        if (isUnansweredError(err)) {
           notifyError(t('common.errors.changeNoAnswer'));
         } else {
           notifyError(
@@ -1830,7 +1830,7 @@ const SchedulesSection: React.FC<SchedulesSectionProps> = ({
               }
             : prev
         );
-        if (isTimeoutError(error)) {
+        if (isUnansweredError(error)) {
           notifyError(t('common.errors.changeNoAnswer'));
         } else {
           const scanModeFailed = t('management.schedules.services.depotMapping.scanModeFailed', {
@@ -1938,7 +1938,7 @@ const SchedulesSection: React.FC<SchedulesSectionProps> = ({
         }
       } catch (err: unknown) {
         clearPending(key);
-        const unanswered = isTimeoutError(err);
+        const unanswered = isUnansweredError(err);
         addNotification({
           type: 'generic',
           status: 'failed',
@@ -1971,7 +1971,7 @@ const SchedulesSection: React.FC<SchedulesSectionProps> = ({
         await request;
       } catch (err: unknown) {
         clearPending(pendingKey);
-        if (isTimeoutError(err)) {
+        if (isUnansweredError(err)) {
           notifyError(t('common.errors.changeNoAnswer'));
           return;
         }

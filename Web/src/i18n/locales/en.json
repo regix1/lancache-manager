@@ -242,11 +242,6 @@
         "helpLinux": "On Linux, add the following volume mount to your docker-compose.yml or Docker run command and restart the container:",
         "helpWindows": "On Windows, ensure Docker Desktop is running and the LANCache Manager container has access to the Docker daemon.",
         "helpGeneric": "Please ensure Docker is properly configured and the LANCache Manager container has access to create containers."
-      },
-      "accessDenied": {
-        "title": "Access Denied",
-        "description": "Your account has been banned from using the Prefill feature.",
-        "help": "Please contact an administrator if you believe this is a mistake."
       }
     },
     "fullScanRequired": {
@@ -7394,6 +7389,7 @@
       "complete": "Operation complete",
       "canceled": "Operation canceled",
       "skipped": "Operation skipped",
+      "skippedOutsideHours": "This run was skipped because it would have started outside the hours set for its schedule. The next run starts at its next scheduled time.",
       "nothingToDo": "Nothing to do",
       "interruptedByRestart": "Operation interrupted by application restart",
       "stoppedWithoutProgress": "It made no progress and used no CPU time for 30 minutes, so it was stopped. Check that the cache and log folders are reachable, then press Retry.",

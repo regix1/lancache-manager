@@ -31,7 +31,7 @@ test('the regenerate handler keeps the kept-accounts key from the rotation answe
     },
     getErrorMessage: (error) => String(error),
     getChangeErrorMessage: (error) => String(error),
-    isTimeoutError: () => false,
+    isUnansweredError: () => false,
     LONG_CHANGE_TIMEOUT_MS: 120000,
     refreshAuth: async () => null
   });

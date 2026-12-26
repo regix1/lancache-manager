@@ -3,7 +3,7 @@ import test from 'node:test';
 import { signedInAnswer } from './auth-provider-window.mjs';
 import { mountBulkRemoval } from './bulk-removal-page.mjs';
 import { quietConsole, stubTimeout, turns } from './component-hooks.mjs';
-import { ApiError, isAbortError, isTimeoutError } from './failure-attempt.mjs';
+import { ApiError, isAbortError, isUnansweredError } from './failure-attempt.mjs';
 import { saveHarness, shippedUtils } from './lifted-handlers.mjs';
 import { deferred } from './login-hook-drivers.mjs';
 import { LOST_ANSWERS } from './lost-answers.mjs';
@@ -105,7 +105,7 @@ test('Scheduled Prefill single and bulk toggles set a timeout, unlock, clear pat
             confirmRecord: () => undefined,
             refreshSchedule: async () => undefined,
             notifyError: (message, error) => notices.push({ message, error }),
-            isTimeoutError,
+            isUnansweredError,
             ApiService: api
           },
           {},
@@ -213,7 +213,7 @@ test('schedule and status check failures report before a hung follow-up read fin
           },
           ApiService: api,
           fetchSchedules,
-          isTimeoutError,
+          isUnansweredError,
           notifyError: (message, error) => intervalNotices.push({ message, error })
         },
         {},
@@ -314,7 +314,7 @@ test('schedule and status check failures report before a hung follow-up read fin
           refreshProgress: () => read.promise,
           addNotification: (notice) => notices.push(notice),
           ApiService: entry.apiStub,
-          isTimeoutError,
+          isUnansweredError,
           notifyError: (message, error) => notices.push({ message, error })
         },
         {},
@@ -428,7 +428,7 @@ test('Full and Quick game cache detection report timeouts, offline errors, and 4
     {
       label: 'failed fetch',
       error: new TypeError('Failed to fetch'),
-      expected: 'management.gameDetection.errors.startFailed'
+      expected: NO_ANSWER_KEY
     },
     {
       label: 'forbidden 403',
@@ -485,7 +485,7 @@ test('Full and Quick game cache detection report timeouts, offline errors, and 4
             },
             ApiError,
             isAbortError,
-            isTimeoutError
+            isUnansweredError
           },
           {},
           utils
@@ -654,7 +654,7 @@ test('batch removals that time out do not count the item as failed and report no
   assert.deepEqual(failures, [], failures.join('\n'));
 });
 
-test('AccessSetup save for the method already in use reports no answer on timeout while startOidc keeps Request timed out', async () => {
+test('AccessSetup save for the method already in use reports no answer on timeout or a lost connection while startOidc keeps Request timed out', async () => {
   const unchangedStatus = {
     ...signedInAnswer('session-under-test', true),
     isMainAdmin: true,
@@ -672,9 +672,10 @@ test('AccessSetup save for the method already in use reports no answer on timeou
   const timeoutText = english(TIMEOUT_KEY);
   const utils = await shippedUtils(ACCESS_SETUP);
   const previousFetch = globalThis.fetch;
+  let lost = timeoutError;
   globalThis.fetch = async (url) => {
     if (String(url).endsWith('/api/auth/status')) return reply(200, unchangedStatus);
-    throw timeoutError();
+    throw lost();
   };
 
   const failures = [];
@@ -682,6 +683,14 @@ test('AccessSetup save for the method already in use reports no answer on timeou
     const authService = await loadAuthService('en');
     await quietConsole(async () => {
       for (const entry of [
+        {
+          label: 'configureAccess after a lost connection',
+          lost: LOST_ANSWERS['the connection broke'],
+          confirmedCount: undefined,
+          bindings: { mode: 'apiKeyPassword', accountMode: 'apiKeyPassword' },
+          read: (calls) => calls.errors.at(-1),
+          expected: noAnswerText
+        },
         {
           label: 'configureAccess without wipe confirm',
           confirmedCount: undefined,
@@ -710,6 +719,7 @@ test('AccessSetup save for the method already in use reports no answer on timeou
           expected: timeoutText
         }
       ]) {
+        lost = entry.lost ?? timeoutError;
         const { save, calls } = saveHarness(
           () => ({}),
           {

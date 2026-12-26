@@ -131,7 +131,7 @@ const mountCard = async (api, onError, mode = { mockMode: false }, cacheReadOnly
     getErrorMessage: (error) => error.message,
     changeFailure,
     failedWith,
-    isTimeoutError: () => false,
+    isUnansweredError: () => false,
     ApiService: api,
     useSignalR: () => signalR,
     useConfig: () => ({
@@ -437,7 +437,7 @@ const openManagement = async (server, isRsyncAvailable, connected) => {
       getErrorMessage: (error) => error.message,
       changeFailure,
       failedWith,
-      isTimeoutError: () => false,
+      isUnansweredError: () => false,
       ApiService: api,
       useSignalR: () => signalR,
       useConfig: () => ({

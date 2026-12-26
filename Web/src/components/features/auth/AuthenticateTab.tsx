@@ -9,7 +9,13 @@ import type { CredentialField } from '@components/ui/CredentialFields.types';
 import { LoginServiceButtons } from './LoginServiceButtons';
 import authService, { isAccountHolder } from '@services/auth.service';
 import { requiresApiKey, usesOidc } from '@utils/accountMode';
-import { signInMode, signInServices, signInTextKey, type LoginService } from '@utils/loginService';
+import {
+  signInByEnter,
+  signInMode,
+  signInServices,
+  signInTextKey,
+  type LoginService
+} from '@utils/loginService';
 import { useAuth } from '@contexts/useAuth';
 import { useErrorHandler, useNotifySuccess } from '@hooks/useErrorHandler';
 import { useKeptPageShown } from '@hooks/useKeptPageShown';
@@ -149,7 +155,7 @@ const AuthenticateTab: React.FC = () => {
             username={username}
             password={password}
             onChange={handleCredentialChange}
-            onSubmit={handleAuthenticate}
+            onSubmit={() => signInByEnter(services, startService, handleAuthenticate)}
             apiKeyPlaceholder={t('auth.form.placeholder')}
           />
 

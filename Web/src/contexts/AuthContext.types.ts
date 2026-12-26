@@ -54,14 +54,12 @@ interface AuthContextType {
   logout: () => Promise<boolean>;
   /** Reads the status and returns it; null when no answer came or it named a session that ended. */
   refreshAuth: () => Promise<AuthStatusResponse | null>;
-  setAuthMode: (mode: AuthMode) => void;
   prefillEnabled: boolean;
   steamPrefillEnabled: boolean;
   epicPrefillEnabled: boolean;
   battlenetPrefillEnabled: boolean;
   riotPrefillEnabled: boolean;
   xboxPrefillEnabled: boolean;
-  isBanned: boolean;
 }
 
 export const AuthContext = createContext<AuthContextType | undefined>(undefined);

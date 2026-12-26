@@ -21,7 +21,6 @@ interface NavigationProps {
   onTabHover?: (tab: string) => void;
   authMode?: AuthMode;
   prefillEnabled?: boolean;
-  isBanned?: boolean;
   dockerAvailable?: boolean;
 }
 
@@ -32,7 +31,6 @@ const Navigation: React.FC<NavigationProps> = React.memo(
     onTabHover,
     authMode = 'unauthenticated',
     prefillEnabled = false,
-    isBanned = false,
     dockerAvailable = false
   }) => {
     const { t } = useTranslation();
@@ -125,9 +123,8 @@ const Navigation: React.FC<NavigationProps> = React.memo(
         if (tab.guestOnly) {
           return authMode === 'guest';
         }
-        // Prefill tab: show to authenticated users OR guests with prefill permission, but hide if banned or Docker not available
+        // Prefill tab: show to authenticated users OR guests with prefill permission, but hide if Docker not available
         if ('requiresPrefill' in tab && tab.requiresPrefill) {
-          if (isBanned) return false;
           if (!dockerAvailable) return false; // Hide if Docker socket not mounted
           return authMode === 'authenticated' || prefillEnabled;
         }
@@ -139,7 +136,7 @@ const Navigation: React.FC<NavigationProps> = React.memo(
       const orderKey = authMode === 'authenticated' ? 'authOrder' : 'guestOrder';
       return filtered.sort((a, b) => a[orderKey] - b[orderKey]);
       // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [authMode, prefillEnabled, isBanned, dockerAvailable, t]);
+    }, [authMode, prefillEnabled, dockerAvailable, t]);
 
     const TabButton: React.FC<{
       tab: (typeof tabs)[0];
@@ -262,12 +259,11 @@ const Navigation: React.FC<NavigationProps> = React.memo(
     );
   },
   (prevProps, nextProps) => {
-    // Only re-render if activeTab, authMode, prefillEnabled, isBanned, or dockerAvailable changes
+    // Only re-render if activeTab, authMode, prefillEnabled, or dockerAvailable changes
     return (
       prevProps.activeTab === nextProps.activeTab &&
       prevProps.authMode === nextProps.authMode &&
       prevProps.prefillEnabled === nextProps.prefillEnabled &&
-      prevProps.isBanned === nextProps.isBanned &&
       prevProps.dockerAvailable === nextProps.dockerAvailable
     );
   }

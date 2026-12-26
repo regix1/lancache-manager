@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { makeStub } from './count-dialog-harness.mjs';
 import { openRemoveDialog, readFooter, scrollDialogToTop } from './remove-dialog-page.mjs';
-import { answers, expandAll, openTab } from './tab-page.mjs';
+import { answerRequest, answers, expandAll, openTab } from './tab-page.mjs';
 import { server, settle, translator, withBrowser } from './transpile-module.mjs';
 
 // Dialogs outside the remove dialogs whose bodies are taller than a short phone, opened in the
@@ -50,7 +50,13 @@ const openEvent = async (browser) => {
   const opened = await openTab(browser, {
     width: PHONE.width,
     language: 'en',
-    route: server({ ...answers(), '/api/events': [] }),
+    // The server refuses to create an event and says why.
+    route: answerRequest(
+      'POST',
+      '/api/events',
+      (route) => route.fulfill({ status: 500, json: { error: 'save failed' } }),
+      { ...answers(), '/api/events': [] }
+    ),
     tab: 'events',
     shown: `button:has-text("${t('events.newEventShort')}")`
   });

@@ -40,7 +40,7 @@ const importerOver = async (installedThemes, { files = FILES, onUpload } = {}) =
     ApiService,
     assertOk: async (response) => response,
     getErrorMessage: (error) => error.message,
-    isTimeoutError: () => false,
+    isUnansweredError: () => false,
     storage: { getItem: () => null, setItem: () => undefined },
     themeService: {
       parseTomlTheme: (content) => ({

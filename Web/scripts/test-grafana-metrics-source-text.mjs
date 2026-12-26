@@ -58,7 +58,7 @@ const endpointAccessSource = async (security) => {
     assertOk: async (response) => response,
     getErrorMessage: (error) => String(error),
     isAbortError: () => false,
-    isTimeoutError: () => false,
+    isUnansweredError: () => false,
     copyText: async () => true
   });
 

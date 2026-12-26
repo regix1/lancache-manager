@@ -6,6 +6,7 @@ import {
   appTranslator,
   bindLifted,
   compileToUrl,
+  compileTree,
   liftConstArrow,
   loadNotificationModules,
   nextRunRevision,
@@ -91,9 +92,6 @@ export const useErrorHandler = () => ({
   }
 });`);
 
-  const errorUtilsUrl = moduleUrl(`// ${nonce}
-export const isTimeoutError = (e) => e?.name === 'TimeoutError';`);
-
   const apiErrorUrl = moduleUrl(`// ${nonce}
 export class ApiError extends Error {
   constructor(status, message) {
@@ -109,7 +107,7 @@ export class ApiError extends Error {
     '@contexts/notifications': notificationsUrl,
     '@/i18n': i18nUrl,
     './useErrorHandler': errorHandlerUrl,
-    '@utils/error': errorUtilsUrl
+    '@utils/error': await compileTree('../src/utils/error.ts', { '@/i18n': i18nUrl })
   });
 
   return {
@@ -231,38 +229,12 @@ test('a cancel that lands before the operation id fires the cancel when the id a
   assert.equal(finalizeCalls[0].canceled, true);
 });
 
-test('a cancel with no answer says so and the next press sends it again', async () => {
-  const { hook, react, api, errors, notificationsModule } = await loadQueueHook('no-answer');
-  const { notifications } = notificationsModule;
-  const { runPromise, finalizeCalls, itemContexts, settleCurrentItem } = startRun(
-    hook,
-    notifications,
-    ['a', 'b']
-  );
-  itemContexts[0].setOperationId('op-1');
-  api.cancelFailures.push(new DOMException('The operation timed out.', 'TimeoutError'));
-
-  clickCancel(notifications, react.__effects);
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.deepEqual(errors.shownErrors, ['common.errors.changeNoAnswer']);
-  react.__effects.forEach((effect) => effect());
-  assert.deepEqual(api.cancelCalls, ['op-1'], 'a render without a press sent the cancel again');
-
-  clickCancel(notifications, react.__effects);
-  assert.deepEqual(api.cancelCalls, ['op-1', 'op-1'], 'the second press sent nothing');
-
-  settleCurrentItem();
-  await runPromise;
-  assert.equal(finalizeCalls[0].canceled, true);
-  assert.equal(itemContexts.length, 1, 'the second item must never start after a cancel');
-});
-
 for (const [name, failWith] of [
-  ['the server refuses', (ApiError) => new ApiError(400, 'Operation cannot be canceled')],
-  ['never reaches the server', () => new TypeError('Failed to fetch')]
+  ['takes too long', () => new DOMException('The operation timed out.', 'TimeoutError')],
+  ['loses its connection', () => new TypeError('Failed to fetch')]
 ])
-  test(`a cancel that ${name} shows the reason and the next press sends it again`, async () => {
-    const { hook, react, api, errors, ApiError, notificationsModule } = await loadQueueHook(name);
+  test(`a cancel that ${name} says no answer came and the next press sends it again`, async () => {
+    const { hook, react, api, errors, notificationsModule } = await loadQueueHook(name);
     const { notifications } = notificationsModule;
     const { runPromise, finalizeCalls, itemContexts, settleCurrentItem } = startRun(
       hook,
@@ -270,16 +242,11 @@ for (const [name, failWith] of [
       ['a', 'b']
     );
     itemContexts[0].setOperationId('op-1');
-    const failure = failWith(ApiError);
-    api.cancelFailures.push(failure);
+    api.cancelFailures.push(failWith());
 
     clickCancel(notifications, react.__effects);
     await new Promise((resolve) => setImmediate(resolve));
-    assert.deepEqual(errors.shownErrors, ['common.notifications.cancelOperationFailed']);
-    assert.deepEqual(errors.shownReasons, [failure.message]);
-    const card = notifications.find((n) => n.id === 'bulk');
-    assert.equal(card.details.canceling, false, 'the X stays busy after the refusal');
-    assert.equal(card.details.cancelRequested, false, 'the X stays busy after the refusal');
+    assert.deepEqual(errors.shownErrors, ['common.errors.changeNoAnswer']);
     react.__effects.forEach((effect) => effect());
     assert.deepEqual(api.cancelCalls, ['op-1'], 'a render without a press sent the cancel again');
 
@@ -291,6 +258,38 @@ for (const [name, failWith] of [
     assert.equal(finalizeCalls[0].canceled, true);
     assert.equal(itemContexts.length, 1, 'the second item must never start after a cancel');
   });
+
+test('a cancel that the server refuses shows the reason and the next press sends it again', async () => {
+  const { hook, react, api, errors, ApiError, notificationsModule } =
+    await loadQueueHook('refused');
+  const { notifications } = notificationsModule;
+  const { runPromise, finalizeCalls, itemContexts, settleCurrentItem } = startRun(
+    hook,
+    notifications,
+    ['a', 'b']
+  );
+  itemContexts[0].setOperationId('op-1');
+  const failure = new ApiError(400, 'Operation cannot be canceled');
+  api.cancelFailures.push(failure);
+
+  clickCancel(notifications, react.__effects);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(errors.shownErrors, ['common.notifications.cancelOperationFailed']);
+  assert.deepEqual(errors.shownReasons, [failure.message]);
+  const card = notifications.find((n) => n.id === 'bulk');
+  assert.equal(card.details.canceling, false, 'the X stays busy after the refusal');
+  assert.equal(card.details.cancelRequested, false, 'the X stays busy after the refusal');
+  react.__effects.forEach((effect) => effect());
+  assert.deepEqual(api.cancelCalls, ['op-1'], 'a render without a press sent the cancel again');
+
+  clickCancel(notifications, react.__effects);
+  assert.deepEqual(api.cancelCalls, ['op-1', 'op-1'], 'the second press sent nothing');
+
+  settleCurrentItem();
+  await runPromise;
+  assert.equal(finalizeCalls[0].canceled, true);
+  assert.equal(itemContexts.length, 1, 'the second item must never start after a cancel');
+});
 
 test('a cancel that finds no operation shows no error, because the item has ended', async () => {
   const { hook, react, api, errors, ApiError, notificationsModule } = await loadQueueHook('gone');

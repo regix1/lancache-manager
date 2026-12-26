@@ -14,7 +14,7 @@ const i18nStub = moduleUrl('export default { t: (key) => key };');
 const { ApiError } = await import(
   await compileTree('../src/services/apiError.ts', { '@/i18n': i18nStub })
 );
-const { isAbortError, isTimeoutError } = await import(
+const { isAbortError, isUnansweredError } = await import(
   await compileTree('../src/utils/error.ts', { '@/i18n': i18nStub })
 );
 
@@ -43,7 +43,7 @@ test('a detection start the server fails with a server error shows the person an
       },
       ApiError,
       isAbortError,
-      isTimeoutError,
+      isUnansweredError,
       console: { ...console, error: () => undefined, warn: () => undefined }
     }
   );

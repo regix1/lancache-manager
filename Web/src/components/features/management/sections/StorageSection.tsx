@@ -42,7 +42,7 @@ import {
   getChangeErrorMessage,
   getErrorMessage,
   isAbortError,
-  isTimeoutError
+  isUnansweredError
 } from '@utils/error';
 import {
   failedAttempt,
@@ -822,7 +822,7 @@ const StorageSectionContent: React.FC<StorageSectionProps> = ({
       const title = t('management.sections.data.evictionSaveError');
       if (fromConfirmModal && showRemoveConfirmRef.current) {
         setRemoveConfirmError(failedWith(changeFailure(title, err)));
-      } else if (isTimeoutError(err)) {
+      } else if (isUnansweredError(err)) {
         onError(t('common.errors.changeNoAnswer'));
       } else {
         onError(title, err);
@@ -866,7 +866,7 @@ const StorageSectionContent: React.FC<StorageSectionProps> = ({
       // The server's run row opens the scan's card and keeps the button busy until it ends.
       await ApiService.startEvictionScan();
     } catch (err: unknown) {
-      if (isTimeoutError(err)) onError(t('common.errors.changeNoAnswer'));
+      if (isUnansweredError(err)) onError(t('common.errors.changeNoAnswer'));
       else if (!isAbortError(err))
         onError(t('management.sections.data.evictionScanStartFailed'), err);
     } finally {
@@ -886,7 +886,7 @@ const StorageSectionContent: React.FC<StorageSectionProps> = ({
       );
       onDataRefresh();
     } catch (err: unknown) {
-      if (isTimeoutError(err)) onError(t('common.errors.changeNoAnswer'));
+      if (isUnansweredError(err)) onError(t('common.errors.changeNoAnswer'));
       else onError(t('management.sections.data.resetEvictionsFailed'), err);
     } finally {
       setResettingEvictions(false);

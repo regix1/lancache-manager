@@ -199,7 +199,7 @@ public sealed class NewCredentialsKeepTheAllowedUsersTests : IDisposable
         Assert.Equal(["the main administrator"], told);
     }
 
-    private static string SectionOf(LoginKind kind) => kind == LoginKind.CustomOidc ? "Oidc" : kind.ToString();
+    internal static string SectionOf(LoginKind kind) => kind == LoginKind.CustomOidc ? "Oidc" : kind.ToString();
 
     /// <summary>New credentials that name exactly the users in <paramref name="allowed"/>.</summary>
     private LoginSetupRequest Credentials(LoginKind kind, string secret, params string[] allowed)
@@ -234,7 +234,7 @@ public sealed class NewCredentialsKeepTheAllowedUsersTests : IDisposable
         Assert.True(access.PromotePendingLogin(loginId, pending.Revision, IssuerOf(pending), "owner"));
     }
 
-    private static bool MaySignIn(AccessService access, LoginKind kind, string subject)
+    internal static bool MaySignIn(AccessService access, LoginKind kind, string subject)
     {
         OidcSettings login = Assert.IsType<OidcSettings>(access.GetLoginSettings(AccessService.LoginId(kind), setup: false));
         return access.IdentityAllowed(login.Id, login.Revision, setup: false, ownerOnly: false, IssuerOf(login), subject);

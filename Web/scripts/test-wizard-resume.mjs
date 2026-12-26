@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import ts from 'typescript';
 import { heldPage, mount } from './component-hooks.mjs';
-import { assertOk, failedAttempt, isTimeoutError } from './failure-attempt.mjs';
+import { assertOk, failedAttempt, isTimeoutError, isUnansweredError } from './failure-attempt.mjs';
 import { LOST_ANSWERS } from './lost-answers.mjs';
 import { closedUnionMembers } from './source-contracts.mjs';
 import { collectNodes, loadApi, parseSource, stripNulls, transpile } from './transpile-module.mjs';
@@ -239,7 +239,7 @@ const openWizard = async (t) => {
     useAuth: () => ({ authenticationEnabled: true, accountMode: 'password' }),
     isAdminAccountRequired: () => false,
     ApiService: api,
-    isTimeoutError,
+    isUnansweredError,
     failedAttempt
   });
   let wizard;

@@ -20,7 +20,6 @@ import type {
   PostgresConnectionValues
 } from '@components/ui/PostgresConnectionFields.types';
 import ApiService from '@services/api.service';
-import { ApiError } from '@services/apiError';
 import { formatCount } from '@utils/formatters';
 import LoadingSpinner from '@components/common/LoadingSpinner';
 import { getErrorMessage, isUnansweredError } from '@utils/error';
@@ -332,10 +331,7 @@ export function DatabaseImportForm({
         )
       );
     } catch (error: unknown) {
-      const status = error instanceof ApiError ? error.status : null;
-      // The server answered with a refusal, even when its body names no reason.
-      const answered = status !== null && ![502, 503, 504].includes(status);
-      if (answered || !isUnansweredError(error)) {
+      if (!isUnansweredError(error)) {
         showImportFailure({
           message: getErrorMessage(error),
           stageKey: 'initialization.importHistorical.importFailed'

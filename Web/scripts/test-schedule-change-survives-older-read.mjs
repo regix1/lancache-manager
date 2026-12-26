@@ -128,7 +128,7 @@ const mountSchedules = () => {
           'readSchedules'
         ),
         getErrorMessage: (error) => String(error),
-        isTimeoutError: () => false,
+        isUnansweredError: () => false,
         ApiService: {
           getSchedules: held(page.reads),
           setScheduleCustomSchedule: save,

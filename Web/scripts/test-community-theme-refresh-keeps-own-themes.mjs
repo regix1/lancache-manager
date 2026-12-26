@@ -140,7 +140,7 @@ test('refreshing community themes does not overwrite a user theme sharing a comm
           removeItem: (key) => store.removeItem(key)
         },
         getErrorMessage: (error) => (error instanceof Error ? error.message : String(error)),
-        isTimeoutError: () => false,
+        isUnansweredError: () => false,
         uploadBody: make('src/components/features/management/theme/uploadBody.ts', 'uploadBody', {})
       })
     );

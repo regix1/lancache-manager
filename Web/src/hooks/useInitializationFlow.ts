@@ -6,7 +6,7 @@ import { useAuth } from '@contexts/useAuth';
 import { isAdminAccountRequired } from '@utils/adminAccountSetup';
 import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
 import { storage } from '@utils/storage';
-import { isTimeoutError } from '@utils/error';
+import { isUnansweredError } from '@utils/error';
 import { useErrorHandler } from './useErrorHandler';
 import type { SetupStatus, WizardStateUpdate } from '@contexts/SetupStatusContext.types';
 import type { PicsStatus } from '@/types';
@@ -427,7 +427,7 @@ export function useInitializationFlow({
       await refreshSetupStatus();
       return true;
     } catch (error: unknown) {
-      if (isTimeoutError(error)) {
+      if (isUnansweredError(error)) {
         notifyError(t('common.errors.changeNoAnswer'));
       } else {
         notifyError(t('initialization.modal.errors.markCompletedFailed'), error, {

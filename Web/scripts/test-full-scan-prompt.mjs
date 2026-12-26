@@ -1,7 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { quietConsole, stubTimeout } from './component-hooks.mjs';
-import { ApiError, failedWith, isAbortError, isTimeoutError, slot } from './failure-attempt.mjs';
+import {
+  ApiError,
+  failedWith,
+  isAbortError,
+  isTimeoutError,
+  isUnansweredError,
+  slot
+} from './failure-attempt.mjs';
 import { LOST_ANSWERS } from './lost-answers.mjs';
 import {
   bindLifted,
@@ -70,6 +77,7 @@ const mount = (authMode = 'authenticated', getSchedules = undefined) => {
     ApiError,
     isAbortError,
     isTimeoutError,
+    isUnansweredError,
     sessionStore,
     wasModalDismissed: () => sessionStore.getItem('fullScanModalDismissed') === 'true',
     markModalDismissed: () => sessionStore.setItem('fullScanModalDismissed', 'true'),
@@ -326,6 +334,10 @@ const duringAction = async (action) => {
 const conflict = () =>
   new ApiError({ status: 409, kind: 'conflict', body: null, message: 'A run holds the lock' });
 
+/** A refusal that gives no reason: the server answered, so nothing started. */
+const emptyRefusal = () =>
+  new ApiError({ status: 401, kind: 'http', body: null, message: 'HTTP 401' });
+
 for (const action of ['download', 'scan']) {
   test(`the prompt stays open while the ${action} request is out and closes once its run started`, async () => {
     for (const start of [
@@ -353,7 +365,11 @@ for (const action of ['download', 'scan']) {
     const reasons = [
       [conflict(), { title: failed, text: 'A run holds the lock' }],
       [new Error('No route to the server'), { title: failed, text: 'No route to the server' }],
-      [LOST_ANSWERS['the answer took too long'](), { text: 'common.errors.changeNoAnswer' }]
+      [emptyRefusal(), { title: failed, text: 'HTTP 401' }],
+      ...Object.values(LOST_ANSWERS).map((lost) => [
+        lost(),
+        { text: 'common.errors.changeNoAnswer' }
+      ])
     ];
     for (const [error, reason] of reasons) {
       // The schedules are read again after a failure; a refusal needs no read.
@@ -411,6 +427,16 @@ for (const action of ['download', 'scan']) {
     assert.equal(app.errors[0][0], 'management.schedules.runNowFailed');
     assert.equal(app.failure.value, null, 'the reason went into the closed prompt');
     app.unmount();
+  });
+
+  test(`a ${action} that got no answer after the person closed the prompt says so in its popup`, async () => {
+    for (const [name, lost] of Object.entries(LOST_ANSWERS)) {
+      const app = await duringAction(action);
+      app.dismiss();
+      await failAction(app, lost());
+      assert.deepEqual(app.errors, [['common.errors.changeNoAnswer']], name);
+      app.unmount();
+    }
   });
 }
 

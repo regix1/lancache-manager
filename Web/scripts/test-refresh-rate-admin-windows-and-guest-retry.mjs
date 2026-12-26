@@ -31,7 +31,7 @@ const RATES = {
   SLOW: 60000
 };
 const GUEST = { authMode: 'guest', sessionId: 'guest-1', sessionType: 'guest' };
-const { isTimeoutError } = await import(
+const { isUnansweredError } = await import(
   await compileTree('../src/utils/error.ts', { '@/i18n': englishI18n })
 );
 
@@ -105,7 +105,7 @@ const openWindow = async ({ auth, own }) => {
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
       },
       getErrorMessage: (error) => error.message,
-      isTimeoutError,
+      isUnansweredError,
       saveInTurn,
       SAVE_TIMEOUT_MS,
       useSignalR: () => hub,

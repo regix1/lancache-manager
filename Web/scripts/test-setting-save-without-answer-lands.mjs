@@ -2,20 +2,19 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { DESK, DESK_ADDRESS, DESK_ID, group, mountClients, rule } from './clients-page.mjs';
 import { buttonLabeled, elementsIn, textsIn } from './component-tree.mjs';
-import { failedAttempt, isTimeoutError } from './failure-attempt.mjs';
+import { failedAttempt, isUnansweredError } from './failure-attempt.mjs';
 import { mountSection } from './log-sources-section.mjs';
 import { deferred } from './login-hook-drivers.mjs';
+import { LOST_ANSWERS } from './lost-answers.mjs';
 import { ordersOf } from './transpile-module.mjs';
 
 /**
  * A settings save whose answer never came may still be stored. Once the page shows the stored
- * change, the failure text leaves, whether the change showed before the time ran out or after it. A
+ * change, the failure text leaves, whether the change showed before the answer was lost or after it. A
  * refused save keeps its text, and so does an unanswered one while nothing changed.
  */
 
-const NO_ANSWER = 'The operation timed out.';
-const noAnswer = () => new DOMException(NO_ANSWER, 'TimeoutError');
-const TIME_OUT = 'the answer runs out of time';
+const noAnswer = LOST_ANSWERS['the answer took too long'];
 const STORED = 'the stored change shows';
 
 /** The hostname pane with another resolver typed and its save on the way. */
@@ -77,7 +76,7 @@ const savingCacheSize = async () => {
     },
     getChangeErrorMessage: (error) => error.message,
     failedAttempt,
-    isTimeoutError
+    isUnansweredError
   });
   await section.settle();
   await section.answer(section.reads, []);
@@ -118,16 +117,18 @@ const SAVES = { 'hostname lookup': savingHostnames, 'cache size of a log source'
 for (const [name, saving] of Object.entries(SAVES)) {
   test(`${name}: the failure of a save without an answer leaves once the stored change shows`, async () => {
     const left = [];
-    for (const order of ordersOf([TIME_OUT, STORED])) {
-      const save = await saving();
-      for (const step of order) {
-        if (step === TIME_OUT) await save.fail(noAnswer());
-        else await save.store();
-        if (step === TIME_OUT && step === order[0])
-          assert.ok(save.failure(), 'a save without an answer says nothing');
+    for (const [lost, failure] of Object.entries(LOST_ANSWERS)) {
+      for (const order of ordersOf([lost, STORED])) {
+        const save = await saving();
+        for (const step of order) {
+          if (step === lost) await save.fail(failure());
+          else await save.store();
+          if (step === lost && step === order[0])
+            assert.ok(save.failure(), 'a save without an answer says nothing');
+        }
+        if (save.failure()) left.push(order.join(', '));
+        save.unmount?.();
       }
-      if (save.failure()) left.push(order.join(', '));
-      save.unmount?.();
     }
     assert.deepEqual(left, [], `the failure stays after: ${left.join('; ')}`);
   });

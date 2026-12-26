@@ -21,6 +21,32 @@ export const {
 );
 
 /**
+ * The shipped `ApiService` with `i18nUrl` as its `@/i18n`. With the same `i18nUrl` it throws the
+ * same `ApiError` class that the shipped error helpers know. The service icons are drawings, the
+ * interaction tracker listens to DOM events and the antiforgery header reads a page cookie, so
+ * stand-ins take their place.
+ */
+export const loadApiService = async (i18nUrl) => {
+  const { default: ApiService } = await import(
+    await compileTree('../src/services/api.service.ts', {
+      ...Object.fromEntries(
+        ['SteamIcon', 'EpicIcon', 'BlizzardIcon', 'RiotIcon', 'XboxIcon'].map((name) => [
+          `@components/ui/${name}`,
+          moduleUrl(`export const ${name} = () => null;`)
+        ])
+      ),
+      '@/i18n': i18nUrl,
+      '../utils/userInteractionTracker': moduleUrl(
+        'export const hasRecentUserInteraction = () => false;'
+      ),
+      '../utils/antiforgery': moduleUrl('export const antiforgeryHeaders = () => ({});'),
+      '@services/auth.service': moduleUrl('export default { sessionId: null };')
+    })
+  );
+  return ApiService;
+};
+
+/**
  * Stand-ins for the upgrade fields read by a lifted `loadConfig`. Returns fresh refs on each call
  * so repeated runs do not share state that changes.
  */

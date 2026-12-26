@@ -111,7 +111,7 @@ const mountImporter = (themeService, { onThemeImported = () => undefined } = {})
         removeItem: (key) => store.removeItem(key)
       },
       getErrorMessage: (error) => (error instanceof Error ? error.message : String(error)),
-      isTimeoutError: () => false,
+      isUnansweredError: () => false,
       uploadBody: make('src/components/features/management/theme/uploadBody.ts', 'uploadBody', {})
     })
   );

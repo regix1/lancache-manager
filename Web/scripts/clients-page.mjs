@@ -7,7 +7,6 @@ import {
   changeFailure,
   failedAttempt,
   failedWith,
-  isTimeoutError,
   isUnansweredError
 } from './failure-attempt.mjs';
 import { compileTree, inert, make } from './transpile-module.mjs';
@@ -96,7 +95,6 @@ const sharedReal = {
   noAutofill: {},
   changeFailure,
   getErrorMessage: (error) => error.message,
-  isTimeoutError,
   isUnansweredError,
   ApiError,
   sameStoredValue,

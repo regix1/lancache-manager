@@ -231,8 +231,8 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                         EvictionScanRunOutcome ended = outcome!;
                         // A keyed refusal carries its own stage key and context; an exception's text
                         // or the Rust child's error text is not a key, so the run ends on the failed
-                        // key and the text rides as its detail.
-                        string? failureText = ended.FailureReason is null
+                        // key and the text rides as its detail. A skipped run ends on its own key.
+                        string? failureText = !ended.Skipped && ended.FailureReason is null
                             && ended.Error is { } text && EndingStageKey(text) == ScanFailedStageKey
                             ? text
                             : null;
@@ -500,10 +500,10 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
             // already ended by the time the listener runs. That holds a person's own scan too: it shows
             // a waiting card and starts by itself once downloads end.
 
-            // No error text: the card prints this field verbatim in preference to any
-            // translation key, so the gate's English would tell the reader to try again for a
-            // run the schedule holds and runs once downloads stop, and a key would show as the key.
-            return new EvictionScanRunOutcome(Success: false, Error: null, Skipped: true);
+            // The row ends on the key of the sentence its waiting card shows, so Schedule History says
+            // why in the reader's own language. The gate's own text asks to try again, but the schedule
+            // holds this run and starts it once downloads stop.
+            return new EvictionScanRunOutcome(Success: false, Error: "management.sections.data.runEvictionScanWaitsForDownload", Skipped: true);
         }
 
         // Execution-time capability revalidation prevents a waiting scan from running after
@@ -1797,14 +1797,14 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                     return _notifications.NotifyAllAsync(SignalREvents.EvictionScanComplete, new EvictionScanComplete(
                         Success: true,
                         OperationId: operationId,
-                        // The generic skip key and no text: the only run outcome that sets Skipped is
+                        // The generic skip key and no error: the only run outcome that sets Skipped is
                         // the download refusal, and the schedule holds that run on a waiting card that
-                        // says why in the reader's language, which the card keeps for this key.
+                        // says why in the reader's language. The card keeps that sentence only while
+                        // this event names no error; the row carries the reason for Schedule History.
                         StageKey: "signalr.generic.skipped",
                         Processed: 0,
                         Evicted: 0,
                         UnEvicted: 0,
-                        Error: terminal.Error,
                         Context: context,
                         Skipped: true));
                 }

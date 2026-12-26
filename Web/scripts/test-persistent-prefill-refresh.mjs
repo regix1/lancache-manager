@@ -185,7 +185,7 @@ const runSavedService = ({ request, notifications, pending, order }) =>
     markStarting: (key) => pending.add(key),
     clearPending: (key) => pending.delete(key),
     notifyError: (message, error) => notifications.push({ message, error }),
-    isTimeoutError: () => false,
+    isUnansweredError: () => false,
     SCHEDULED_PREFILL_PLATFORM_TO_SERVICE_KEY,
     t: (key, options) => (options ? `${key}(${options.service})` : key)
   });

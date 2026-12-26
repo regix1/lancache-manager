@@ -1,7 +1,8 @@
 //! A preloaded library that refuses to open the file named by `LANCACHE_TEST_DENY_PATH`, shared by the
 //! tests of a log file the app may not read. It can also rotate logs under a running program: the first
 //! time the file named by `LANCACHE_TEST_RENAME_AFTER_READ` was read to its end, it does the renames in
-//! `LANCACHE_TEST_RENAMES`, a list of old and new paths with one path on each line. The status of the file
+//! `LANCACHE_TEST_RENAMES`, a list of old and new paths with one path on each line. It does the same renames
+//! the first time a file was renamed onto the path in `LANCACHE_TEST_RENAME_AFTER_REPLACE`. The status of the file
 //! named by `LANCACHE_TEST_STATUS_ERROR_PATH` cannot be read (EIO), as on a network share that fails for one
 //! file, while its folder still lists it.
 
@@ -63,15 +64,7 @@ int statx(int dirfd, const char *pathname, int flags, unsigned int mask, struct 
     return next(dirfd, pathname, flags, mask, buf);
 }
 
-static void rename_after_read(int fd) {
-    static int renamed;
-    const char *path = getenv("LANCACHE_TEST_RENAME_AFTER_READ");
-    struct stat named, opened;
-    if (path == NULL || stat(path, &named) != 0 || fstat(fd, &opened) != 0 ||
-        named.st_dev != opened.st_dev || named.st_ino != opened.st_ino ||
-        __sync_lock_test_and_set(&renamed, 1)) {
-        return;
-    }
+static void do_renames(void) {
     char *paths = strdup(getenv("LANCACHE_TEST_RENAMES"));
     char *rest = paths;
     char *from;
@@ -82,6 +75,30 @@ static void rename_after_read(int fd) {
         }
     }
     free(paths);
+}
+
+static void rename_after_read(int fd) {
+    static int renamed;
+    const char *path = getenv("LANCACHE_TEST_RENAME_AFTER_READ");
+    struct stat named, opened;
+    if (path == NULL || stat(path, &named) != 0 || fstat(fd, &opened) != 0 ||
+        named.st_dev != opened.st_dev || named.st_ino != opened.st_ino ||
+        __sync_lock_test_and_set(&renamed, 1)) {
+        return;
+    }
+    do_renames();
+}
+
+int rename(const char *from, const char *to) {
+    static int renamed;
+    const char *path = getenv("LANCACHE_TEST_RENAME_AFTER_REPLACE");
+    int (*next)(const char *, const char *) = dlsym(RTLD_NEXT, "rename");
+    int result = next(from, to);
+    if (result == 0 && path != NULL && strcmp(to, path) == 0 &&
+        !__sync_lock_test_and_set(&renamed, 1)) {
+        do_renames();
+    }
+    return result;
 }
 
 ssize_t read(int fd, void *buf, size_t count) {

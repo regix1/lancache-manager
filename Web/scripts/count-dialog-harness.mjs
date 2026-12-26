@@ -175,7 +175,7 @@ const apiErrorUrl = await compileToUrl('../src/services/apiError.ts', {
   '@/i18n': i18nUrl
 });
 export const { ApiError } = await import(apiErrorUrl);
-const { getChangeErrorMessage, getErrorMessage, isTimeoutError } = await import(
+const { getChangeErrorMessage, getErrorMessage, isUnansweredError } = await import(
   await compileToUrl('../src/utils/error.ts', {
     '@/i18n': i18nUrl,
     '../services/apiError': apiErrorUrl
@@ -324,7 +324,7 @@ export const createDialogHarness = (
       pollCountRef,
       COUNT_POLL_INTERVAL_MS: 60_000,
       COUNT_CANCEL_RETRY_MS: cancelRetryMs,
-      isTimeoutError,
+      isUnansweredError,
       notifyError,
       t
     })();

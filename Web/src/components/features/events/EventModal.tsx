@@ -17,7 +17,7 @@ import { formatTimestamp, type TimestampSettings } from '@utils/dateTimeFormat';
 import { getEventColorVar } from '@utils/eventColors';
 import DateTimePicker from '@components/common/DateTimePicker';
 import ApiService from '@services/api.service';
-import { changeFailure, getErrorMessage, isTimeoutError, isUnansweredError } from '@utils/error';
+import { changeFailure, getErrorMessage, isUnansweredError } from '@utils/error';
 import {
   failedAttempt,
   failedWith,
@@ -269,7 +269,7 @@ const EventModal: React.FC<EventModalProps> = ({
         setError(null);
       } catch (err) {
         if (sentCreate && isUnansweredError(err)) unansweredCreatesRef.current.push(sentCreate);
-        if (isTimeoutError(err)) {
+        if (isUnansweredError(err)) {
           setErrorTitle(undefined);
           setError(failedAttempt(t('common.errors.changeNoAnswer')));
         } else {

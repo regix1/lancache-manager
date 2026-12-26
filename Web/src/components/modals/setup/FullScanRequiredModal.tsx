@@ -8,7 +8,7 @@ import { ModalScrollLayout } from '@components/ui/ModalScrollLayout';
 import { DisabledActionGate } from '@components/features/management/DisabledActionGate';
 import { useMockMode } from '@contexts/useMockMode';
 import { useTranslation } from 'react-i18next';
-import type { FailureAttempt } from '@utils/failureAttempt';
+import type { ChangeFailure } from '@utils/failureAttempt';
 import { formatCount } from '@utils/formatters';
 import '@components/features/management/managementSectionContent.css';
 
@@ -24,7 +24,7 @@ interface FullScanRequiredModalProps {
   isDownloading?: boolean;
   isStartingScan?: boolean;
   /** Why the last click started nothing. The two choices are the way to try again. */
-  failure?: (FailureAttempt & { title?: string }) | null;
+  failure?: ChangeFailure | null;
 }
 
 export const FullScanRequiredModal: React.FC<FullScanRequiredModalProps> = ({

@@ -52,7 +52,7 @@ import {
   changeFailure,
   getChangeErrorMessage,
   getErrorMessage,
-  isTimeoutError
+  isUnansweredError
 } from '@utils/error';
 import { failedWith, type ChangeFailure } from '@utils/failureAttempt';
 import { parseUtcDate } from '@utils/timezone';
@@ -353,7 +353,7 @@ function ServicePrefillPanel({
   // Save prefill defaults to API. The endpoint refuses guests and user-role accounts, so their
   // choice stays local and still applies to this session's runs. A failed admin save shows an
   // error, and the pick's hold reads the stored value back onto the control at once. A save that
-  // ran out of time is not a refusal: the server takes no request token, so it may still store it.
+  // got no answer is not a refusal: the server takes no request token, so it may still store it.
   const savePrefillDefaults = useCallback(
     async (changes: Partial<PrefillDefaults>): Promise<SaveAnswer> => {
       if (!isAdmin || sessionType === 'user') return 'saved';
@@ -361,7 +361,7 @@ function ServicePrefillPanel({
         await ApiService.updatePrefillDefaults(changes);
         return 'saved';
       } catch (err) {
-        if (isTimeoutError(err)) {
+        if (isUnansweredError(err)) {
           notifyError(t('common.errors.changeNoAnswer'));
           return 'noAnswer';
         }
@@ -1126,7 +1126,7 @@ function ServicePrefillPanel({
       const inPicker = gamesKeyRef.current === key && showGameSelectionRef.current;
       const title = t('prefill.errors.clearAllFromCacheFailed');
       if (inPicker) setClearCacheError(failedWith(changeFailure(title, err)));
-      if (isTimeoutError(err)) {
+      if (isUnansweredError(err)) {
         notifyError(t('common.errors.changeNoAnswer'), undefined, { silent: inPicker });
       } else {
         notifyError(title, err, {
@@ -1303,7 +1303,7 @@ function ServicePrefillPanel({
       }
       // One notice: the popup for an admin, the log line for a guest, who has no notification bar. A container
       // Docker did not remove comes back as the key of that failure; the session stays listed for a retry.
-      if (isTimeoutError(err) || (err instanceof ApiError && err.body?.stageKey)) {
+      if (isUnansweredError(err) || (err instanceof ApiError && err.body?.stageKey)) {
         if (isAdmin) notifyError(getChangeErrorMessage(err));
         else addLog('error', getChangeErrorMessage(err));
       } else if (isAdmin) notifyError(t('prefill.errors.endSessionFailed'), err);
@@ -1395,7 +1395,7 @@ function ServicePrefillPanel({
         if (gamesKeyRef.current !== key || saveSelectionRequestRef.current !== saveId) return;
         addLog(
           'error',
-          isTimeoutError(err)
+          isUnansweredError(err)
             ? t('common.errors.changeNoAnswer')
             : t('prefill.log.failedSaveSelection')
         );

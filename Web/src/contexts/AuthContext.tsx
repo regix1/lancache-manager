@@ -496,14 +496,12 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
         startGuestSession,
         logout,
         refreshAuth,
-        setAuthMode,
         prefillEnabled,
         steamPrefillEnabled,
         epicPrefillEnabled,
         battlenetPrefillEnabled,
         riotPrefillEnabled,
-        xboxPrefillEnabled,
-        isBanned: false
+        xboxPrefillEnabled
       }}
     >
       {children}

@@ -1506,7 +1506,10 @@ fn remove_service_from_logs(
             match fs::remove_file(&log_file.path) {
                 Ok(()) => {
                     deleted_files += 1;
-                    deleted_identities.extend(identity.ok());
+                    if let Ok((identity, len)) = identity {
+                        log_purge::note_deleted_log(&log_file.path, &identity, len);
+                        deleted_identities.push((identity, len));
+                    }
                     total_lines_processed += lines_in_file;
                     total_lines_removed += lines_in_file;
                     eprintln!(
@@ -3452,6 +3455,69 @@ mod tests {
             })
             .expect("a record for the twin");
         assert_eq!(twin["deleted"], true);
+    }
+
+    /// The host copies what nginx wrote into a deleted log behind the length noted here, also when
+    /// this program never gets to write its result.
+    #[test]
+    fn remove_service_notes_each_log_as_soon_as_it_is_deleted() {
+        let _env = PUBLICATION_ENV
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let directory = tempfile::tempdir().expect("create fixture directory");
+        let current = directory.path().join("steam-access.log");
+        let rotated = directory.path().join("steam-access.log.1");
+        fs::write(&current, b"s2\ns3\n").expect("write");
+        fs::write(&rotated, b"s1\n").expect("write");
+        // logrotate's compressed copy, which nginx never writes to.
+        fs::write(directory.path().join("steam-access.log.1.gz"), b"partial").expect("write");
+        // A full disk cut an earlier note off, so it has no line end.
+        let notes = directory.path().join("result.json.replaced");
+        fs::write(&notes, b"\n{\"targetPath\":\"cut").expect("write");
+        // Nothing can be written over a folder, so no result is left.
+        let result_path = directory.path().join("result.json");
+        fs::create_dir(&result_path).expect("create folder at the result path");
+        let check_path = directory.path().join("check.json");
+        let files: Vec<serde_json::Value> = [&rotated, &current]
+            .iter()
+            .map(|path| {
+                let identity = log_purge::file_identity(path).expect("read identity");
+                serde_json::json!({ "targetPath": path, "originalIdentity": identity })
+            })
+            .collect();
+        fs::write(
+            &check_path,
+            serde_json::json!({ "valid": true, "files": files }).to_string(),
+        )
+        .expect("write check");
+        std::env::set_var("LANCACHE_LOG_CHECK", &check_path);
+        std::env::set_var("LANCACHE_LOG_RESULT", &result_path);
+        let removal = remove_service_from_logs(
+            directory.path().to_str().expect("UTF-8 fixture path"),
+            "steam",
+            &directory.path().join("progress.json"),
+            &ProgressReporter::new(false),
+            None,
+            None,
+            None,
+        );
+        std::env::remove_var("LANCACHE_LOG_CHECK");
+        std::env::remove_var("LANCACHE_LOG_RESULT");
+
+        assert!(removal.is_err(), "the removal wrote a result");
+        assert!(!current.exists() && !rotated.exists());
+        let noted: Vec<(PathBuf, u64)> = fs::read_to_string(&notes)
+            .expect("read the notes")
+            .lines()
+            .filter_map(|note| serde_json::from_str::<serde_json::Value>(note).ok())
+            .map(|note| {
+                (
+                    PathBuf::from(note["targetPath"].as_str().expect("path in a note")),
+                    note["readBytes"].as_u64().expect("length in a note"),
+                )
+            })
+            .collect();
+        assert_eq!(noted, [(rotated, 3), (current, 6)]);
     }
 
     #[test]

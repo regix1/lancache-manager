@@ -230,7 +230,8 @@ public class ServiceScheduleRegistry : IServiceScheduleRegistry
         if (_configurableServiceNames.TryGetValue(serviceKey, out var key)) serviceKey = key;
         // The loop's error is exception text: a failed run ends on the generic failed key and keeps the text as its
         // detail; a stopped one ends on the tracker's canceled key. A refusal that named its reason ends on that key
-        // with its values instead, so every reader words it in its own language and no server text is sent on.
+        // with its values instead, so every reader words it in its own language and no server text is sent on. A
+        // skipped run that named its reason ends on that key too.
         var failureKey = reason is { } keyed ? keyed.StageKey : "signalr.generic.failed";
         void RecordFailure(OperationInfo run)
         {
@@ -243,7 +244,7 @@ public class ServiceScheduleRegistry : IServiceScheduleRegistry
             var failed = error is not null && !canceled;
             if (!kept && operation?.Status == OperationStatus.Queued && operationId == notice.PendingId)
                 _tracker.CompleteOperation(operationId, error is null && !canceled,
-                    failed ? failureKey : null, canceled, error is null && !canceled,
+                    failed ? failureKey : canceled ? null : reason?.StageKey, canceled, error is null && !canceled,
                     onCompleting: run =>
                     {
                         if (failed) RecordFailure(run);

@@ -34,7 +34,12 @@ import { FAILED_TO_REMOVE_GAME_I18N_KEY } from '@contexts/notifications/constant
 import { labelService } from '@contexts/notifications/detailMessageFormatters';
 import type { StageContext } from '@contexts/notifications/types';
 import { useErrorHandler } from '@/hooks/useErrorHandler';
-import { getChangeErrorMessage, getErrorMessage, isAbortError, isTimeoutError } from '@utils/error';
+import {
+  getChangeErrorMessage,
+  getErrorMessage,
+  isAbortError,
+  isUnansweredError
+} from '@utils/error';
 import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
 import { ApiError } from '@services/apiError';
 import { useSignalR } from '@contexts/SignalRContext/useSignalR';
@@ -554,25 +559,26 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
   });
 
   useEffect(() => {
-    // A read still out holds the rows from before the reset, so the reset moves the read counter
-    // first and that answer is dropped. The dropped read can no longer clear the section's failure,
-    // so the reset clears it.
-    const handleDatabaseResetComplete = (event: DatabaseResetCompleteEvent) => {
-      if (!event.success) return;
-      cachedDetectionRequestRef.current += 1;
-      clearCachedDetectionSnapshot();
-      setLoadError(null);
-      refreshSetupStatus();
-    };
-
-    // A reset can fail after its delete was committed, so the list is read again rather than kept or
-    // emptied, and only when the reset named a table it shows.
-    const handleDatabaseResetProgress = (event: DatabaseResetProgressEvent) => {
-      if (mockMode || !failedResetIncludes(event, SHOWN_TABLES)) return;
+    const readAfterReset = () => {
+      if (mockMode) return;
       void syncCachedDetection('Failed to refresh cached results after a database reset', {
         changedAt: performance.now(),
         onError: (error) => setLoadError(getErrorMessage(error))
       });
+    };
+
+    // A finished reset does not say which tables it cleared, so the list is read again rather than
+    // kept or emptied. The answer of a read sent before the reset is dropped.
+    const handleDatabaseResetComplete = (event: DatabaseResetCompleteEvent) => {
+      if (!event.success) return;
+      readAfterReset();
+      refreshSetupStatus();
+    };
+
+    // A reset can fail after its delete was committed. It names its tables, so the list is read again
+    // only when it shows one of them.
+    const handleDatabaseResetProgress = (event: DatabaseResetProgressEvent) => {
+      if (failedResetIncludes(event, SHOWN_TABLES)) readAfterReset();
     };
 
     const handleLogProcessingComplete = (event: LogProcessingCompleteEvent) => {
@@ -588,7 +594,7 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
       off('DatabaseResetProgress', handleDatabaseResetProgress);
       off('LogProcessingComplete', handleLogProcessingComplete);
     };
-  }, [on, off, refreshSetupStatus, mockMode, syncCachedDetection, clearCachedDetectionSnapshot]);
+  }, [on, off, refreshSetupStatus, mockMode, syncCachedDetection]);
 
   // Reloads results whoever started the scan: this page, a schedule or another browser tab.
   useEffect(() => {
@@ -685,8 +691,8 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
         // the GameDetectionComplete listener reloads the results.
         await ApiService.startGameCacheDetection(forceRefresh);
       } catch (err: unknown) {
-        // With no answer in time the scan may still have started, so the notice does not say it failed.
-        if (isTimeoutError(err)) notifyError(t('common.errors.changeNoAnswer'));
+        // With no answer the scan may still have started, so the notice does not say it failed.
+        if (isUnansweredError(err)) notifyError(t('common.errors.changeNoAnswer'));
         else if (!isAbortError(err))
           notifyError(t('management.gameDetection.errors.startFailed'), err);
       } finally {
@@ -998,7 +1004,7 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
           )
         )
         .catch((err: unknown) => {
-          if (isTimeoutError(err)) notifyError(t('common.errors.changeNoAnswer'));
+          if (isUnansweredError(err)) notifyError(t('common.errors.changeNoAnswer'));
           else notifyError(t('common.notifications.cancelOperationFailed'), err);
         });
     };

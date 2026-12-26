@@ -42,7 +42,7 @@ import ApiService, {
 } from '@services/api.service';
 import type { PrefillSessionStatus } from '@/types/operations';
 import { GAME_SERVICES, type GameServiceId } from '@/types/gameService';
-import { changeFailure, getErrorMessage, isTimeoutError } from '@utils/error';
+import { changeFailure, getErrorMessage, isUnansweredError } from '@utils/error';
 import { failedWith, type ChangeFailure } from '@utils/failureAttempt';
 import { translateStageKeyMessage } from '@utils/stageKeyMessage';
 import { formatBytes } from '@utils/formatters';
@@ -1298,7 +1298,7 @@ const PrefillSessionsSection: React.FC<PrefillSessionsSectionProps> = ({
       await ApiService.terminatePrefillSession(sessionId, 'Terminated by admin');
       onSuccess(t('management.prefillSessions.actions.terminateSession'));
     } catch (error: unknown) {
-      if (isTimeoutError(error)) onError(t('common.errors.changeNoAnswer'));
+      if (isUnansweredError(error)) onError(t('common.errors.changeNoAnswer'));
       else onError(t('management.prefillSessions.errors.terminateSession'), error);
     } finally {
       await loadSessions();

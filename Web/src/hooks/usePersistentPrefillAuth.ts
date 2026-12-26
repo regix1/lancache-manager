@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import ApiService, { type PersistentSessionConflictInfo } from '@services/api.service';
 import { ApiError } from '@services/apiError';
-import { getErrorMessage, isAbortError, isTimeoutError } from '@utils/error';
+import { getErrorMessage, isAbortError, isUnansweredError } from '@utils/error';
 import { createUuid } from '@utils/uuid';
 import { splitLoginKey } from '@components/features/prefill/persistentPrefillConstants';
 import type { LoginKey } from '@components/features/prefill/persistentPrefillTypes';
@@ -605,12 +605,12 @@ export function usePersistentPrefillAuth({
     }
     // A newer attempt, stop, or logout moved the epoch before this cancel settled; leave it alone.
     if (getPersistentLoginEpoch(loginKey) !== cancelVersion) return true;
-    // A refusal the server named carries its reason, a cancel without an answer in time may still land, and any other did not.
+    // A refusal the server named carries its reason, a cancel without an answer may still land, and any other did not.
     if (!ended) {
       updatePersistentLoginState(loginKey, (current) => ({
         ...current,
         error: {
-          text: isTimeoutError(refusal)
+          text: isUnansweredError(refusal)
             ? t('common.errors.changeNoAnswer')
             : refusal instanceof ApiError && refusal.body?.stageKey
               ? getErrorMessage(refusal)

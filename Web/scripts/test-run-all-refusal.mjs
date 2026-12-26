@@ -156,7 +156,7 @@ test('a failed interval change refetches the schedules and raises one titled pop
         setScheduleRunOnStartup: async () => calls.push(['runOnStartup'])
       },
       fetchSchedules: async () => calls.push(['refresh']),
-      isTimeoutError: () => false,
+      isUnansweredError: () => false,
       notifyError: (message, error) => errors.push({ message, error }),
       t: (key, options) => (options ? `${key}(${options.service})` : key)
     }

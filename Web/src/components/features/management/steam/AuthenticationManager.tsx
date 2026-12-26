@@ -3,7 +3,13 @@ import { useTranslation } from 'react-i18next';
 import { Key, Lock, Unlock, Eye } from 'lucide-react';
 import authService, { isAccountHolder } from '@services/auth.service';
 import { requiresApiKey, usesOidc } from '@utils/accountMode';
-import { signInMode, signInServices, signInTextKey, type LoginService } from '@utils/loginService';
+import {
+  signInByEnter,
+  signInMode,
+  signInServices,
+  signInTextKey,
+  type LoginService
+} from '@utils/loginService';
 import ApiService from '@services/api.service';
 import { Button } from '@components/ui/Button';
 import { Alert } from '@components/ui/Alert';
@@ -20,7 +26,7 @@ import { useAuth } from '@contexts/useAuth';
 import { useMockMode } from '@contexts/useMockMode';
 import { DisabledActionGate } from '@components/features/management/DisabledActionGate';
 import { formatSessionTimeRemaining } from '@utils/timeFormatters';
-import { getChangeErrorMessage, getErrorMessage, isTimeoutError } from '@utils/error';
+import { getChangeErrorMessage, getErrorMessage, isUnansweredError } from '@utils/error';
 import { LONG_CHANGE_TIMEOUT_MS } from '@utils/saveQueue';
 import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
 import { useHeldValue } from '@hooks/useHeldValue';
@@ -293,7 +299,7 @@ const AuthenticationManager: React.FC<AuthenticationManagerProps> = ({ onError, 
       // just pressed, and the dialog stays open to carry it.
       setRegenerateError(failedAttempt(getChangeErrorMessage(error)));
       // A key that did change ended this session, so the state is read again.
-      if (isTimeoutError(error)) void refreshAuth();
+      if (isUnansweredError(error)) void refreshAuth();
     } finally {
       setRegenerating(false);
     }
@@ -526,7 +532,7 @@ const AuthenticationManager: React.FC<AuthenticationManagerProps> = ({ onError, 
             username={accountUsername}
             password={password}
             onChange={handleCredentialChange}
-            onSubmit={handleAuthenticate}
+            onSubmit={() => signInByEnter(services, startService, handleAuthenticate)}
             apiKeyPlaceholder={t('auth.form.placeholder')}
           />
 

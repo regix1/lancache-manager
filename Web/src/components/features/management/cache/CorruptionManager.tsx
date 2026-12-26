@@ -40,7 +40,7 @@ import { DiskObjectActionGate } from '@components/features/management/DiskObject
 import { NginxReopenActionGate } from '@components/features/management/NginxReopenActionGate';
 import { useErrorHandler, useNotifySuccess } from '@/hooks/useErrorHandler';
 import { useHeldValue } from '@hooks/useHeldValue';
-import { changeFailure, getErrorMessage, isTimeoutError } from '@utils/error';
+import { changeFailure, getErrorMessage, isUnansweredError } from '@utils/error';
 import { failedWith, type ChangeFailure } from '@utils/failureAttempt';
 import { formatServiceLabel } from '@utils/serviceDisplayName';
 import { formatCount } from '@utils/formatters';
@@ -856,7 +856,7 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
           scanRequestInFlightRef.current = false;
         });
       } catch (error: unknown) {
-        if (isTimeoutError(error)) {
+        if (isUnansweredError(error)) {
           notifyError(t('common.errors.changeNoAnswer'));
         } else {
           // This route answers the same 400 for a refused scan and for a fleet with unusable
@@ -1181,7 +1181,7 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
       });
       if (pendingServiceRemovalRef.current === service) {
         setServiceRemovalError(failedWith(changeFailure(title, error)));
-      } else if (isTimeoutError(error)) {
+      } else if (isUnansweredError(error)) {
         notifyError(serviceRemovalTitle, t('common.errors.changeNoAnswer'));
       } else {
         notifyError(title, error, {
@@ -1234,7 +1234,7 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
       const title = t('management.corruption.errors.removeAllCorrupted');
       if (pendingRemoveAllRef.current) {
         setRemoveAllError(failedWith(changeFailure(title, error)));
-      } else if (isTimeoutError(error)) {
+      } else if (isUnansweredError(error)) {
         notifyError(removeAllTitle, t('common.errors.changeNoAnswer'));
       } else {
         notifyError(title, error, {
@@ -1261,7 +1261,7 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
       const title = t('management.corruption.errors.removeAllCorrupted');
       if (pendingRemoveSelectedRef.current) {
         setRemoveSelectedError(failedWith(changeFailure(title, error)));
-      } else if (isTimeoutError(error)) {
+      } else if (isUnansweredError(error)) {
         notifyError(removeSelectedTitle, t('common.errors.changeNoAnswer'));
       } else {
         notifyError(title, error, {

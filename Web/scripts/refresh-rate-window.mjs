@@ -3,7 +3,7 @@ import { eventHub, hookStore, turn } from './component-hooks.mjs';
 import { featureTree, inert } from './component-tree.mjs';
 import { authModule, compileToUrl, compileTree, englishI18n } from './transpile-module.mjs';
 
-const { isTimeoutError } = await import(
+const { isUnansweredError } = await import(
   await compileTree('../src/utils/error.ts', { '@/i18n': englishI18n })
 );
 
@@ -84,7 +84,7 @@ export const mountWindow = async ({ auth, own, server }) => {
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
       },
       getErrorMessage: (error) => error.message,
-      isTimeoutError,
+      isUnansweredError,
       saveInTurn,
       SAVE_TIMEOUT_MS,
       useSignalR: () => hub,

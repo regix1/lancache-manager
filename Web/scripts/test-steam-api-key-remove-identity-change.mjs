@@ -3,7 +3,7 @@ import test from 'node:test';
 import React from 'react';
 import { hookStore, turn } from './component-hooks.mjs';
 import { elementsIn, withStubs } from './component-tree.mjs';
-import { isTimeoutError } from './failure-attempt.mjs';
+import { isUnansweredError } from './failure-attempt.mjs';
 import { make } from './transpile-module.mjs';
 
 /**
@@ -86,7 +86,7 @@ test('confirmRemoveApiKey clears its running notification when identity changes 
       handleResponse: async () => undefined
     },
     getErrorMessage: (err) => String(err),
-    isTimeoutError
+    isUnansweredError
   });
 
   const render = () => draw(() => SteamWebApiStatus({}));
@@ -197,7 +197,7 @@ test('confirmRemoveApiKey reports changeNoAnswer without an error line on timeou
       handleResponse: async () => undefined
     },
     getErrorMessage: (err) => String(err),
-    isTimeoutError
+    isUnansweredError
   });
 
   const render = () => draw(() => SteamWebApiStatus({}));

@@ -19,7 +19,12 @@ import { useSignalR } from '@contexts/SignalRContext/useSignalR';
 import { useMockMode } from '@contexts/useMockMode';
 import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
 import { useSelectionSet } from '@hooks/useSelectionSet';
-import { getChangeErrorMessage, getErrorMessage, isAbortError, isTimeoutError } from '@utils/error';
+import {
+  getChangeErrorMessage,
+  getErrorMessage,
+  isAbortError,
+  isUnansweredError
+} from '@utils/error';
 import { saveInTurn, unfinishedSave } from '@utils/saveQueue';
 import VerdictCard from './VerdictCard';
 import ServiceResultsList from './ServiceResultsList';
@@ -369,7 +374,7 @@ const StatusCheckSection: React.FC = () => {
     } catch (error) {
       // A 409 means a sweep is already running elsewhere: show it, or its result if it has finished.
       const conflict = error instanceof ApiError && error.kind === 'conflict';
-      const stageKey = isTimeoutError(error)
+      const stageKey = isUnansweredError(error)
         ? 'common.errors.changeNoAnswer'
         : `${keys}.sweepFailed`;
       const finishedAtRead = lastFinishedOperationRef.current;
@@ -420,7 +425,7 @@ const StatusCheckSection: React.FC = () => {
       }
     } catch (error) {
       // With no answer the stop may never have arrived, so Cancel goes idle and can be sent again.
-      const unanswered = isTimeoutError(error);
+      const unanswered = isUnansweredError(error);
       endCancel();
       // The tracker no longer holds the run, so it has ended: read its outcome, as above.
       if (error instanceof ApiError && error.status === 404) {
@@ -496,7 +501,7 @@ const StatusCheckSection: React.FC = () => {
           return 'saved';
         } catch (error) {
           failure = error;
-          return isTimeoutError(error) ? 'noAnswer' : 'failed';
+          return isUnansweredError(error) ? 'noAnswer' : 'failed';
         }
       });
       // A newer pick owns the shown mode, the error text and the check.
@@ -616,7 +621,7 @@ const StatusCheckSection: React.FC = () => {
     } catch (error) {
       setRefreshError({
         text: getChangeErrorMessage(error),
-        unanswered: isTimeoutError(error) ? { fetchedAtUtc } : null
+        unanswered: isUnansweredError(error) ? { fetchedAtUtc } : null
       });
     } finally {
       setRefreshingDomains(false);

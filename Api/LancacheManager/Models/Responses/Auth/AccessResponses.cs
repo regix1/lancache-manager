@@ -43,8 +43,13 @@ public sealed class OidcSetupRequest
     public string Authority { get; set; } = string.Empty;
     public string ClientId { get; set; } = string.Empty;
     public string ClientSecret { get; set; } = string.Empty;
-    public string DisplayName { get; set; } = "OpenID Connect";
-    public List<string> AllowedSubjects { get; set; } = [];
+    /// <summary>Left out, the stored name stays; empty, the service's own name is used.</summary>
+    public string? DisplayName { get; set; }
+    /// <summary>
+    /// The account IDs allowed to sign in. Left out, the stored list stays while the issuer is the
+    /// same; an empty list allows only the owner.
+    /// </summary>
+    public List<string>? AllowedSubjects { get; set; }
 }
 
 public sealed class AccessSetupResponse
@@ -96,8 +101,9 @@ public sealed class LoginServiceResponse
     public List<EnvironmentField> EnvironmentFields { get; set; } = [];
 
     /// <summary>
-    /// The account IDs allowed to sign in. Null for everybody but the main administrator, and when
-    /// an environment variable sets the list.
+    /// The account IDs allowed to sign in. Sent to the main administrator, or to everybody while
+    /// sign-in is off and no account exists; null for others, and when an environment variable sets
+    /// the list.
     /// </summary>
     public List<string>? AllowedSubjects { get; set; }
 }

@@ -83,7 +83,7 @@ const mountCard = async () => {
       if (!response.ok) throw new Error(`status ${response.status}`);
     },
     isAbortError: () => false,
-    isTimeoutError: () => false,
+    isUnansweredError: () => false,
     getErrorMessage: (error) => error.message,
     copyText: async () => true
   });

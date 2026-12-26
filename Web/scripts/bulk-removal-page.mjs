@@ -1,7 +1,7 @@
 import React from 'react';
 import { eventHub, hookStore } from './component-hooks.mjs';
 import { withStubs } from './component-tree.mjs';
-import { ApiError, isTimeoutError } from './failure-attempt.mjs';
+import { ApiError, isUnansweredError } from './failure-attempt.mjs';
 import {
   appTranslator,
   bindLifted,
@@ -73,7 +73,7 @@ export const mountBulkRemoval = (apiOverrides = {}, formatServiceLabel = (servic
       ApiService,
       useNotifications,
       i18n: { t },
-      isTimeoutError,
+      isUnansweredError,
       useErrorHandler: () => ({ notifyError: () => undefined })
     })
   );
@@ -90,7 +90,7 @@ export const mountBulkRemoval = (apiOverrides = {}, formatServiceLabel = (servic
       useBatchQueue,
       finalizeBulkRemovalNotification,
       formatServiceLabel,
-      isTimeoutError,
+      isUnansweredError,
       BulkRemovalContext: { Provider: 'Provider' }
     })
   );

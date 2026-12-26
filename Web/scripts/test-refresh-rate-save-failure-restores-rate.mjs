@@ -30,7 +30,7 @@ test('a failed refresh-rate save puts the saved rate back on the selector and th
       })
     );
   try {
-    const { isTimeoutError } = await import(
+    const { isUnansweredError } = await import(
       await compileTree('../src/utils/error.ts', { '@/i18n': englishI18n })
     );
     const authUrl = moduleUrl(`export default { sessionId: 'admin-session' };`);
@@ -53,7 +53,7 @@ test('a failed refresh-rate save puts the saved rate back on the selector and th
           if (!response.ok) throw new Error(`HTTP ${response.status}`);
         },
         getErrorMessage: (error) => error.message,
-        isTimeoutError,
+        isUnansweredError,
         saveInTurn,
         SAVE_TIMEOUT_MS,
         useSignalR: () => ({ on: () => undefined, off: () => undefined, isConnected: true }),

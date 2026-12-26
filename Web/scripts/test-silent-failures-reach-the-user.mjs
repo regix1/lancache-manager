@@ -6,6 +6,7 @@ import {
   bindLifted,
   collectNodes,
   compileToUrl,
+  compileTree,
   liftConstArrow,
   loadThemeService,
   moduleUrl,
@@ -38,17 +39,15 @@ const releaseWindow = () => {
   delete globalThis.fetch;
 };
 
-const loadAuthService = () =>
+const i18n = moduleUrl(`export default { t: (k) => k };`);
+const loadAuthService = async () =>
   compileToUrl('../src/services/auth.service.ts', {
-    '@/i18n': moduleUrl(`export default { t: (k) => k };`),
+    '@/i18n': i18n,
     '@utils/constants': moduleUrl(
       `export const getApiUrl = () => ''; export const APP_EVENTS = { SHOW_TOAST: 'show-toast' };`
     ),
     '@utils/antiforgery': moduleUrl(`export const antiforgeryHeaders = () => ({});`),
-    '@utils/error': moduleUrl(
-      `export const isAbortError = (e) => e?.name === 'AbortError';
-      export const isTimeoutError = (e) => e?.name === 'TimeoutError';`
-    ),
+    '@utils/error': await compileTree('../src/utils/error.ts', { '@/i18n': i18n }),
     '@utils/userInteractionTracker': moduleUrl(
       `export const hasRecentUserInteraction = () => false;`
     ),

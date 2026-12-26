@@ -119,6 +119,45 @@ public sealed class AccessModeTests : IDisposable
         Assert.False(service.IdentityAllowed("customOidc", pending.Revision, setup: false, ownerOnly: true, "issuer", "colleague"));
     }
 
+    // New credentials sent without a list or a name keep both; only a list that is sent empty takes everybody off it.
+    [Fact]
+    public void AnOidcRequestKeepsTheListAndNameItLeavesOutAndAnEmptyListClearsIt()
+    {
+        Directory.CreateDirectory(_root);
+        AccessService service = NewAccessService(CreateStateService(_root), authenticationEnabled: true);
+        OidcSettings Save(OidcSetupRequest request)
+        {
+            service.Apply(
+                new AccessSetupRequest { Mode = AccountMode.ApiKeyOidc, ApiKey = "checked-by-controller", Oidc = request },
+                null);
+            OidcSettings pending = Assert.IsType<OidcSettings>(service.GetLoginSettings("customOidc", setup: true));
+            Assert.True(service.PromotePendingOidc(pending.Revision, "issuer", "owner"));
+            return Assert.IsType<OidcSettings>(service.GetLoginSettings("customOidc", setup: false));
+        }
+        const string authority = "https://login.example.test";
+        Save(new OidcSetupRequest
+        {
+            Authority = authority,
+            ClientId = "lancache",
+            ClientSecret = "secret",
+            DisplayName = "Company sign-in",
+            AllowedSubjects = ["colleague"]
+        });
+
+        OidcSettings kept = Save(new OidcSetupRequest { Authority = authority, ClientId = "lancache", ClientSecret = "new" });
+        Assert.Equal("Company sign-in", kept.DisplayName);
+        Assert.Equal(["colleague"], kept.AllowedSubjects);
+
+        OidcSettings cleared = Save(new OidcSetupRequest
+        {
+            Authority = authority,
+            ClientId = "lancache",
+            ClientSecret = "new",
+            AllowedSubjects = []
+        });
+        Assert.Empty(cleared.AllowedSubjects);
+    }
+
     [Fact]
     public void LocalModeOverridesTheLegacyEnvironmentSetting()
     {

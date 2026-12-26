@@ -7,7 +7,6 @@ import {
   changeFailure,
   failedAttempt,
   failedWith,
-  isTimeoutError,
   isUnansweredError,
   shownText,
   slot
@@ -464,7 +463,7 @@ test('case C: representative dialogs unlock with changeNoAnswer on timeout', asy
       setDeleteGroupError: (update) => clientNotices.push(update(null)),
       changeFailure,
       failedWith,
-      isTimeoutError,
+      isUnansweredError,
       t: (key) => key,
       setDeleteConfirmGroup: (value) => {
         clientConfirm = value;
@@ -521,7 +520,6 @@ test('case C: representative dialogs unlock with changeNoAnswer on timeout', asy
     onClose: () => undefined,
     notifyError: (message) => closedNotices.push(message),
     getChangeErrorMessage,
-    isTimeoutError,
     isUnansweredError,
     failedWith,
     failedAttempt,
@@ -659,7 +657,7 @@ test('case F: timed-out nickname delete keeps deletedHereRef so the deletion rai
       setDeleteGroupError: shown.set,
       changeFailure,
       failedWith,
-      isTimeoutError,
+      isUnansweredError,
       t: (key) => key,
       setDeleteConfirmGroup: (value) => {
         confirm = value;
@@ -864,8 +862,8 @@ test('case J: AuthenticationManager.handleRegenerate uses a 120 s limit, reports
       setRegenerateError: (update) => errors.push(shownText(update)),
       failedAttempt,
       getChangeErrorMessage: (error) =>
-        isTimeoutError(error) ? 'common.errors.changeNoAnswer' : String(error),
-      isTimeoutError,
+        isUnansweredError(error) ? 'common.errors.changeNoAnswer' : String(error),
+      isUnansweredError,
       refreshAuth: () => {
         authRefreshes += 1;
         return Promise.resolve(null);

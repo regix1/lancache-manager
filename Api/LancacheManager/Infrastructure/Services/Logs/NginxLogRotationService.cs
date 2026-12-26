@@ -905,8 +905,10 @@ public class NginxLogRotationService
                     partialPhysicalEffects: physicalChange);
         }
 
+        // Also after a missing or refused result: nginx writes on into each log the child replaced, however it ended.
+        IReadOnlyList<NginxPublicationRecord> noted = await ReadReplacedLogsAsync(check, cancellationToken);
         var replacedLogs = new List<NginxKeptLog>();
-        foreach (NginxPublicationRecord record in publication?.Files ?? [])
+        foreach (NginxPublicationRecord record in (publication?.Files ?? []).Concat(noted))
         {
             if (record is { Changed: true, ReadBytes: { } readBytes } &&
                 check.KeptLogs.Remove(Path.GetFullPath(record.TargetPath), out NginxKeptLog? log))
@@ -1052,6 +1054,57 @@ public class NginxLogRotationService
         }
 
         return result;
+    }
+
+    /// <summary>
+    /// The logs the child noted as replaced or deleted. Each note stands for itself, so one that cannot be used costs
+    /// only its own log.
+    /// </summary>
+    private async Task<IReadOnlyList<NginxPublicationRecord>> ReadReplacedLogsAsync(
+        NginxReopenCheck check,
+        CancellationToken cancellationToken)
+    {
+        var replaced = new List<NginxPublicationRecord>();
+        if (check.ReplacedLogsPath is not { } path || !File.Exists(path))
+        {
+            return replaced;
+        }
+
+        string[] notes;
+        try
+        {
+            notes = await File.ReadAllLinesAsync(path, cancellationToken);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            // nginx still has to reopen its logs.
+            _logger.LogWarning(error, "Could not read which logs the log child replaced from '{Path}'", path);
+            return replaced;
+        }
+
+        // Each note starts with a line break, so the first line is empty.
+        foreach (string note in notes.Where(note => note.Length > 0))
+        {
+            try
+            {
+                NginxPublicationRecord? record = JsonSerializer.Deserialize<NginxPublicationRecord>(
+                    note,
+                    JsonSerializerOptions.Web);
+                if (record is not null &&
+                    check.OriginalIdentities.TryGetValue(Path.GetFullPath(record.TargetPath), out NginxFileIdentity? original) &&
+                    record.OriginalIdentity == original)
+                {
+                    replaced.Add(record);
+                }
+            }
+            catch (JsonException error)
+            {
+                // A killed child or a full disk can leave half a note.
+                _logger.LogWarning(error, "Left out an incomplete note of a replaced log in '{Path}'", path);
+            }
+        }
+
+        return replaced;
     }
 
     private async Task<IReadOnlyDictionary<string, IReadOnlyList<NginxWriterIdentity>>> ResolveWritersAsync(

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { eventHub, heldPage, mount, reconnectHub } from './component-hooks.mjs';
 import { errorAlertsIn, ofType } from './component-tree.mjs';
-import { ApiError, isAbortError, isTimeoutError } from './failure-attempt.mjs';
+import { ApiError, isAbortError, isUnansweredError } from './failure-attempt.mjs';
 import { refusal } from './status-check-cancel.mjs';
 import { ordersOf } from './transpile-module.mjs';
 
@@ -52,7 +52,7 @@ const openSection = async () => {
     RESOLVER_MODE_OPTIONS: [],
     ApiError,
     isAbortError,
-    isTimeoutError,
+    isUnansweredError,
     getErrorMessage,
     ApiService: {
       getStatusCheck: () => {

@@ -63,7 +63,6 @@ export interface BulkRemovalRunOptions {
  */
 interface BulkRemovalContextType {
   runCacheRemoval: (items: BulkQueueEntry[], options: BulkRemovalRunOptions) => Promise<void>;
-  isCacheRemovalRunning: boolean;
   /**
    * Sequential queue for the evicted-items "Remove Selected" batch. Dispatches
    * each entry to the correct per-entity evicted endpoint and waits for its

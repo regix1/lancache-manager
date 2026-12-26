@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createComponent, reactUrl, turns } from './component-hooks.mjs';
-import { isTimeoutError } from './failure-attempt.mjs';
+import { isUnansweredError } from './failure-attempt.mjs';
 import {
   bindLifted,
   compileToUrl,
@@ -439,7 +439,7 @@ const logoutOf = (flow) =>
       hasActivePersistentLogin: flow.store.hasActivePersistentLogin,
       endPersistentLogin: flow.store.endPersistentLogin,
       signedInLogoutsRef: { current: new Set() },
-      isTimeoutError,
+      isUnansweredError,
       ApiService: {},
       t: (key) => key,
       login: { current: new Map() },

@@ -53,7 +53,7 @@ import type {
   ScheduledPrefillEditTarget,
   StoredTiming
 } from './types';
-import { changeFailure, getErrorMessage, isAbortError, isTimeoutError } from '@utils/error';
+import { changeFailure, getErrorMessage, isAbortError, isUnansweredError } from '@utils/error';
 import { failedWith, type ChangeFailure } from '@utils/failureAttempt';
 import { ConfirmationModal } from '@components/common/ConfirmationModal';
 import { ScheduledPrefillContainerModal } from './ScheduledPrefillContainerModal';
@@ -726,7 +726,7 @@ export function ScheduledPrefillScheduleDetail({
       return { status: 'saved', saved: undefined };
     } catch (failure: unknown) {
       if (expected) throw failure;
-      if (isTimeoutError(failure)) {
+      if (isUnansweredError(failure)) {
         notifyError(t('common.errors.changeNoAnswer'));
       } else {
         notifyError(t(`${baseKey}.saveFailed`), failure);
@@ -849,7 +849,7 @@ export function ScheduledPrefillScheduleDetail({
       );
       void refreshSchedule();
     } catch (failure: unknown) {
-      if (isTimeoutError(failure)) {
+      if (isUnansweredError(failure)) {
         notifyError(t('common.errors.changeNoAnswer'));
       } else {
         notifyError(t(`${baseKey}.bulkUpdateFailed`), failure);

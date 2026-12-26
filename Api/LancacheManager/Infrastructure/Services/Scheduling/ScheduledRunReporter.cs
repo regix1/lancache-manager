@@ -265,7 +265,8 @@ public sealed class ScheduledRunReporter : IAsyncDisposable
                 // tracker's generic failed key when it has none; the text stays on the run as its error detail.
                 var failed = !success && !canceled && !skipped;
                 var errorText = failed && error is not null && error != stageKey ? error : null;
-                var runError = errorText is null ? error : stageKey;
+                // A skipped run given no other reason ends on its stage key, so its row says why it was skipped.
+                string? runError = errorText is not null ? stageKey : skipped ? error ?? stageKey : error;
                 _tracker.CompleteOperation(_operationId, success, runError, canceled, skipped, operation =>
                 {
                     _terminalStageKey = stageKey ?? _completeStageKey;
@@ -367,11 +368,12 @@ public sealed class ScheduledRunReporter : IAsyncDisposable
             // anything here would take precedence and hide the real reason.
             // A skipped run keeps whatever reason it was given and gains none it was not: it stopped
             // for something outside itself, and that sentence is the only part of the card worth
-            // reading.
+            // reading. A reason that is the stage key itself stays out, since the frontend words that
+            // key with the context only while this field is null.
             var error = info.Canceled
                 ? null
                 : info.Skipped
-                    ? info.Error
+                    ? info.Error == terminalStageKey ? null : info.Error
                     : info.Success
                         ? null
                         : terminalStageKey == _completeStageKey ? failedRunKey : null;

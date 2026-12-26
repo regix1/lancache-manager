@@ -95,18 +95,78 @@ public sealed class LateLogLinesAfterAFailureTests
         Assert.Equal("kept\n", await File.ReadAllTextAsync(withoutMark, CancellationToken.None));
     }
 
-    // The result the child writes: a replaced log has a new number, a deleted one has none.
+    /// <summary>
+    /// The child notes each log when it has replaced it. The host copies by these notes when the child was stopped
+    /// before its result, when the result lacks a log, and when it is not read because no line was removed.
+    /// </summary>
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public async Task ANotedLogKeepsItsLateLinesWithoutAFullResultAsync(bool physicalChange, bool resultLacksALog)
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            return;
+        }
+
+        using var logs = new ReplacedLogs();
+        string first = logs.Write("access.log", "kept\n");
+        string cutOff = logs.Write("blizzard-access.log", "kept\n");
+        string behindIt = logs.Write("riot-access.log", "kept\n");
+        string anotherFile = logs.Write("steam-access.log", "kept\n");
+        string[] all = [first, cutOff, behindIt, anotherFile];
+        NginxLogRotationServiceTests.TestNginxLogRotationService service = logs.NewService(signalExitCode: 0);
+        NginxReopenCheck check = await service.PrepareReopenCheckAsync([logs.Source], all, expectsPublication: true);
+        string notes = check.ResultPath! + ".replaced";
+        await using (check)
+        {
+            foreach (string log in all)
+            {
+                logs.Nginx.Write("late\n", log);
+                File.Delete(log);
+                await File.WriteAllTextAsync(log, "kept\n", CancellationToken.None);
+            }
+            NginxPublicationRecord notBound = Replaced(check, anotherFile, deleted: false, readBytes: 5);
+            // A full disk cut the second note off, so the third one follows it without a line end of its own.
+            await File.WriteAllTextAsync(
+                notes,
+                $"\n{Note(Replaced(check, first, deleted: false, readBytes: 5))}"
+                + $"\n{Note(Replaced(check, cutOff, deleted: false, readBytes: 5))[..40]}"
+                + $"\n{Note(Replaced(check, behindIt, deleted: false, readBytes: 5))}"
+                + $"\n{Note(notBound with { OriginalIdentity = notBound.PublishedIdentity! })}",
+                CancellationToken.None);
+            if (resultLacksALog) await PublishAsync(check, (first, Deleted: false, ReadBytes: 5));
+            // A cancel asks this to decide whether the child may finish, and a note is no result.
+            Assert.Equal(resultLacksALog, check.Published);
+
+            LogRotationResult result = await service.CompleteReopenCheckAsync(check, physicalChange, CancellationToken.None);
+
+            Assert.Equal(!physicalChange, result.Success);
+            Assert.Equal("kept\nlate\n", await File.ReadAllTextAsync(first, CancellationToken.None));
+            Assert.Equal("kept\nlate\n", await File.ReadAllTextAsync(behindIt, CancellationToken.None));
+            Assert.Equal("kept\n", await File.ReadAllTextAsync(cutOff, CancellationToken.None));
+            Assert.Equal("kept\n", await File.ReadAllTextAsync(anotherFile, CancellationToken.None));
+        }
+
+        Assert.False(File.Exists(notes), "The notes were left behind");
+    }
+
+    private static string Note(NginxPublicationRecord record) => JsonSerializer.Serialize(record, JsonSerializerOptions.Web);
+
+    // What the child says about a log: a replaced one has a new number, a deleted one has none.
+    private static NginxPublicationRecord Replaced(NginxReopenCheck check, string path, bool deleted, long? readBytes)
+    {
+        NginxFileIdentity original = check.OriginalIdentities[path];
+        NginxFileIdentity? published = deleted ? null : new NginxFileIdentity(original.First, original.Second + 1);
+        return new NginxPublicationRecord(path, original, published, published, Changed: true, deleted, readBytes);
+    }
+
     private static Task PublishAsync(NginxReopenCheck check, params (string Path, bool Deleted, long? ReadBytes)[] logs)
         => File.WriteAllTextAsync(
             check.ResultPath!,
             JsonSerializer.Serialize(
-                new NginxPublicationResult(true, [.. logs.Select(log =>
-                {
-                    NginxFileIdentity original = check.OriginalIdentities[log.Path];
-                    NginxFileIdentity? published = log.Deleted ? null : new NginxFileIdentity(original.First, original.Second + 1);
-                    return new NginxPublicationRecord(
-                        log.Path, original, published, published, Changed: true, log.Deleted, log.ReadBytes);
-                })]),
+                new NginxPublicationResult(true, [.. logs.Select(log => Replaced(check, log.Path, log.Deleted, log.ReadBytes))]),
                 JsonSerializerOptions.Web));
 
     /// <summary>A log folder whose files nginx holds open from the start.</summary>

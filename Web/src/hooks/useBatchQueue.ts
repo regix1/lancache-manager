@@ -4,7 +4,7 @@ import { ApiError } from '@services/apiError';
 import { useNotifications } from '@contexts/notifications';
 import i18n from '@/i18n';
 import { useErrorHandler } from './useErrorHandler';
-import { isTimeoutError } from '@utils/error';
+import { isUnansweredError } from '@utils/error';
 
 /**
  * Shape of the finalize callback invoked once the queue settles. The caller
@@ -21,7 +21,7 @@ interface BatchQueueFinalizeArgs {
   id: string;
   succeeded: number;
   failed: number;
-  /** Items whose request got no answer in time; the server may still remove them. */
+  /** Items whose request got no answer; the server may still remove them. */
   unanswered: number;
   canceled: boolean;
   /** An item failed after the user pressed X; the batch then ends red with it. */
@@ -165,7 +165,7 @@ export function useBatchQueue<TItem>(options?: UseBatchQueueOptions): UseBatchQu
           updateNotification(activeId, (card) => ({
             details: { ...card.details, cancelRequested: false, canceling: false }
           }));
-          if (isTimeoutError(err)) notifyError(i18n.t('common.errors.changeNoAnswer'));
+          if (isUnansweredError(err)) notifyError(i18n.t('common.errors.changeNoAnswer'));
           else notifyError(i18n.t('common.notifications.cancelOperationFailed'), err);
           return;
         }
@@ -351,7 +351,7 @@ export function useBatchQueue<TItem>(options?: UseBatchQueueOptions): UseBatchQu
               break;
             }
           } catch (err) {
-            if (isTimeoutError(err)) {
+            if (isUnansweredError(err)) {
               // The server may still run this item, so it counts neither as removed nor as failed.
               unanswered += 1;
             } else {

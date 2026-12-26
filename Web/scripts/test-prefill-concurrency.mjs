@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { compileToUrl, bindLifted, liftHookCallback, liftConstArrow } from './transpile-module.mjs';
 import { moduleUrl } from './transpile-module.mjs';
-import { failedAttempt, isTimeoutError } from './failure-attempt.mjs';
+import { failedAttempt, isUnansweredError } from './failure-attempt.mjs';
 import { runningRun, runningSession, signInPushes, signInStore } from './prefill-page.mjs';
 import { containerListWait } from './scheduled-containers.mjs';
 
@@ -289,7 +289,7 @@ test('a persistent run cancel keeps the earlier error on screen until the cancel
       persistentContainerByService: new Map([['Steam', container]]),
       cancelingRunsRef: { current: new Set() },
       unansweredCancelsRef: { current: new Set() },
-      isTimeoutError,
+      isUnansweredError,
       isPrefillRunActive,
       setCancelingRunIds: () => undefined,
       setRunErrors: (update) => {

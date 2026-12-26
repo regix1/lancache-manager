@@ -1,81 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import React from 'react';
-import { hookStore, turns } from './component-hooks.mjs';
-import { elementsIn, ofType, textsIn, withStubs } from './component-tree.mjs';
-import { compileToUrl, make } from './transpile-module.mjs';
+import { elementsIn, ofType, textsIn } from './component-tree.mjs';
+import { GITHUB, openDialog } from './sign-in-forms.mjs';
 
 /**
  * Management > Settings, signed out in single sign-on, after the only sign-in service came from
  * environment variables that are gone. The dialog asks the primary administrator for the password
  * the server still takes. While a service is left, the dialog offers that service.
  */
-
-const COMPONENT = 'src/components/features/management/steam/AuthenticationManager.tsx';
-const accountModeUrl = await compileToUrl('../src/utils/accountMode.ts');
-const { requiresApiKey, usesOidc } = await import(accountModeUrl);
-const { signInMode, signInServices, signInTextKey } = await import(
-  await compileToUrl('../src/utils/loginService.ts', { './accountMode': accountModeUrl })
-);
-const GITHUB = { id: 'github', kind: 'github', displayName: 'GitHub', environmentFields: [] };
-
-const openDialog = async (accountMode, loginServices) => {
-  const sent = [];
-  const { hooks, draw } = hookStore();
-  const Card = make(
-    COMPONENT,
-    'AuthenticationManager',
-    withStubs(COMPONENT, {
-      React: { ...React, ...hooks },
-      ...hooks,
-      requiresApiKey,
-      usesOidc,
-      signInMode,
-      signInServices,
-      signInTextKey,
-      failedAttempt: (text) => ({ text, attempt: 0 }),
-      isAccountHolder: () => true,
-      useTranslation: () => ({ t: (key) => key }),
-      useGuestConfig: () => ({ guestDurationHours: 6 }),
-      useHeldValue: (value) => value,
-      useAuth: () => ({
-        authMode: 'unauthenticated',
-        authenticationEnabled: true,
-        accountMode,
-        loginServices,
-        refreshAuth: async () => null
-      }),
-      authService: {
-        checkAuth: async () => ({ reachable: true, hasData: true, hasBeenInitialized: true }),
-        login: async (...credentials) => {
-          sent.push(['login', ...credentials]);
-          return { success: true };
-        },
-        startOidc: async () => {
-          sent.push(['startOidc']);
-          return { url: '' };
-        }
-      }
-    })
-  );
-  const drawn = () => draw(() => Card({}));
-  const settle = async () => {
-    for (let step = 0; step < 4; step += 1) {
-      drawn();
-      await turns(1);
-    }
-    return drawn();
-  };
-  /** The dialog's content as it is drawn now. */
-  const content = async () => ofType(await settle(), 'Modal')[0].props.children;
-  await settle();
-  const open = ofType(drawn(), 'Button').find((button) =>
-    textsIn(button).includes('management.auth.authenticate')
-  );
-  assert.ok(open, 'the card draws no sign-in button');
-  open.props.onClick();
-  return { content, sent };
-};
 
 for (const [mode, boxes, key] of [
   ['oidc', 'password', ''],

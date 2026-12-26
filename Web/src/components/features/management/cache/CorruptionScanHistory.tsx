@@ -9,7 +9,7 @@ import { useErrorHandler, useNotifySuccess } from '@/hooks/useErrorHandler';
 import { useFormattedDateTime } from '@/hooks/useFormattedDateTime';
 import { useHeldValue } from '@hooks/useHeldValue';
 import { formatServiceLabel } from '@utils/serviceDisplayName';
-import { changeFailure, getErrorMessage, isTimeoutError } from '@utils/error';
+import { changeFailure, getErrorMessage, isUnansweredError } from '@utils/error';
 import { failedWith, type ChangeFailure } from '@utils/failureAttempt';
 import { formatCount } from '@utils/formatters';
 import { AccordionSection } from '@components/ui/AccordionSection';
@@ -378,10 +378,10 @@ const CorruptionScanHistory: React.FC<CorruptionScanHistoryProps> = ({
       await ApiService.deleteCorruptionScanHistory(entry.scanId);
       finishDelete(entry);
     } catch (error: unknown) {
-      // A delete that ran out of time is not a refusal: the server takes no request token, so it
+      // A delete that got no answer is not a refusal: the server takes no request token, so it
       // may still remove the row. The list is read again to show what the server kept.
       const title = t('management.corruption.history.deleteError');
-      if (isTimeoutError(error)) {
+      if (isUnansweredError(error)) {
         unansweredDeletesRef.current.set(entry.scanId, entry);
         setDeleteError(failedWith(changeFailure(title, error)));
         void startHistoryLoad();

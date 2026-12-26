@@ -129,7 +129,6 @@ test('the Prefill page stays mounted when a later Docker check fails', () => {
         shownTab: 'prefill',
         isDockerAvailable,
         dockerLoadError,
-        isBanned: false,
         refreshDockerStatus: () => undefined,
         t: (key) => key
       },

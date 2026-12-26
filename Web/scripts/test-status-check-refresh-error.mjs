@@ -45,7 +45,7 @@ test('the refresh failure line changes only when a refresh answers', async () =>
         page.reloaded += 1;
       },
       fetchedAtUtc: null,
-      isTimeoutError: () => false,
+      isUnansweredError: () => false,
       getErrorMessage: (error) => error.message,
       getChangeErrorMessage: (error) => error.message
     }
@@ -119,7 +119,7 @@ test('a list reload that fails after a refresh that worked shows its own line', 
       ApiService: { refreshCacheDomains: async () => ({ domainsSource: 'uklans' }) },
       reloadDomains,
       fetchedAtUtc: null,
-      isTimeoutError: () => false,
+      isUnansweredError: () => false,
       getErrorMessage: (error) => error.message,
       getChangeErrorMessage: (error) => error.message
     }

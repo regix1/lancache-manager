@@ -1541,7 +1541,7 @@ test('ordinary clear-all failure survives a concurrent successful library refres
     addLog: () => undefined,
     serviceId: 'epic',
     t: (key) => key,
-    isTimeoutError: () => false,
+    isUnansweredError: () => false,
     ApiService: {
       clearAllPrefillCache: () =>
         new Promise((_resolve, fail) => {

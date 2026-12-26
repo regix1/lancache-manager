@@ -37,7 +37,7 @@ import {
 import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
 import { useConnectionLost } from '@hooks/useConnectionLost';
 import { useRefusedSave } from '@hooks/useRefusedSave';
-import { getErrorMessage, isAbortError, isTimeoutError, isUnansweredError } from '@utils/error';
+import { getErrorMessage, isAbortError, isUnansweredError } from '@utils/error';
 import { failedAttempt, failedWith, type FailureAttempt } from '@utils/failureAttempt';
 import { SAVE_TIMEOUT_MS } from '@utils/saveQueue';
 import { isSameSchedule } from '../custom-schedule/customSchedulePreview';
@@ -397,8 +397,8 @@ export function ScheduledPrefillConfigModal({
       onClose();
     } catch (failure: unknown) {
       if (current.current?.opening === opening) {
-        const noAnswer = isTimeoutError(failure);
-        if (isUnansweredError(failure)) {
+        const noAnswer = isUnansweredError(failure);
+        if (noAnswer) {
           if (target.create) unansweredCreate.current = opening;
           saveUnanswered.current = true;
           // The fields stay editable while a save runs, so the old values may be back already.

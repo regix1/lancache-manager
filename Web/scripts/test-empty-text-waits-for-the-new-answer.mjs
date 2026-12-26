@@ -6,6 +6,7 @@ import {
   emptyRows,
   schedulesAnswers
 } from './live-refetch-harness.mjs';
+import { routeReads } from './loading-pieces-harness.mjs';
 import { deferred } from './login-hook-drivers.mjs';
 import { prefillSessionAnswers } from './prefill-page.mjs';
 import { widget } from './retry-card.mjs';
@@ -41,14 +42,7 @@ const openHeld = async (browser, { paths, next, route, region, ...target }) => {
     width: 1440,
     language: 'en',
     ...target,
-    route: async (request) => {
-      if (!paths.includes(new URL(request.request().url()).pathname)) return route(request);
-      reads.asked += 1;
-      const answer = await reads.next;
-      return answer === null
-        ? request.fulfill({ status: 503, json: {} })
-        : request.fulfill({ json: answer });
-    }
+    route: routeReads(paths, reads, route)
   });
   const read = async () => {
     await page.evaluate(settle);

@@ -10,7 +10,7 @@ import ApiService from '@services/api.service';
 import { ApiError } from '@services/apiError';
 import { type AuthMode } from '@services/auth.service';
 import { formatServiceLabel } from '@utils/serviceDisplayName';
-import { changeFailure, getErrorMessage, isTimeoutError } from '@utils/error';
+import { changeFailure, getErrorMessage, isUnansweredError } from '@utils/error';
 import {
   failedAttempt,
   failedWith,
@@ -465,7 +465,7 @@ const LogRemovalManager: React.FC<LogRemovalManagerProps> = ({ authMode, mockMod
         pendingServiceRemovalRef.current?.service === serviceName
       ) {
         setServiceRemovalError(failedWith(changeFailure(title, err)));
-      } else if (isTimeoutError(err)) {
+      } else if (isUnansweredError(err)) {
         onError?.(
           t('management.logRemoval.modal.removeServiceLogs'),
           t('common.errors.changeNoAnswer')

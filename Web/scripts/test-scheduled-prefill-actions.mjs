@@ -9,7 +9,6 @@ import {
   changeFailure,
   failedAttempt,
   failedWith,
-  isTimeoutError,
   isUnansweredError,
   shownTexts
 } from './failure-attempt.mjs';
@@ -239,7 +238,7 @@ const runNowOnce = async (key, answer) => {
     },
     addNotification: (notice) => notifications.push(notice),
     getErrorMessage: (error) => error.message,
-    isTimeoutError: () => false,
+    isUnansweredError: () => false,
     t: (key, options) => (options ? `${key}(${options.service})` : key)
   });
   await run(key);
@@ -301,7 +300,7 @@ test('a platform Run draws no popup when it starts or is already running', async
       },
       addNotification: (notice) => notifications.push(notice),
       notifyError: (message, error) => notifications.push([message, error.message]),
-      isTimeoutError: () => false,
+      isUnansweredError: () => false,
       t: (key, options) => (options ? `${key}(${options.service})` : key),
       SCHEDULED_PREFILL_PLATFORM_TO_SERVICE_KEY: { Steam: 'steam' }
     });
@@ -1015,7 +1014,7 @@ function createGamePicker(overrides = {}) {
     failedWith,
     sameStoredValue,
     changeFailure,
-    isTimeoutError: () => false
+    isUnansweredError: () => false
   });
   const props = {
     opened: true,
@@ -1603,7 +1602,6 @@ function modalSession() {
     baseKey,
     t: (key) => key,
     isAbortError: (error) => error.name === 'AbortError',
-    isTimeoutError: () => false,
     isUnansweredError,
     getErrorMessage: (error) => error.message,
     failedAttempt,
@@ -1874,7 +1872,6 @@ test('partial settings save retains only the failed dirty field for retry', asyn
     t: (_key, { error }) => error,
     baseKey,
     getChangeErrorMessage: (error) => error.message,
-    isTimeoutError,
     isUnansweredError,
     failedAttempt,
     containers: { loadPersistentContainers: () => undefined },
@@ -2399,7 +2396,6 @@ test('a closed settings save reloads containers and reports a failure on the pag
         dialogErrors = update(dialogErrors);
       },
       getChangeErrorMessage: (error) => error.message,
-      isTimeoutError,
       isUnansweredError,
       t: (key, values) => (values && values.error ? `${key}:${values.error}` : key),
       baseKey,
@@ -3686,7 +3682,7 @@ test('logout keeps the shared container running on refusal and succeeds on retry
       errors = shownTexts(update(errors));
     },
     failedWith,
-    isTimeoutError,
+    isUnansweredError,
     setErrorActions: (update) => {
       errorActions = update(errorActions);
     },
@@ -3773,7 +3769,7 @@ test('a failed Stop keeps its error when a list reload no longer holds the stopp
         errors = shownTexts(update(errors));
       },
       failedWith,
-      isTimeoutError,
+      isUnansweredError,
       setErrorActions: (update) => {
         errorActions = update(errorActions);
       },
@@ -3952,7 +3948,7 @@ const cardOnMockedClock = async (t, { request, answer }) => {
   const card = mountContainers(list, {
     ...NO_LOGIN_STORE,
     isPrefillRunActive: (run) => run.snapshot.state === 'running',
-    isTimeoutError: () => false
+    isUnansweredError: () => false
   });
   t.after(card.unmount);
   const state = await card.settle();

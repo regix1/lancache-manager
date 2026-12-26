@@ -1,3 +1,4 @@
+using System.Reflection;
 using LancacheManager.Infrastructure.Services.Base;
 using LancacheManager.Infrastructure.Services.Scheduling;
 using LancacheManager.Models;
@@ -87,8 +88,10 @@ public sealed class ScheduleRunsInsideItsHoursTests
             await schedule.HoldRunAsync(new RunNotice(NotificationMode.All, RunTrigger.Scheduled), _ => { });
             schedule.ReleaseHeldRun(_ => null);
             await firstRunEnded.Task.WaitAsync(Bound);
-            // The retry has no delay here, so the loop is past it when it waits for the next planned time again.
-            await OperationRepairTests.WaitForAsync(() => schedule.NextRunUtc > DateTime.UtcNow.AddHours(1));
+            // The next planned time is back as soon as the retry is dropped, before the person's scan has run. The loop
+            // sleeps only when no run is left to take, and the retry has no delay here, so it is past both by then.
+            await OperationRepairTests.WaitForAsync(() => IsAsleep(schedule));
+            Assert.True(schedule.NextRunUtc > DateTime.UtcNow.AddHours(1));
 
             int runs = probe.RunCount() - (extraScan ? 1 : 0);
             Assert.True(runs == (staysOpen ? 2 : 1), $"{runs} run(s) of the {loop} loop started, with the hours still open: {staysOpen}");
@@ -98,6 +101,12 @@ public sealed class ScheduleRunsInsideItsHoursTests
             await schedule.StopAsync(CancellationToken.None);
         }
     }
+
+    // Only a sleep of the loop makes this source, and the wake that ends the sleep cancels it, so the wake for the first
+    // run left a canceled one or none.
+    private static bool IsAsleep(ScheduledServiceBase schedule)
+        => typeof(ScheduledServiceBase).GetField("_intervalChangedCts", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .GetValue(schedule) is CancellationTokenSource { IsCancellationRequested: false };
 
     // The loop is done with a held run once that run no longer waits and is not the run in progress.
     private static async Task WaitUntilIdleAsync(Probe probe)

@@ -10,7 +10,7 @@ import { SteamAuthModal } from '@components/modals/auth/SteamAuthModal';
 import { useSteamAuthentication } from '@hooks/useSteamAuthentication';
 import ApiService from '@services/api.service';
 import { ApiError } from '@services/apiError';
-import { isTimeoutError } from '@utils/error';
+import { isUnansweredError } from '@utils/error';
 import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
 import { useSteamAuth } from '@contexts/useSteamAuth';
 import { useAuth } from '@contexts/useAuth';
@@ -77,7 +77,7 @@ export const SteamPicsAuthStep: React.FC<SteamPicsAuthStepProps> = ({ onComplete
       if (identityRef.current !== caller) return;
       setError(
         failedAttempt(
-          isTimeoutError(err)
+          isUnansweredError(err)
             ? t('common.errors.changeNoAnswer')
             : err instanceof ApiError && err.body?.stageKey
               ? t(err.body.stageKey, err.body.context ?? {})

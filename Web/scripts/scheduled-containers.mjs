@@ -2,7 +2,7 @@ import React from 'react';
 import ts from 'typescript';
 import { hookStore } from './component-hooks.mjs';
 import { elementsIn, withStubs } from './component-tree.mjs';
-import { failedAttempt, failedWith, isTimeoutError, shownTexts } from './failure-attempt.mjs';
+import { failedAttempt, failedWith, isUnansweredError, shownTexts } from './failure-attempt.mjs';
 import {
   compileToUrl,
   compileTree,
@@ -195,7 +195,7 @@ export const mountContainers = (initial, bindings = {}) => {
     getChangeErrorMessage: (error) => error.message,
     failedAttempt,
     failedWith,
-    isTimeoutError,
+    isUnansweredError,
     waitForContainerList: containerListWait(),
     ...bindings
   });

@@ -18,7 +18,7 @@ import ApiService from '@services/api.service';
 import { assertOk } from '@services/apiError';
 import { APP_EVENTS, API_BASE, MANAGER_REPO_URL } from '@utils/constants';
 import { storage } from '@utils/storage';
-import { getErrorMessage, isTimeoutError } from '@utils/error';
+import { getErrorMessage, isUnansweredError } from '@utils/error';
 import { useErrorHandler } from '@/hooks/useErrorHandler';
 import { useMockMode } from '@contexts/useMockMode';
 import { DisabledActionGate } from '@components/features/management/DisabledActionGate';
@@ -328,7 +328,7 @@ export const CommunityThemeImporter: React.FC<CommunityThemeImporterProps> = ({
         await onThemeImported(themeId);
       }
     } catch (err: unknown) {
-      if (isTimeoutError(err)) {
+      if (isUnansweredError(err)) {
         notifyError(t('common.errors.changeNoAnswer'));
         onThemeImported?.();
       } else {

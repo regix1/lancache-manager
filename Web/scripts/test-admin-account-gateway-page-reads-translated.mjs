@@ -3,7 +3,7 @@ import test from 'node:test';
 import React from 'react';
 import { hookStore, turns } from './component-hooks.mjs';
 import { elementsIn, errorAlertsIn, textsIn, withStubs } from './component-tree.mjs';
-import { failedAttempt } from './failure-attempt.mjs';
+import { failedAttempt, loadApiService } from './failure-attempt.mjs';
 import { collectLeafPaths } from './source-contracts.mjs';
 import {
   appTranslator,
@@ -24,26 +24,7 @@ import {
 
 globalThis.testTranslator = appTranslator;
 const i18n = moduleUrl('export default globalThis.testTranslator;');
-/** The service icons are drawings; the test only loads ApiService. */
-const serviceIcons = Object.fromEntries(
-  ['SteamIcon', 'EpicIcon', 'BlizzardIcon', 'RiotIcon', 'XboxIcon'].map((name) => [
-    `@components/ui/${name}`,
-    moduleUrl(`export const ${name} = () => null;`)
-  ])
-);
-// The interaction tracker listens to DOM events and the antiforgery header reads a page cookie;
-// this test has no page.
-const { default: ApiService } = await import(
-  await compileTree('../src/services/api.service.ts', {
-    ...serviceIcons,
-    '@/i18n': i18n,
-    '../utils/userInteractionTracker': moduleUrl(
-      'export const hasRecentUserInteraction = () => false;'
-    ),
-    '../utils/antiforgery': moduleUrl('export const antiforgeryHeaders = () => ({});'),
-    '@services/auth.service': moduleUrl('export default { sessionId: null };')
-  })
-);
+const ApiService = await loadApiService(i18n);
 const apiError = await import(await compileTree('../src/services/apiError.ts', { '@/i18n': i18n }));
 const { getErrorMessage } = await import(
   await compileTree('../src/utils/error.ts', { '@/i18n': i18n })

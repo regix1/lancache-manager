@@ -3,7 +3,7 @@ import i18n from '@/i18n';
 import { APP_EVENTS, REFRESH_RATES, type RefreshRate } from '@utils/constants';
 import ApiService from '@services/api.service';
 import { assertOk } from '@services/apiError';
-import { getErrorMessage, isTimeoutError } from '@utils/error';
+import { getErrorMessage, isUnansweredError } from '@utils/error';
 import { SAVE_TIMEOUT_MS, saveInTurn } from '@utils/saveQueue';
 import type { SaveAnswer } from '@services/preferences.service';
 import { useSignalR } from '@contexts/SignalRContext/useSignalR';
@@ -111,13 +111,16 @@ export const RefreshRateProvider: React.FC<{ children: ReactNode }> = ({ childre
 
   // Ref to avoid stale closures in SignalR handlers
   const authModeRef = useRef(authMode);
-  // Every writer and every read below bumps this, and a fetch response only lands if the
-  // generation it took still matches, so an answer superseded while in flight (by a newer read,
-  // a broadcast or a pick) loses instead of winning.
+  // Every read below bumps this, and so do a changed session and an admin's pick, which replaces the
+  // install-wide rate. A fetch response only lands if the generation it took still matches. A
+  // broadcast never bumps it: it replaces one value, and the read may bring another one too.
   const generationRef = useRef(0);
-  // Counts install-wide rate pushes. A read of that rate that was out when one landed may have been
-  // answered before the push's write, so it leaves the rate alone.
+  // Each counts the pushes of one value: the install-wide rate, the guest default and the guest lock.
+  // A read that was out when one landed may have been answered before the push's write, so it leaves
+  // that value alone.
   const systemPushesRef = useRef(0);
+  const defaultRatePushesRef = useRef(0);
+  const guestLockPushesRef = useRef(0);
   useEffect(() => {
     authModeRef.current = authMode;
     generationRef.current += 1;
@@ -134,6 +137,8 @@ export const RefreshRateProvider: React.FC<{ children: ReactNode }> = ({ childre
   // Fetch global default guest rate and lock state (for guests only)
   const fetchGlobalDefaults = useCallback(async () => {
     const requestGeneration = ++generationRef.current;
+    const ratePushesAtRequest = defaultRatePushesRef.current;
+    const lockPushesAtRequest = guestLockPushesRef.current;
     try {
       const response = await fetch('/api/system/default-guest-refresh-rate', {
         credentials: 'include'
@@ -141,8 +146,12 @@ export const RefreshRateProvider: React.FC<{ children: ReactNode }> = ({ childre
       await assertOk(response);
       const body = await response.json();
       if (generationRef.current !== requestGeneration) return;
-      setGlobalLocked(body.locked ?? true);
-      setDefaultGuestRate(body.refreshRate || null);
+      if (guestLockPushesRef.current === lockPushesAtRequest) {
+        setGlobalLocked(body.locked ?? true);
+      }
+      if (defaultRatePushesRef.current === ratePushesAtRequest) {
+        setDefaultGuestRate(body.refreshRate || null);
+      }
       setError(null);
     } catch (err) {
       // The locked STANDARD defaults stay in effect, so the guest still cannot change a rate the
@@ -300,7 +309,6 @@ export const RefreshRateProvider: React.FC<{ children: ReactNode }> = ({ childre
       // An admin's change: the row the preferences provider writes from it names no save of this window.
       rowSaveIdRef.current = null;
       if (data.refreshRate && data.refreshRate in REFRESH_RATES) {
-        generationRef.current += 1;
         keepServerRate(data.refreshRate as RefreshRate, null);
         if (savingPicksRef.current.length === 0)
           setRefreshRateState(data.refreshRate as RefreshRate);
@@ -309,7 +317,6 @@ export const RefreshRateProvider: React.FC<{ children: ReactNode }> = ({ childre
       // "Use default" cleared the session's rate, so the window goes to the rate it falls back to.
       const fallbackRate = sessionTypeRef.current === 'user' ? systemRate : defaultGuestRate;
       if (fallbackRate && fallbackRate in REFRESH_RATES) {
-        generationRef.current += 1;
         keepServerRate(fallbackRate as RefreshRate, null);
         if (savingPicksRef.current.length === 0) setRefreshRateState(fallbackRate as RefreshRate);
       }
@@ -347,7 +354,7 @@ export const RefreshRateProvider: React.FC<{ children: ReactNode }> = ({ childre
         data.refreshRate &&
         data.refreshRate in REFRESH_RATES
       ) {
-        generationRef.current += 1;
+        defaultRatePushesRef.current += 1;
         setDefaultGuestRate(data.refreshRate);
         // If no per-session rate is set (using default), update immediately
         // SessionPreferencesContext will have currentPreferences.refreshRate === null
@@ -358,7 +365,7 @@ export const RefreshRateProvider: React.FC<{ children: ReactNode }> = ({ childre
     // Update global lock state, effective lock will be recalculated in the main effect
     const handleGuestRefreshRateLockChanged = (data: GuestRefreshRateLockChangedEvent) => {
       if (authModeRef.current === 'guest') {
-        generationRef.current += 1;
+        guestLockPushesRef.current += 1;
         setGlobalLocked(data.locked);
         // The main effect will recalculate effectiveLocked based on per-session override
       }
@@ -404,8 +411,10 @@ export const RefreshRateProvider: React.FC<{ children: ReactNode }> = ({ childre
         return;
       }
 
-      // Optimistically update state
-      generationRef.current += 1;
+      // A guest or a user-role account saves its own session's rate, an admin the install-wide rate.
+      const ownRate = authMode === 'guest' || sessionTypeRef.current === 'user';
+      // Optimistically update state. Only an admin's pick replaces what a read still out brings.
+      if (!ownRate) generationRef.current += 1;
       const pick = ++pickRef.current;
       const saveId = `${windowKey}-${pick}`;
       const entry = { pick, rate, saveId };
@@ -414,9 +423,7 @@ export const RefreshRateProvider: React.FC<{ children: ReactNode }> = ({ childre
       sentPicksRef.current.push(entry);
       setRefreshRateState(rate);
 
-      // Save to API - a guest or a user-role account saves its own session's rate, an admin the
-      // install-wide rate. The server copies the save id into the push it sends for this save.
-      const ownRate = authMode === 'guest' || sessionTypeRef.current === 'user';
+      // Save to API. The server copies the save id into the push it sends for this save.
       const endpoint = ownRate
         ? `/api/user-preferences/refreshRate?saveId=${encodeURIComponent(saveId)}`
         : '/api/system/refresh-rate';
@@ -439,7 +446,7 @@ export const RefreshRateProvider: React.FC<{ children: ReactNode }> = ({ childre
             await assertOk(response);
             return 'saved';
           } catch (error) {
-            if (isTimeoutError(error)) {
+            if (isUnansweredError(error)) {
               return 'noAnswer';
             }
             refused = true;
@@ -476,13 +483,9 @@ export const RefreshRateProvider: React.FC<{ children: ReactNode }> = ({ childre
             notifyRefreshRateSaveFailed(i18n.t('common.refreshRate.errors.saveFailed'), failure);
           }
         }
-        // The pick dropped the answer of a first read of the install-wide rate that was still out, and
-        // only an admin's saved pick puts a rate in its place, so the rate is read again.
-        if (
-          systemRate === null &&
-          authMode === 'authenticated' &&
-          (ownRate || answer !== 'saved')
-        ) {
+        // An admin's pick dropped the answer of a first read of the install-wide rate that was still
+        // out, and only a saved pick puts a rate in its place, so the rate is read again.
+        if (systemRate === null && authMode === 'authenticated' && answer !== 'saved') {
           void fetchSystemRate();
         }
       } finally {

@@ -103,7 +103,7 @@ const { requiresApiKey, usesOidc } = await import(await compileTree('../src/util
 const { validateAccountCredentials } = await import(
   await compileTree('../src/utils/accountCredentials.ts')
 );
-const { isTimeoutError } = await import(
+const { isUnansweredError } = await import(
   await compileTree('../src/utils/error.ts', { '@/i18n': englishI18n })
 );
 
@@ -227,7 +227,7 @@ export const saveHarness = (answer, bindings = {}, unbound = undefined) => {
       },
       getErrorMessage: (error) => error.message,
       ...(unbound ? {} : { getChangeErrorMessage: (error) => error.message }),
-      isTimeoutError,
+      isUnansweredError,
       formValues: values,
       formValuesRef: { current: values },
       ...bindings

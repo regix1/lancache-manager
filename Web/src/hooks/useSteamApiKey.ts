@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import ApiService from '@services/api.service';
-import { getErrorMessage, isTimeoutError } from '@utils/error';
+import { getErrorMessage, isUnansweredError } from '@utils/error';
 import { useAuth } from '@contexts/useAuth';
 import { useSteamWebApiStatus } from '@contexts/useSteamWebApiStatus';
 import { getIntegrationReasonKey } from '../types';
@@ -237,7 +237,7 @@ export function useSteamApiKey(options: UseSteamApiKeyOptions = {}): UseSteamApi
       if (!dismissedRef.current && latestKeyRef.current.trim() === sentKey) onSaveSuccess?.();
     } catch (error: unknown) {
       if (!current()) return;
-      const noAnswer = isTimeoutError(error);
+      const noAnswer = isUnansweredError(error);
       const message = noAnswer ? t('common.errors.changeNoAnswer') : getErrorMessage(error);
       if (!dismissedRef.current) {
         setTestResult({

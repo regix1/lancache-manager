@@ -382,7 +382,7 @@ test('a failed settings save raises one popup, and a guest sends no save', async
         }
       },
       notifyError: (...popup) => notified.push(popup),
-      isTimeoutError: panelUtil('isTimeoutError'),
+      isUnansweredError: panelUtil('isUnansweredError'),
       t: (key) => key
     });
 
@@ -414,7 +414,7 @@ test('a failed End Session or Cancel Login reaches an admin as one popup and a g
       addLog: (type, message) => logged.push([type, message]),
       getErrorMessage: (error) => error.message,
       getChangeErrorMessage: (error) => error.message,
-      isTimeoutError: () => false,
+      isUnansweredError: () => false,
       notifyError: (...popup) => notified.push(popup),
       t: (text) => text
     })();
@@ -488,7 +488,7 @@ test('an End Session the server answers with a failure key reaches an admin as o
       addLog: (type, message) => logged.push([type, message]),
       getErrorMessage: ({ body }) => `${body.stageKey}|${body.context.service}`,
       getChangeErrorMessage: ({ body }) => `${body.stageKey}|${body.context.service}`,
-      isTimeoutError: () => false,
+      isUnansweredError: () => false,
       notifyError: (...popup) => notified.push(popup),
       t: (key) => key
     })();
@@ -529,7 +529,7 @@ test('a 404 on End Session ends the session only while the page still holds it',
       addLog: (type, message) => logged.push([type, message]),
       getErrorMessage: (error) => error.message,
       getChangeErrorMessage: (error) => error.message,
-      isTimeoutError: () => false,
+      isUnansweredError: () => false,
       notifyError: (...popup) => notified.push(popup),
       t: (key) => key
     })();

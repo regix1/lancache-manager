@@ -39,7 +39,7 @@ import {
   type LoginService
 } from '@utils/loginService';
 import { copyText } from '@utils/clipboard';
-import { getChangeErrorMessage, getErrorMessage, isTimeoutError } from '@utils/error';
+import { getChangeErrorMessage, getErrorMessage, isUnansweredError } from '@utils/error';
 import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
 import { getApiUrl } from '@utils/constants';
 import '@/styles/features/access-setup.css';
@@ -451,12 +451,12 @@ export function AccessSetup({ opened, onClose }: { opened: boolean; onClose?: ()
       await refreshSetupStatus();
       onClose?.();
     } catch (failure: unknown) {
-      // The server keeps going after the browser stops waiting, so it may have saved the change. A
-      // local password can be stored even when the request after it was refused, and the form must
-      // not ask for a stored one again.
-      const timedOut = isTimeoutError(failure);
-      const status = timedOut || needsLocalPassword ? await refreshAuth() : null;
-      if (timedOut) {
+      // The server keeps going after the browser stops waiting or loses the connection, so it may
+      // have saved the change. A local password can be stored even when the request after it was
+      // refused, and the form must not ask for a stored one again.
+      const unanswered = isUnansweredError(failure);
+      const status = unanswered || needsLocalPassword ? await refreshAuth() : null;
+      if (unanswered) {
         await refreshSetupStatus();
         // Only a mode that changed or an initial setup that finished shows in the status; new
         // credentials for the same already-configured mode do not.

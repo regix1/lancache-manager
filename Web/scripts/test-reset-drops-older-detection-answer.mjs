@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { eventHub } from './component-hooks.mjs';
+import { eventHub, quietConsole, turns } from './component-hooks.mjs';
+import { EMPTY, FOUND, mountDetector } from './removal-managers.mjs';
 import { bindLifted, liftHookCallback } from './transpile-module.mjs';
 
 /**
- * A database reset empties the game detection lists. A detection read that was already out when
- * the reset finished answers with the games from before it, and that answer must not put them
- * back. The dropped read can no longer clear the section's failure, so the reset clears it.
+ * After a database reset the game detection lists are read again. A detection read that was already
+ * out when the reset finished answers with the games from before it, and that answer must not put
+ * them back. The dropped read can no longer clear the section's failure, so the new one clears it.
  *
  * The page's read, its snapshot writers and its reset handler are lifted out of the component as
  * shipped and share one request counter, one set of state and a stand-in hub.
@@ -83,6 +84,9 @@ test('an older detection answer after a database reset leaves the lists empty an
       onError: (error) => setters.setLoadError(error.message)
     });
     hub.deliver('DatabaseResetComplete', { success: true });
+    assert.equal(reads.length, 2, 'the reset sent no read of its own');
+    reads[1](EMPTY);
+    await turns(4);
     reads[0](PRE_RESET);
     await answered;
 
@@ -97,6 +101,40 @@ test('an older detection answer after a database reset leaves the lists empty an
     );
   } finally {
     unsubscribe();
+  }
+});
+
+test('a read that fails after a finished reset shows its error', async () => {
+  await quietConsole(async () => {
+    const section = mountDetector();
+    try {
+      await section.settle();
+      await section.answer([section.reads[0]], EMPTY);
+      section.hub.deliver('DatabaseResetComplete', { success: true });
+      section.reads.at(-1).reject(new Error('disk full'));
+      await section.settle();
+      assert.ok(section.body().includes('ErrorBlock'), 'the failed read says nothing');
+    } finally {
+      section.unmount();
+    }
+  });
+});
+
+test('Demo Mode sends no read after a finished reset', async () => {
+  const section = mountDetector({
+    MockDataService: { generateMockGameDetection: () => ({ games: [], services: [] }) }
+  });
+  try {
+    await section.settle();
+    await section.answer([section.reads[0]], FOUND);
+    section.props.mockMode = true;
+    await section.settle();
+    const sent = section.reads.length;
+    section.hub.deliver('DatabaseResetComplete', { success: true });
+    await section.settle();
+    assert.equal(section.reads.length, sent);
+  } finally {
+    section.unmount();
   }
 });
 

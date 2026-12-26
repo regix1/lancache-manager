@@ -925,7 +925,14 @@ if (!PLAYWRIGHT_PATH) {
               globalThis.focusHistory = [];
               globalThis.setUpperOpen(false);
             });
-            await page.waitForTimeout(600);
+            // Between the removal of the closed dialog and the moment the focus is given back,
+            // nothing holds the focus, for longer on a busy machine.
+            await waitForDialogClosed(page, 1);
+            await page.waitForFunction(
+              () => globalThis.document.activeElement !== globalThis.document.body
+            );
+            assert.equal(await readFocusTag(page), 'a-ctl in lower');
+            await page.waitForTimeout(300);
             assert.equal(await readFocusTag(page), 'a-ctl in lower');
             const history = await page.evaluate(() => globalThis.focusHistory);
             assert.equal(

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { quietConsole, stubTimeout, turns } from './component-hooks.mjs';
-import { compileToUrl } from './transpile-module.mjs';
+import { compileToUrl, compileTree } from './transpile-module.mjs';
 
 /**
  * A status call that never got an answer must not sign the service out. AuthContext already keeps
@@ -28,16 +28,14 @@ const SIGNED_IN_ADMIN = {
 };
 
 const loadAuthService = async () => {
+  const i18n = moduleUrl(`export default { t: (k) => k };`);
   const authServiceUrl = await compileToUrl('../src/services/auth.service.ts', {
-    '@/i18n': moduleUrl(`export default { t: (k) => k };`),
+    '@/i18n': i18n,
     '@utils/constants': moduleUrl(
       `export const getApiUrl = () => ''; export const APP_EVENTS = { SHOW_TOAST: 'show-toast' };`
     ),
     '@utils/antiforgery': moduleUrl(`export const antiforgeryHeaders = () => ({});`),
-    '@utils/error': moduleUrl(
-      `export const isAbortError = (e) => e?.name === 'AbortError';
-      export const isTimeoutError = (e) => e?.name === 'TimeoutError';`
-    ),
+    '@utils/error': await compileTree('../src/utils/error.ts', { '@/i18n': i18n }),
     '@utils/userInteractionTracker': moduleUrl(
       `export const hasRecentUserInteraction = () => false;`
     ),

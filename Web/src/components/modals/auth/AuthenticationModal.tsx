@@ -10,6 +10,7 @@ import authService from '@services/auth.service';
 import { requiresApiKey, usesOidc } from '@utils/accountMode';
 import {
   loginErrorKey,
+  signInByEnter,
   signInMode,
   signInServices,
   signInTextKey,
@@ -253,7 +254,7 @@ const AuthenticationModal: React.FC<AuthenticationModalProps> = ({
           username={username}
           password={password}
           onChange={handleCredentialChange}
-          onSubmit={handleAuthenticate}
+          onSubmit={() => signInByEnter(services, startService, handleAuthenticate)}
           apiKeyPlaceholder={t('modals.auth.placeholders.enterApiKey')}
           autoFocus
         />

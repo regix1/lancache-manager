@@ -7,7 +7,7 @@ import { shippedUtils } from './lifted-handlers.mjs';
 import { compileTree, declaredValue, englishI18n, make, moduleUrl } from './transpile-module.mjs';
 
 /** The shipped error helpers, their text read as its key the way `mountPane` reads the pane's. */
-const { getErrorMessage, isTimeoutError, isUnansweredError } = await import(
+const { getErrorMessage, isUnansweredError } = await import(
   await compileTree('../src/utils/error.ts', {
     '@/i18n': moduleUrl('export default { t: (key) => key };')
   })
@@ -87,7 +87,6 @@ export const guestPane = (hooks, t, bindings) => {
     },
     changeFailure,
     getErrorMessage,
-    isTimeoutError,
     isUnansweredError,
     failedWith,
     PREFILL_SERVICES: prefillServices.PREFILL_SERVICES,

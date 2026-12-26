@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { eventHub, heldPage, hookStore, quietConsole } from './component-hooks.mjs';
+import { quietConsole } from './component-hooks.mjs';
 import { ofType } from './component-tree.mjs';
-import { detectorOn } from './removal-managers.mjs';
+import { EMPTY, FOUND, mountDetector } from './removal-managers.mjs';
 
 /**
  * Management > Storage > Game Cache Detection, the shipped section with every read of its saved
@@ -13,59 +13,6 @@ import { detectorOn } from './removal-managers.mjs';
  *   - A finished scan asks for the game pictures again. Another event may replace the timer of its
  *     read, so the wish stays until a read starts that takes it, and comes back when that read fails.
  */
-
-const EMPTY = { hasCachedResults: false, games: [], services: [], unmappedServices: null };
-const FOUND = {
-  hasCachedResults: true,
-  games: [{ game_name: 'Dota 2', total_size_bytes: 1, datasources: [] }],
-  services: [],
-  unmappedServices: null,
-  lastDetectionTime: null,
-  totalGamesDetected: 1,
-  totalServicesDetected: 0
-};
-
-const mountDetector = () => {
-  const { hooks, draw, unmount } = hookStore();
-  const hub = eventHub();
-  const counts = { pictures: 0 };
-  const askForPictures = () => {
-    counts.pictures += 1;
-  };
-  const props = { isAdmin: true, mockMode: false, refreshKey: 0 };
-  let due = null;
-  let page;
-  const Detector = detectorOn(hooks, {
-    loadCachedDetectionSnapshot: (...args) => page.held('results')(...args),
-    buildLoadedResultsSummary: () => null,
-    useSignalR: () => hub,
-    useInvalidateImages: () => askForPictures,
-    useOperationBusy: () => false,
-    useCompletedRemovalPruning: () => undefined,
-    useNotifications: () => ({ addNotification: () => 'n1', runs: [] }),
-    // One timer, as shipped: a new schedule replaces the one that waits.
-    useTimeoutCallback: () => (callback) => {
-      due = callback;
-    }
-  });
-  page = heldPage(() => draw(() => Detector(props)), unmount);
-  const body = () => {
-    const tree = page.drawOnce();
-    const names = ['LoadingState', 'EmptyState', 'ErrorBlock', 'GamesList'];
-    return names.filter((name) => ofType(tree, name).length > 0);
-  };
-  /** Runs the waiting timer and returns the read it sent. */
-  const timerFires = () => {
-    assert.ok(due, 'no read was scheduled');
-    const before = page.reads.length;
-    const callback = due;
-    due = null;
-    callback();
-    assert.equal(page.reads.length, before + 1, 'the timer sent no read');
-    return page.reads.at(-1);
-  };
-  return { ...page, hub, props, body, counts, timerFires };
-};
 
 /** A mounted section whose first read found a game. */
 const loadedDetector = async () => {
@@ -209,6 +156,8 @@ test('a database reset during the first read ends the rows with the empty text',
     await section.settle();
     section.hub.deliver('DatabaseResetComplete', { success: true });
     await section.answer([section.reads[0]], FOUND);
+    assert.deepEqual(section.body(), ['LoadingState'], 'an answer from before the reset was drawn');
+    await section.answer([section.reads.at(-1)], EMPTY);
     assert.deepEqual(section.body(), ['EmptyState']);
   } finally {
     section.unmount();

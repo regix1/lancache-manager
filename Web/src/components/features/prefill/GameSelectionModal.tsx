@@ -1,6 +1,6 @@
 import { noAutofill } from '@utils/autofill';
 import { formatBytes } from '@utils/formatters';
-import { changeFailure, isTimeoutError } from '@utils/error';
+import { changeFailure, isUnansweredError } from '@utils/error';
 import { failedWith, type ChangeFailure } from '@utils/failureAttempt';
 import { shownGameName } from '@utils/shownGameName';
 import {
@@ -473,7 +473,7 @@ export function GameSelectionModal({
       const inPicker = stillOpen();
       const title = t('prefill.errors.saveSelectionFailed');
       if (inPicker) setSaveError(failedWith(changeFailure(title, err)));
-      if (isTimeoutError(err)) {
+      if (isUnansweredError(err)) {
         notifyError(t('common.errors.changeNoAnswer'), undefined, { silent: inPicker });
       } else {
         notifyError(title, err, { logLabel: 'Failed to save selection', silent: inPicker });

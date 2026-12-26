@@ -102,20 +102,7 @@ public sealed class RequestsLoggedDuringALogRewriteTests
                 [deleted] = late,
                 [untouched] = ["kept", .. late]
             };
-            // The last buffer may be copied after the check has ended, so the logs get the time a signal takes.
-            await Record.ExceptionAsync(() => CacheScanDetectionPhaseTests.WaitUntilAsync(
-                () => paths.All(path => expected[path].All(name => File.ReadAllText(path).Contains(Line(name), StringComparison.Ordinal)))));
-            var wrong = new List<string>();
-            foreach (string path in paths)
-            {
-                List<string> found = [.. File.ReadAllLines(path)];
-                string[] missing = [.. expected[path].Where(name => !found.Remove(Line(name).TrimEnd('\n')))];
-                if (missing.Length + found.Count > 0)
-                {
-                    wrong.Add($"{Path.GetFileName(path)}: not in the log: {string.Join(", ", missing)}; "
-                        + $"there a second time or not a request of its own: {string.Join(" | ", found)}");
-                }
-            }
+            List<string> wrong = await WrongLinesAsync(expected);
             Assert.True(wrong.Count == 0, string.Join(Environment.NewLine, wrong));
         }
         finally
@@ -125,8 +112,31 @@ public sealed class RequestsLoggedDuringALogRewriteTests
         }
     }
 
-    private static string Line(string name)
-        => $"[steam] 192.0.2.10 / - - - [01/Oct/2026:10:00:00 +0000] \"GET /{name} HTTP/1.1\" 200 1024 \"-\" \"Test\" \"HIT\" \"cdn.test\" \"-\"\n";
+    /// <summary>
+    /// Waits until each log holds the <see cref="Line"/> of every name <paramref name="expected"/> has for it, and
+    /// tells which are missing and what else is there.
+    /// </summary>
+    internal static async Task<List<string>> WrongLinesAsync(IReadOnlyDictionary<string, string[]> expected)
+    {
+        // The last buffer may be copied after the check has ended, so the logs get the time a signal takes.
+        await Record.ExceptionAsync(() => CacheScanDetectionPhaseTests.WaitUntilAsync(
+            () => expected.All(log => log.Value.All(name => File.ReadAllText(log.Key).Contains(Line(name), StringComparison.Ordinal)))));
+        var wrong = new List<string>();
+        foreach ((string path, string[] names) in expected)
+        {
+            List<string> found = [.. File.ReadAllLines(path)];
+            string[] missing = [.. names.Where(name => !found.Remove(Line(name).TrimEnd('\n')))];
+            if (missing.Length + found.Count > 0)
+            {
+                wrong.Add($"{Path.GetFileName(path)}: not in the log: {string.Join(", ", missing)}; "
+                    + $"there a second time or not a request of its own: {string.Join(" | ", found)}");
+            }
+        }
+        return wrong;
+    }
+
+    internal static string Line(string name, string service = "steam", string cacheStatus = "HIT")
+        => $"[{service}] 192.0.2.10 / - - - [01/Oct/2026:10:00:00 +0000] \"GET /{name} HTTP/1.1\" 200 1024 \"-\" \"Test\" \"{cacheStatus}\" \"cdn.test\" \"-\"\n";
 
     // What the program states about one log. The byte it read the log up to goes into the field the record has for it,
     // whatever its name; a record without such a field states nothing.

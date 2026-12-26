@@ -117,7 +117,7 @@ const openPage = ({ cached, statusReads, runStatusCheck }) => {
     setProgress: () => undefined,
     setStatus,
     clearCancel: () => undefined,
-    isTimeoutError: () => false,
+    isUnansweredError: () => false,
     keys: KEYS
   });
   return { page, currentOperationRef, loadAll, handleRun };

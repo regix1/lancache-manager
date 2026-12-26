@@ -1,5 +1,4 @@
 import React, { useState, useEffect, useCallback, useRef, type ReactNode } from 'react';
-import { storage } from '@utils/storage';
 import { getErrorMessage } from '@utils/error';
 import ApiService from '@services/api.service';
 import { useAuth } from '@contexts/useAuth';
@@ -14,13 +13,7 @@ import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
 import { useActiveExpiry } from '@hooks/useActiveExpiry';
 import { filterActiveEvents, nextFutureTimestamp } from '@utils/eventUtils';
 import { parseUtcDate } from '@utils/timezone';
-import type {
-  Event,
-  CreateEventRequest,
-  UpdateEventRequest,
-  SaveResult,
-  EventDataStackMode
-} from '../types';
+import type { Event, CreateEventRequest, UpdateEventRequest, SaveResult } from '../types';
 import { EventContext } from './EventContext.types';
 import { pruneMissingEventIds } from './TimeFilterContext.utils';
 import MockDataService from '../test/mockData.service';
@@ -54,47 +47,13 @@ export const EventProvider: React.FC<EventProviderProps> = ({ children, mockMode
   const storedBoundaryIdRef = useRef(0);
   const hasLoadedRef = useRef(false);
 
-  // Restore selected event ID from localStorage
-  const [selectedEventId, setSelectedEventIdState] = useState<number | null>(() => {
-    const saved = storage.getItem('lancache_selected_event_id');
-    return saved ? parseInt(saved, 10) : null;
-  });
-
-  // Data stack mode: 'eventOnly' or 'eventAndCurrent'
-  const [dataStackMode, setDataStackModeState] = useState<EventDataStackMode>(() => {
-    const saved = storage.getItem('lancache_event_data_stack_mode');
-    return (saved as EventDataStackMode) || 'eventOnly';
-  });
-
-  // Computed: get selected event object
-  const selectedEvent = selectedEventId
-    ? events.find((e) => e.id === selectedEventId) || null
-    : null;
-
-  // Persist selected event ID
-  const setSelectedEventId = useCallback((id: number | null) => {
-    setSelectedEventIdState(id);
-    if (id !== null) {
-      storage.setItem('lancache_selected_event_id', id.toString());
-    } else {
-      storage.removeItem('lancache_selected_event_id');
-    }
-  }, []);
-
-  // Persist data stack mode
-  const setDataStackMode = useCallback((mode: EventDataStackMode) => {
-    setDataStackModeState(mode);
-    storage.setItem('lancache_event_data_stack_mode', mode);
-  }, []);
-
   // Fetch all events
   const refreshEvents = useCallback(async () => {
     // Claim the latest request id up front. Several call sites can overlap (SignalR handlers
     // fire refreshEvents without awaiting, the mount effect re-runs whenever this callback's
     // identity changes), so an older call can resolve after a newer one already updated the
-    // list. Without this guard that stale write used to delete a selection the newer list
-    // still supports (the prune effect below then also removes that id from
-    // `selectedEventIds` once it re-checks against the newer `events`).
+    // list. Without this guard that stale write would put the older list back, and the prune
+    // effect below would take an event the newer list still has out of `selectedEventIds`.
     const requestId = ++refreshRequestIdRef.current;
     const boundaryIdAtSend = boundaryRequestIdRef.current;
     if (!hasLoadedRef.current) {
@@ -107,9 +66,6 @@ export const EventProvider: React.FC<EventProviderProps> = ({ children, mockMode
       const now = Date.now();
       setEvents(mockEvents);
       setActiveEvents(filterActiveEvents(mockEvents, now));
-      if (selectedEventId && !mockEvents.some((event) => event.id === selectedEventId)) {
-        setSelectedEventId(null);
-      }
       hasLoadedRef.current = true;
       setLoading(false);
       return;
@@ -146,13 +102,7 @@ export const EventProvider: React.FC<EventProviderProps> = ({ children, mockMode
       }
 
       if (allEventsResult.status === 'fulfilled') {
-        const allEvents = allEventsResult.value;
-        setEvents(allEvents);
-
-        // Clear selected event if it no longer exists
-        if (selectedEventId && !allEvents.find((e) => e.id === selectedEventId)) {
-          setSelectedEventId(null);
-        }
+        setEvents(allEventsResult.value);
       } else {
         // The events on screen stay, and the reader is told that the read failed. The identity
         // reset below keeps one session's events from reaching the next.
@@ -168,7 +118,7 @@ export const EventProvider: React.FC<EventProviderProps> = ({ children, mockMode
         setLoading(false);
       }
     }
-  }, [mockMode, selectedEventId, setSelectedEventId]);
+  }, [mockMode]);
 
   // Initial load - fetch when authenticated or in guest mode
   const hasAccess = hasSession;
@@ -329,15 +279,12 @@ export const EventProvider: React.FC<EventProviderProps> = ({ children, mockMode
   const deleteEvent = useCallback(
     async (id: number): Promise<void> => {
       await ApiService.deleteEvent(id);
-      if (selectedEventId === id) {
-        setSelectedEventId(null);
-      }
       setEvents((current) => current.filter((item) => item.id !== id));
       setActiveEvents((current) => current.filter((item) => item.id !== id));
       // The dialog stays locked until this resolves, so it does not wait for the list read.
       void refreshEvents();
     },
-    [selectedEventId, setSelectedEventId, refreshEvents]
+    [refreshEvents]
   );
 
   // Keep ref updated for SignalR handlers
@@ -390,13 +337,8 @@ export const EventProvider: React.FC<EventProviderProps> = ({ children, mockMode
       value={{
         events,
         activeEvents: shownActiveEvents,
-        selectedEventId,
-        selectedEvent,
-        dataStackMode,
         loading,
         error,
-        setSelectedEventId,
-        setDataStackMode,
         createEvent,
         updateEvent,
         deleteEvent,

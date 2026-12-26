@@ -58,10 +58,21 @@ export function isErrorWithoutReason(error: unknown): boolean {
 }
 
 /**
- * True when a failed change may still have been stored: its time ran out, or the failure names no
- * reason, such as a lost connection or a gateway page.
+ * True when an answer without a reason cannot say what became of a change: its body could not be read,
+ * a gateway answered in the server's place, or the server is upgrading its database (a 503 with a code).
+ */
+function isServerAnswerMissing(error: ApiError): boolean {
+  return error.kind === 'parse' || error.status >= 502;
+}
+
+/**
+ * True when a failed change may still have been stored: its time ran out, the connection was lost,
+ * or the answer cannot say what became of it. An empty 4xx or 500 is a refusal.
  */
 export function isUnansweredError(error: unknown): boolean {
+  if (error instanceof ApiError) {
+    return isErrorWithoutReason(error) && isServerAnswerMissing(error);
+  }
   return isTimeoutError(error) || isErrorWithoutReason(error);
 }
 
@@ -92,7 +103,7 @@ export function getErrorMessage(error: unknown): string {
     }
     // No reason in the body: an empty proxy 502, an HTML gateway page, a bare 401 challenge or a
     // framework ProblemDetails. The status is all that is known, so it maps to one sentence per class.
-    if (error.status === 502 || error.status === 503 || error.status === 504) {
+    if (isServerAnswerMissing(error)) {
       return i18n.t('common.errors.serverUnreachable');
     }
     if (error.status === 401 || error.status === 403) {
@@ -114,11 +125,11 @@ export function getErrorMessage(error: unknown): string {
 }
 
 /**
- * {@link getErrorMessage} for a request that changes something. One that ran out of time may still
- * go through on the server, so its text says that instead of "timed out".
+ * {@link getErrorMessage} for a request that changes something. One that got no answer may still go
+ * through on the server, so its text says that instead of "timed out" or "could not reach".
  */
 export function getChangeErrorMessage(error: unknown): string {
-  return isTimeoutError(error) ? i18n.t('common.errors.changeNoAnswer') : getErrorMessage(error);
+  return isUnansweredError(error) ? i18n.t('common.errors.changeNoAnswer') : getErrorMessage(error);
 }
 
 /**
@@ -126,5 +137,8 @@ export function getChangeErrorMessage(error: unknown): string {
  * still go through, so its text stands without a `title` that says it failed.
  */
 export function changeFailure(title: string, error: unknown): { title?: string; text: string } {
-  return { title: isTimeoutError(error) ? undefined : title, text: getChangeErrorMessage(error) };
+  return {
+    title: isUnansweredError(error) ? undefined : title,
+    text: getChangeErrorMessage(error)
+  };
 }

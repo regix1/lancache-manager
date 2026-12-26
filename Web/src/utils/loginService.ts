@@ -10,7 +10,10 @@ export interface LoginService {
   kind: LoginKind;
   displayName: string;
   environmentFields: EnvironmentField[];
-  /** Sent only to the primary administrator, and not when an environment variable sets the list. */
+  /**
+   * Sent only to the primary administrator, or to everybody while sign-in is off and no account
+   * exists. Never sent when an environment variable sets the list.
+   */
   allowedSubjects?: string[];
 }
 
@@ -47,6 +50,19 @@ export function signInServices(
 export function signInMode(services: readonly LoginService[], mode: AccountMode): AccountMode {
   if (services.length > 0 || !usesOidc(mode)) return mode;
   return mode === 'apiKeyOidc' ? 'apiKeyPassword' : 'password';
+}
+
+/**
+ * What Enter in a sign-in form's boxes does: the one service offered starts, as its button does, and
+ * without a service the password signs in. With several services only the person can say which.
+ */
+export function signInByEnter(
+  services: readonly LoginService[],
+  startService: (service: LoginService) => Promise<void>,
+  signInWithPassword: () => Promise<void>
+): void {
+  if (services.length === 0) void signInWithPassword();
+  else if (services.length === 1) void startService(services[0]);
 }
 
 /** The translation key for the line above a sign-in form. */

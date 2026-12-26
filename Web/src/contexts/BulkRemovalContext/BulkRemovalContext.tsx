@@ -213,7 +213,7 @@ export const BulkRemovalProvider: React.FC<BulkRemovalProviderProps> = ({ childr
   // provider hoist.
   const cacheRunOptionsRef = useRef<BulkRemovalRunOptions | null>(null);
 
-  const { run: runCacheQueue, state: cacheState } = useBatchQueue<BulkQueueEntry>({
+  const { run: runCacheQueue } = useBatchQueue<BulkQueueEntry>({
     onSettled: () => {
       const opts = cacheRunOptionsRef.current;
       opts?.onRunningChange?.(false);
@@ -379,8 +379,6 @@ export const BulkRemovalProvider: React.FC<BulkRemovalProviderProps> = ({ childr
     },
     [addNotification, updateNotification, runCacheQueue, followBatchItem, t]
   );
-
-  const isCacheRemovalRunning = cacheState.status === 'running';
 
   // --- Evicted-items queue -------------------------------------------------
   // Sequential/cancelable pipeline like the cache queue, but each item hits a
@@ -641,7 +639,6 @@ export const BulkRemovalProvider: React.FC<BulkRemovalProviderProps> = ({ childr
   const contextValue = useMemo(
     () => ({
       runCacheRemoval,
-      isCacheRemovalRunning,
       runEvictedRemoval,
       isEvictedRemovalRunning,
       runLogRemoval,
@@ -649,7 +646,6 @@ export const BulkRemovalProvider: React.FC<BulkRemovalProviderProps> = ({ childr
     }),
     [
       runCacheRemoval,
-      isCacheRemovalRunning,
       runEvictedRemoval,
       isEvictedRemovalRunning,
       runLogRemoval,

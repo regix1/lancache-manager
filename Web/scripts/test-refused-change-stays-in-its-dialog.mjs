@@ -6,6 +6,7 @@ import {
   adminAnswers,
   cachedCorruptionScan,
   iso,
+  openSchedules,
   runningEvent,
   schedulesAnswers
 } from './live-refetch-harness.mjs';
@@ -15,6 +16,9 @@ import { prefillSessionAnswers } from './prefill-page.mjs';
 import { countsRow, mountHistory, scanRow } from './removal-managers.mjs';
 import {
   answers,
+  fromCardMenu,
+  fromMenu,
+  fromPaneMenu,
   GUEST_SESSION,
   managementCard,
   openPane,
@@ -52,28 +56,6 @@ const openUsersPane =
     await openPane(opened.page, t, title, filter);
     return opened;
   };
-
-/**
- * Picks the item `item`, its words filled with `values`, in the menu that the button `button` opens
- * in the part `within(page)` of the page.
- */
-const fromMenu =
-  (within, button) =>
-  (item, values) =>
-  async ({ page }) => {
-    await within(page)
-      .getByRole('button', { name: t(button), exact: true })
-      .first()
-      .click();
-    await page.evaluate(settle);
-    await page.getByText(english(item, values), { exact: true }).last().click();
-  };
-
-const fromPaneMenu = fromMenu((page) => page.locator('.split-view-detail'), 'common.moreActions');
-
-/** `fromMenu` for the menu of the Management card titled `card`. */
-const fromCardMenu = (card, item, values) =>
-  fromMenu((page) => managementCard(page, card), 'management.actions.menuLabel')(item, values);
 
 /** Management > Prefill Sessions with one live guest session and one banned guest. */
 const openPrefillSessions = (browser) =>
@@ -143,17 +125,6 @@ const openEviction = (browser) =>
         }
       ]
     }
-  });
-
-/** Management > Schedules with one prefill schedule for each service, over `answers` too. */
-const openSchedules = (browser, answers = {}) =>
-  openTab(browser, {
-    width: 1440,
-    language: 'en',
-    stored: { 'management-active-section': 'schedules' },
-    route: server({ ...schedulesAnswers('dark-default'), ...answers }),
-    tab: 'management',
-    shown: '.scheduled-prefill-schedule-table__cell--container'
   });
 
 const GUEST_ACCESS = t('activeSessions.access.title');
@@ -274,21 +245,21 @@ const DIALOGS = {
     values: { count: 1 }
   },
   'running every schedule': {
-    open: openSchedules,
+    open: (browser) => openSchedules(browser, { route: server(schedulesAnswers('dark-default')) }),
     ask: press('management.schedules.runAll'),
     path: '/api/system/schedules/run-all',
     confirm: 'management.schedules.runAllConfirmButton',
     title: 'management.schedules.runAllFailed'
   },
   'resetting every schedule': {
-    open: openSchedules,
+    open: (browser) => openSchedules(browser, { route: server(schedulesAnswers('dark-default')) }),
     ask: press('management.schedules.resetToDefaults'),
     path: '/api/system/schedules/reset',
     confirm: 'management.schedules.resetConfirmButton',
     title: 'management.schedules.resetFailed'
   },
   'deleting a prefill schedule': {
-    open: openSchedules,
+    open: (browser) => openSchedules(browser, { route: server(schedulesAnswers('dark-default')) }),
     ask: fromMenu(
       (page) =>
         page.locator('.scheduled-prefill-schedule-table__row', { hasText: 'Steam nightly' }),
@@ -465,7 +436,9 @@ for (const [name, target] of Object.entries(DIALOGS))
 
 browserTest('the shared prefill settings say why each of their changes failed', async (browser) => {
   const validity = '/api/system/prefill/persistent/validity';
-  const { context, page } = await openSchedules(browser, { [validity]: { days: 90 } });
+  const { context, page } = await openSchedules(browser, {
+    route: server({ ...schedulesAnswers('dark-default'), [validity]: { days: 90 } })
+  });
   const settings = page.getByRole('dialog', { name: t(`${PREFILL}.settings.title`) });
   const count = async (words) => (await settings.evaluate(shownText)).split(words).length - 1;
   const save = async () => {

@@ -221,7 +221,7 @@ test('an unsaved rate edit whose row an admin lock hides is neither counted nor 
 });
 
 /** The shipped refresh-rate provider for the auth state `auth.current`, fed `preferences.current`. */
-const { isTimeoutError } = await import(
+const { isUnansweredError } = await import(
   await compileTree('../src/utils/error.ts', { '@/i18n': englishI18n })
 );
 const mountRefreshRates = async (auth, preferences, systemRead, hub = eventHub()) => {
@@ -255,7 +255,7 @@ const mountRefreshRates = async (auth, preferences, systemRead, hub = eventHub()
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
       },
       getErrorMessage: (error) => error.message,
-      isTimeoutError,
+      isUnansweredError,
       saveInTurn,
       SAVE_TIMEOUT_MS,
       useSignalR: () => hub,

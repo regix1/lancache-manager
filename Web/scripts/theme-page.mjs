@@ -141,7 +141,6 @@ export const themeManagerOn = (hooks, bindings) =>
       changeFailure,
       failedWith,
       getErrorMessage: (error) => (error instanceof Error ? error.message : String(error)),
-      isTimeoutError,
       isUnansweredError,
       assertOkOrGone,
       ApiError,
@@ -228,11 +227,6 @@ const EDIT_MODAL = 'src/components/modals/theme/EditThemeModal.tsx';
 const PREVIEW_THEME_ID = declaredValue('src/utils/constants.ts', 'PREVIEW_THEME_ID');
 const { toPreviewTheme, toTheme } = await import(
   await compileTree('../src/components/modals/theme/constants.ts')
-);
-const { isTimeoutError } = await import(
-  await compileTree('../src/utils/error.ts', {
-    '@/i18n': moduleUrl('export default { t: (key) => key };')
-  })
 );
 const SAVE_TIMEOUT_MS = declaredValue('src/utils/saveQueue.ts', 'SAVE_TIMEOUT_MS');
 export { PREVIEW_THEME_ID };

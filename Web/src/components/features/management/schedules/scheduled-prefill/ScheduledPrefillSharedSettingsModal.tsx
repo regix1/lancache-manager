@@ -18,7 +18,6 @@ import {
   getChangeErrorMessage,
   getErrorMessage,
   isAbortError,
-  isTimeoutError,
   isUnansweredError
 } from '@utils/error';
 import { failedAttempt, failedWith, type FailureAttempt } from '@utils/failureAttempt';
@@ -171,10 +170,10 @@ export function ScheduledPrefillSharedSettingsModal({
     if (saving || clearing) return;
     const opening = session.current.id;
     const current = () => session.current.opened && session.current.id === opening;
-    // A change that got no answer in time may still go through, so its text does not call it failed.
+    // A change that got no answer may still go through, so its text does not call it failed.
     const failureText = (key: 'saveError' | 'clearLogins.failed', error: unknown) => {
       const reason = getChangeErrorMessage(error);
-      return isTimeoutError(error) ? reason : t(`${baseKey}.settings.${key}`, { error: reason });
+      return isUnansweredError(error) ? reason : t(`${baseKey}.settings.${key}`, { error: reason });
     };
     // The lines of the popup for a save that ends after the dialog closed. Without an answer the
     // text above does not say which setting it is about, so the popup names it.
@@ -183,7 +182,7 @@ export function ScheduledPrefillSharedSettingsModal({
       error: unknown
     ): [string, string?] => {
       const failure = failureText('saveError', error);
-      if (!isTimeoutError(error)) return [failure];
+      if (!isUnansweredError(error)) return [failure];
       const setting = t(`${baseKey}.settings.${label}`);
       return [t(`${baseKey}.settings.oneSetting`, { setting }), failure];
     };

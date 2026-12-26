@@ -36,7 +36,7 @@ const mountCard = (reads) => {
     useAccordionGroupItem: () => undefined,
     getErrorMessage: (error) => error.message,
     getChangeErrorMessage: (error) => error.message,
-    isTimeoutError: () => false,
+    isUnansweredError: () => false,
     formatBytes: (bytes) => `${bytes} B`,
     ApiService: {
       getCacheSliceSize: () => reads.shift()(),

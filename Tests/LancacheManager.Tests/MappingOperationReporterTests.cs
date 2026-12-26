@@ -217,6 +217,9 @@ public class MappingOperationReporterTests
         Assert.Equal(OperationStatus.Skipped, complete.Status);
         Assert.Equal(0, complete.PercentComplete);
         Assert.Equal($"{definition.StageKeyPrefix}.skippedNothingToDo", complete.StageKey);
+        // The card words the stage key while no error stands beside it; the row keeps the same key for Schedule History.
+        Assert.Null(complete.Error);
+        Assert.Equal($"{definition.StageKeyPrefix}.skippedNothingToDo", tracker.GetOperation(reporter.OperationId)!.Message);
         Assert.Empty(tracker.GetActiveOperations(definition.OperationType));
     }
 

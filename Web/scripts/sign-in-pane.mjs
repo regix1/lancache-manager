@@ -2,7 +2,7 @@ import React from 'react';
 import { heldPage, hookStore } from './component-hooks.mjs';
 import { withStubs } from './component-tree.mjs';
 import { compileTree, make } from './transpile-module.mjs';
-import { changeFailure, failedWith, isTimeoutError } from './failure-attempt.mjs';
+import { changeFailure, failedWith, isUnansweredError } from './failure-attempt.mjs';
 
 const { usesOidc } = await import(await compileTree('../src/utils/accountMode.ts'));
 
@@ -37,7 +37,7 @@ export const mountSignInPane = (useAuth, bindings = {}) => {
       useAuth,
       usesOidc,
       changeFailure,
-      isTimeoutError,
+      isUnansweredError,
       SAVE_TIMEOUT_MS: 30000,
       failedWith,
       API_BASE: '/api',

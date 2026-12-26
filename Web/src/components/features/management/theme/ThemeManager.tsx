@@ -19,7 +19,7 @@ import { useMockMode } from '@contexts/useMockMode';
 import { DisabledActionGate } from '@components/features/management/DisabledActionGate';
 import ApiService from '@services/api.service';
 import { ApiError, assertOk, assertOkOrGone } from '@services/apiError';
-import { changeFailure, getErrorMessage, isTimeoutError, isUnansweredError } from '@utils/error';
+import { changeFailure, getErrorMessage, isUnansweredError } from '@utils/error';
 import { SAVE_TIMEOUT_MS } from '@utils/saveQueue';
 import {
   failedAttempt,
@@ -266,7 +266,7 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
   // What a dialog shows for a save that failed. One with no answer may still be stored, so the list
   // is read again to show what the server kept.
   const saveFailureText = (error: unknown): string => {
-    if (!isTimeoutError(error)) return getErrorMessage(error);
+    if (!isUnansweredError(error)) return getErrorMessage(error);
     void loadThemes();
     return t('common.errors.changeNoAnswer');
   };
@@ -872,13 +872,13 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
           deletedIds.push(theme.meta.id);
         } catch (error) {
           failures.push(error);
-          if (isTimeoutError(error)) break;
+          if (isUnansweredError(error)) break;
         }
       }
 
       const choice = await leaveDeletedThemes(deletedIds);
       if (failures.length > 0) {
-        throw failures.find(isChangedMeanwhile) ?? failures.find(isTimeoutError) ?? failures[0];
+        throw failures.find(isChangedMeanwhile) ?? failures.find(isUnansweredError) ?? failures[0];
       }
       setCleanupThemesPending(null);
       // A reload would take the message of a choice that was not stored off the screen
@@ -962,7 +962,7 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
       notifySuccess(t('management.themes.notifications.uploadSuccess'));
       await loadThemes();
     } catch (error: unknown) {
-      if (isTimeoutError(error)) {
+      if (isUnansweredError(error)) {
         notifyError(t('common.errors.changeNoAnswer'));
         await loadThemes();
       } else {

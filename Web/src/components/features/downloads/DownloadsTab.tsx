@@ -17,7 +17,7 @@ import { useClientGroups } from '@contexts/useClientGroups';
 import { useClientHostnames } from '@contexts/useClientHostnames';
 import { storage } from '@utils/storage';
 import ApiService, { type RetroDownloadDto } from '@services/api.service';
-import { getErrorMessage, isTimeoutError } from '@utils/error';
+import { getErrorMessage, isUnansweredError } from '@utils/error';
 import { failedWith } from '@utils/failureAttempt';
 import { downloadTextFile } from '@utils/downloadTextFile';
 import { useEvictionMode } from '@hooks/useEvictionMode';
@@ -1258,7 +1258,7 @@ const DownloadsTab: React.FC = () => {
       // handler has nothing left to wait for or to bump itself.
       await ApiService.clearImageCache();
     } catch (error) {
-      if (isTimeoutError(error)) {
+      if (isUnansweredError(error)) {
         notifyError(t('common.errors.changeNoAnswer'));
       } else {
         notifyError(t('downloads.tab.errors.clearImageCacheFailed'), error, {

@@ -25,7 +25,7 @@ import { useConfig } from '@contexts/useConfig';
 import { useDirectoryPermissionsContext } from '@contexts/useDirectoryPermissionsContext';
 import { useSelectionSet } from '@hooks/useSelectionSet';
 import { useHeldValue } from '@hooks/useHeldValue';
-import { getChangeErrorMessage, getErrorMessage, isTimeoutError } from '@utils/error';
+import { getChangeErrorMessage, getErrorMessage, isUnansweredError } from '@utils/error';
 import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
 import { useOperationBusy } from '@/hooks/useOperationBusy';
 import { useReconnectRefetch } from '@/hooks/useReconnectRefetch';
@@ -246,7 +246,7 @@ const DatasourcesManager: React.FC<DatasourcesManagerProps> = ({
         ...prev,
         [name]: {
           ...failedAttempt(getChangeErrorMessage(err))(prev[name] ?? null),
-          unanswered: isTimeoutError(err)
+          unanswered: isUnansweredError(err)
             ? { overrideBytes: source.cacheSizeOverrideBytes, draft }
             : null
         }
@@ -447,7 +447,7 @@ const DatasourcesManager: React.FC<DatasourcesManagerProps> = ({
       await ApiService.processAllLogs();
       onDataRefresh?.();
     } catch (err: unknown) {
-      if (isTimeoutError(err)) onError?.(t('common.errors.changeNoAnswer'));
+      if (isUnansweredError(err)) onError?.(t('common.errors.changeNoAnswer'));
       else onError?.(t('management.datasources.errors.processingFailed'), err);
     } finally {
       setActionLoading(null);
@@ -462,7 +462,7 @@ const DatasourcesManager: React.FC<DatasourcesManagerProps> = ({
       await ApiService.processDatasourceLogs(datasourceName);
       onDataRefresh?.();
     } catch (err: unknown) {
-      if (isTimeoutError(err)) onError?.(t('common.errors.changeNoAnswer'));
+      if (isUnansweredError(err)) onError?.(t('common.errors.changeNoAnswer'));
       else onError?.(t('management.datasources.errors.processingFailed'), err);
     } finally {
       setActionLoading(null);

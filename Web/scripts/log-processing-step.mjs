@@ -3,11 +3,7 @@ import React from 'react';
 import ts from 'typescript';
 import { hookStore } from './component-hooks.mjs';
 import { withStubs } from './component-tree.mjs';
-import {
-  ApiError as ShippedApiError,
-  isTimeoutError,
-  isUnansweredError
-} from './failure-attempt.mjs';
+import { ApiError as ShippedApiError, isUnansweredError } from './failure-attempt.mjs';
 import { bindLifted, compileToUrl, findSoleNode, make, parseSource } from './transpile-module.mjs';
 
 const { STATUS_SURFACE_CLASSES, VARIANT_BY_STATUS } = await import(
@@ -296,7 +292,6 @@ export async function startWizard(overrides) {
       getLogPositions: () => Promise.resolve([])
     },
     getErrorMessage: (error) => error.message,
-    isTimeoutError,
     isUnansweredError,
     formatCount: String,
     Button: 'Button',

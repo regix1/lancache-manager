@@ -14,7 +14,6 @@ import {
   ApiError,
   failedAttempt,
   isErrorWithoutReason,
-  isTimeoutError,
   isUnansweredError
 } from './failure-attempt.mjs';
 import { compileToUrl, make } from './transpile-module.mjs';
@@ -108,7 +107,6 @@ export const mountEventModal = ({
       getEventColorVar: (index) => `color-${index}`,
       getErrorMessage: (error) => error.message,
       isErrorWithoutReason,
-      isTimeoutError,
       isUnansweredError,
       failedAttempt,
       APP_EVENTS: { NAVIGATE_TO_TAB: 'navigate-to-tab' }

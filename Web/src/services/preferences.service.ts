@@ -1,5 +1,6 @@
 import { API_BASE } from '../utils/constants';
 import ApiService from './api.service';
+import { assertOk } from './apiError';
 import {
   failedResetIncludes,
   type DatabaseResetProgressEvent,
@@ -7,6 +8,7 @@ import {
   type UserSessionRevokedEvent
 } from '../contexts/SignalRContext/types';
 import { APP_EVENTS } from '@utils/constants';
+import { isUnansweredError } from '@utils/error';
 import { SAVE_TIMEOUT_MS, saveInTurn } from '@utils/saveQueue';
 import {
   DEFAULT_PREFERENCES,
@@ -136,17 +138,13 @@ class PreferencesService {
         })
       );
 
-      if (response.ok) {
-        return 'saved';
-      }
-
-      console.error(`[PreferencesService] Failed to update preference ${key}:`, response.status);
-      return 'failed';
+      await assertOk(response);
+      return 'saved';
     } catch (error: unknown) {
-      // The deadline arrives here as an abort, and it is the one outcome the client cannot read as
-      // a refusal: the request it gave up on may be committing.
+      // The deadline arrives here as an abort. Neither it nor another missing answer can be read as a
+      // refusal: the request may be committing.
       console.error(`[PreferencesService] Error updating preference ${key}:`, error);
-      return controller.signal.aborted ? 'noAnswer' : 'failed';
+      return controller.signal.aborted || isUnansweredError(error) ? 'noAnswer' : 'failed';
     } finally {
       clearTimeout(timeoutId);
     }

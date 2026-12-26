@@ -18,7 +18,7 @@ import {
   parseSource,
   collectNodes
 } from './transpile-module.mjs';
-import { failedWith, isTimeoutError } from './failure-attempt.mjs';
+import { failedWith, isUnansweredError } from './failure-attempt.mjs';
 import { ModalScrollLayout } from './component-tree.mjs';
 import { containerListWait } from './scheduled-containers.mjs';
 import {
@@ -1188,7 +1188,7 @@ const savedLoginAction = ({
     getErrorMessage: (error) => error.message,
     getChangeErrorMessage: (error) => error.message,
     failedWith,
-    isTimeoutError
+    isUnansweredError
   });
   const login = bindLifted(persistentLoginSource, {
     act,

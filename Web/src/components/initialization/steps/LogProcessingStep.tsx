@@ -499,12 +499,9 @@ export const LogProcessingStep: React.FC<LogProcessingStepProps> = ({
       try {
         await ApiService.forceKillOperation(operationId);
       } catch (err: unknown) {
-        const status = err instanceof ApiError ? err.status : null;
         // A 404: the run already ended and was dropped. The watchdog reads how the step ends.
-        if (status !== 404) {
-          // The server answered with a refusal, even when its body names no reason.
-          const answered = status !== null && ![502, 503, 504].includes(status);
-          if (answered || !isUnansweredError(err)) throw err;
+        if (!(err instanceof ApiError && err.status === 404)) {
+          if (!isUnansweredError(err)) throw err;
           // The stop may be under way or may never have arrived, so Cancel can be pressed again.
           setNotice({ tone: 'error', message: t('common.errors.changeNoAnswer') });
         }

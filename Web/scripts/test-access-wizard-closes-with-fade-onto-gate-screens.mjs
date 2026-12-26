@@ -127,7 +127,6 @@ const SCREENS = {
       isLoading: false,
       refreshAuth: async () => undefined,
       prefillEnabled: true,
-      isBanned: false,
       authenticationEnabled: true,
       accountMode: 'password'
     },
@@ -148,7 +147,6 @@ const SCREENS = {
       isLoading: false,
       refreshAuth: async () => undefined,
       prefillEnabled: false,
-      isBanned: false,
       authenticationEnabled: true,
       accountMode: 'password'
     },

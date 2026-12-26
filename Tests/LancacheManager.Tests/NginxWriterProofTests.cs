@@ -575,47 +575,19 @@ public sealed class NginxWriterProofTests : IDisposable
         Directory.CreateDirectory(Path.GetDirectoryName(candidatePath)!);
         await File.WriteAllTextAsync(candidatePath, "candidate");
         File.SetLastWriteTimeUtc(candidatePath, new DateTime(2026, 9, 26, 17, 0, 0, DateTimeKind.Utc));
-        var reportPath = Path.Combine(_root, "corruption-report.json");
-        var detect = new ProcessStartInfo
-        {
-            FileName = binary,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            CreateNoWindow = true
-        };
-        detect.ArgumentList.Add("detect");
-        detect.ArgumentList.Add(logs);
-        detect.ArgumentList.Add(cache);
-        detect.ArgumentList.Add(reportPath);
-        detect.ArgumentList.Add("UTC");
-        detect.ArgumentList.Add("3");
-        detect.ArgumentList.Add("--scan-started-utc");
-        detect.ArgumentList.Add("2026-09-26T18:01:00Z");
-        using (var process = Process.Start(detect))
-        {
-            Assert.NotNull(process);
-            await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(20));
-            Assert.True(process.ExitCode == 0, await process.StandardError.ReadToEndAsync());
-        }
-        var report = JsonNode.Parse(await File.ReadAllTextAsync(reportPath))!.AsObject();
-        var candidates = report["candidates"]!.AsArray();
-        Assert.Single(candidates);
-        foreach (var candidate in candidates)
-        {
-            candidate!.AsObject()["datasource"] = "alpha";
-        }
+        const string scanStarted = "2026-09-26T18:01:00Z";
+        JsonObject report = await CorruptionEvidenceFile.ScanAsync(
+            binary,
+            logs,
+            cache,
+            Path.Combine(_root, "corruption-report.json"),
+            "alpha",
+            "UTC",
+            "3",
+            "--scan-started-utc",
+            scanStarted);
         var evidencePath = Path.Combine(_root, "corruption-evidence.json");
-        var evidence = new JsonObject
-        {
-            ["contract_version"] = 4,
-            ["scan_id"] = Guid.NewGuid().ToString(),
-            ["scan_started_utc"] = "2026-09-26T18:01:00Z",
-            ["detection_method"] = "repeated_miss",
-            ["threshold"] = 3,
-            ["datasource"] = "alpha",
-            ["candidates"] = candidates.DeepClone()
-        };
-        await File.WriteAllTextAsync(evidencePath, evidence.ToJsonString());
+        await CorruptionEvidenceFile.WriteAsync(evidencePath, report, 4, "repeated_miss", "alpha", scanStarted);
         var source = new ResolvedDatasource
         {
             Name = "alpha",

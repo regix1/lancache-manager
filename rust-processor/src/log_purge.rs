@@ -27,7 +27,7 @@ use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io::{BufWriter, Write as IoWrite};
 use std::path::{Path, PathBuf};
 
@@ -330,6 +330,53 @@ fn unchanged_record(path: &Path, identity: FileIdentity) -> PublicationRecord {
     }
 }
 
+/// `read_bytes` is None for a compressed log, and for one that something outside the app deleted.
+fn deleted_record(
+    path: &Path,
+    identity: FileIdentity,
+    read_bytes: Option<u64>,
+) -> PublicationRecord {
+    PublicationRecord {
+        target_path: path.to_path_buf(),
+        original_identity: identity,
+        temporary_identity: None,
+        published_identity: None,
+        changed: true,
+        deleted: true,
+        read_bytes,
+    }
+}
+
+/// Notes a replaced or deleted log at once, in a file beside the result that holds one record per
+/// line. nginx writes on into the old log whether or not this program gets to write a result the
+/// host accepts, and the host copies those lines from what is noted here.
+fn note_replaced_log(record: &PublicationRecord) {
+    let Some(mut path) = std::env::var_os(LOG_RESULT_ENV) else {
+        return;
+    };
+    path.push(".replaced");
+    let noted = (|| -> Result<()> {
+        // The line break comes first: a note that a full disk cut off then does not run into the
+        // next one.
+        let note = format!("\n{}", serde_json::to_string(record)?);
+        let mut notes = OpenOptions::new().create(true).append(true).open(&path)?;
+        notes.write_all(note.as_bytes())?;
+        Ok(())
+    })();
+    // The log is already replaced, so its counts and its record still have to reach the host.
+    if let Err(error) = noted {
+        eprintln!(
+            "Warning: failed to note that {} was replaced: {error:#}",
+            record.target_path.display()
+        );
+    }
+}
+
+/// Notes a whole log that was deleted outside a rewrite, with its length just before the delete.
+pub fn note_deleted_log(path: &Path, identity: &FileIdentity, len: u64) {
+    note_replaced_log(&deleted_record(path, identity.clone(), Some(len)));
+}
+
 fn write_publication_result(records: Vec<PublicationRecord>, success: bool) -> Result<()> {
     let Some(result_path) = std::env::var_os(LOG_RESULT_ENV) else {
         return Ok(());
@@ -436,18 +483,14 @@ pub fn publish_deleted_files(
             success &= file_identity(&expected.target_path).ok().as_ref()
                 == Some(&expected.original_identity);
         }
-        records.push(PublicationRecord {
-            published_identity: if was_deleted {
-                None
-            } else {
-                Some(expected.original_identity.clone())
-            },
-            target_path: expected.target_path,
-            original_identity: expected.original_identity,
-            temporary_identity: None,
-            changed: was_deleted,
-            deleted: was_deleted,
-            read_bytes,
+        records.push(if was_deleted {
+            deleted_record(
+                &expected.target_path,
+                expected.original_identity,
+                read_bytes,
+            )
+        } else {
+            unchanged_record(&expected.target_path, expected.original_identity)
         });
     }
     write_publication_result(records, success)
@@ -865,18 +908,16 @@ where
                         Ok(_) => {
                             publication_expectation(&log_file.path)?;
                             std::fs::remove_file(&log_file.path)?;
+                            let record = deleted_record(
+                                &log_file.path,
+                                original_identity,
+                                (!log_file.is_compressed).then_some(bytes_total),
+                            );
+                            note_replaced_log(&record);
                             publication_records
                                 .lock()
                                 .expect("publication_records mutex poisoned")
-                                .push(PublicationRecord {
-                                    target_path: log_file.path.clone(),
-                                    original_identity,
-                                    temporary_identity: None,
-                                    published_identity: None,
-                                    changed: true,
-                                    deleted: true,
-                                    read_bytes: (!log_file.is_compressed).then_some(bytes_total),
-                                });
+                                .push(record);
                         }
                         Err(e) => {
                             return Err(e).with_context(|| {
@@ -1037,8 +1078,18 @@ where
                             log_file.path.display()
                         )
                     })?;
-                    let published_identity = file_identity(&log_file.path)?;
-                    if published_identity != temporary_identity {
+                    let record = PublicationRecord {
+                        target_path: log_file.path.clone(),
+                        original_identity,
+                        temporary_identity: Some(temporary_identity.clone()),
+                        published_identity: Some(temporary_identity.clone()),
+                        changed: true,
+                        deleted: false,
+                        read_bytes: (!log_file.is_compressed).then_some(bytes_total_rewrite),
+                    };
+                    // Before the check below: when it fails, the log is replaced all the same.
+                    note_replaced_log(&record);
+                    if file_identity(&log_file.path)? != temporary_identity {
                         anyhow::bail!(
                             "published log identity did not match kept temporary file: {}",
                             log_file.path.display()
@@ -1047,15 +1098,7 @@ where
                     publication_records
                         .lock()
                         .expect("publication_records mutex poisoned")
-                        .push(PublicationRecord {
-                            target_path: log_file.path.clone(),
-                            original_identity,
-                            temporary_identity: Some(temporary_identity.clone()),
-                            published_identity: Some(published_identity),
-                            changed: true,
-                            deleted: false,
-                            read_bytes: (!log_file.is_compressed).then_some(bytes_total_rewrite),
-                        });
+                        .push(record);
                     Ok(())
                 })() {
                     if kept_path.exists() {

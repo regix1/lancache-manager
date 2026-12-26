@@ -1,29 +1,14 @@
 import { createContext } from 'react';
-import type {
-  Event,
-  CreateEventRequest,
-  UpdateEventRequest,
-  SaveResult,
-  EventDataStackMode
-} from '../types';
+import type { Event, CreateEventRequest, UpdateEventRequest, SaveResult } from '../types';
 
 interface EventContextType {
   // Event data
   events: Event[];
   activeEvents: Event[];
-  selectedEventId: number | null;
-  selectedEvent: Event | null;
-
-  // Filter settings
-  dataStackMode: EventDataStackMode;
 
   // Loading/error states
   loading: boolean;
   error: string | null;
-
-  // Actions
-  setSelectedEventId: (id: number | null) => void;
-  setDataStackMode: (mode: EventDataStackMode) => void;
 
   // CRUD operations
   createEvent: (data: CreateEventRequest) => Promise<Event>;
