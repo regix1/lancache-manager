@@ -67,6 +67,63 @@ export const contrastRatio = (one, two) => {
   return Math.round(((light + 0.05) / (dark + 0.05)) * 100) / 100;
 };
 
+/**
+ * Takes a picture of the element whose box in the window is `box`, rounded outward to whole CSS
+ * pixels, with a band of `ring` CSS pixels of ground around it. Decodes it in the page (Node has no
+ * PNG decoder here), takes the band's most common color as the card, and returns the WCAG contrast
+ * of the element's pixel that stands out most from it.
+ */
+export const strongestPixel = async (page, { x, y, width, height }, ring) => {
+  const [left, top] = [Math.floor(x), Math.floor(y)];
+  const clip = {
+    x: left - ring,
+    y: top - ring,
+    width: Math.ceil(x + width) - left + 2 * ring,
+    height: Math.ceil(y + height) - top + 2 * ring
+  };
+  const shot = (await page.screenshot({ clip })).toString('base64');
+  const { card, inner } = await page.evaluate(
+    async ({ png, ringPx }) => {
+      const band = ringPx * globalThis.devicePixelRatio;
+      const image = new globalThis.Image();
+      image.src = `data:image/png;base64,${png}`;
+      await image.decode();
+      const canvas = globalThis.document.createElement('canvas');
+      canvas.width = image.width;
+      canvas.height = image.height;
+      const drawing = canvas.getContext('2d');
+      drawing.drawImage(image, 0, 0);
+      const pixels = drawing.getImageData(0, 0, image.width, image.height).data;
+      const counts = new Map();
+      const inside = [];
+      for (let y = 0; y < image.height; y += 1) {
+        for (let x = 0; x < image.width; x += 1) {
+          const at = (y * image.width + x) * 4;
+          const rgb = [pixels[at], pixels[at + 1], pixels[at + 2]];
+          if (x >= band && y >= band && x < image.width - band && y < image.height - band) {
+            inside.push(rgb);
+          } else {
+            const key = rgb.join(',');
+            counts.set(key, (counts.get(key) ?? 0) + 1);
+          }
+        }
+      }
+      return {
+        card: [...counts.entries()]
+          .sort((a, b) => b[1] - a[1])[0][0]
+          .split(',')
+          .map(Number),
+        inner: inside
+      };
+    },
+    { png: shot, ringPx: ring }
+  );
+  const color = ([r, g, b]) => ({ r, g, b });
+  // Rounding keeps order, so the highest rounded ratio is the rounded highest ratio.
+  const ratio = Math.max(1, ...inner.map((rgb) => contrastRatio(color(rgb), color(card))));
+  return { ratio, card: `rgb(${card.join(', ')})` };
+};
+
 /** Hue (0-360), saturation (0-100), and brightness (0-100) of a computed `rgb(...)` color string. */
 export const toHsb = (rgb) => {
   const parsed = rgbOf(rgb);

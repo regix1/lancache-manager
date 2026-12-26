@@ -163,6 +163,7 @@ const EpicDaemonStatus: React.FC<EpicDaemonStatusProps> = ({ mockMode, onError, 
               ? t('management.sections.integrations.loginUnchecked')
               : t('management.sections.integrations.epicDaemonStatus.notConnectedDesc')
         }
+        connectedDetail={t('management.sections.integrations.epicDaemonStatus.connectedDesc')}
         auth={{
           enabled: !mockMode,
           reason,

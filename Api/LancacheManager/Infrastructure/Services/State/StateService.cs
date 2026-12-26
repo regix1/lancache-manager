@@ -558,15 +558,21 @@ public class StateService : IStateService
     /// Lists the datasources the install's first start seeds and stores the UTC time of that first try.
     /// Once a list is stored, even an empty one, later calls change nothing, unless a search of the folders found the
     /// first names: a later search then adds each name it finds for the first time, seeded from that first try.
+    /// A list that 1.10.7 stored has no time; while a name still waits on it, the first try of this version is stored.
     /// </summary>
     public void StartLogSeed(IEnumerable<string> datasourceNames, bool foundBySearch = false)
     {
         lock (_lock)
         {
             LogProcessingState stored = GetState().LogProcessing;
-            bool listStored = stored.SeedPendingDatasources != null;
+            HashSet<string>? waiting = stored.SeedPendingDatasources;
+            bool listStored = waiting != null;
             if (listStored && (!foundBySearch || !IsLogSeedListOpen()))
             {
+                if (waiting is { Count: > 0 } && GetSeedPendingSinceUtc() == null)
+                {
+                    StoreFirstTryTime();
+                }
                 return;
             }
             List<string> added = datasourceNames
@@ -604,9 +610,14 @@ public class StateService : IStateService
             {
                 return;
             }
-            DateTime sinceUtc = _firstLogSeedTryUtc ??= DateTime.UtcNow;
-            UpdateState(state => state.LogProcessing.SeedPendingSinceUtc ??= sinceUtc);
+            StoreFirstTryTime();
         }
+    }
+
+    private void StoreFirstTryTime()
+    {
+        DateTime sinceUtc = _firstLogSeedTryUtc ??= DateTime.UtcNow;
+        UpdateState(state => state.LogProcessing.SeedPendingSinceUtc ??= sinceUtc);
     }
 
     private static void MoveEntry<TValue>(Dictionary<string, TValue> entries, string formerKey, string key)

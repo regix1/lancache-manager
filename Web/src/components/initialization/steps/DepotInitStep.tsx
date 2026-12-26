@@ -493,7 +493,7 @@ export const DepotInitStep: React.FC<DepotInitStepProps> = ({
             <div className={`p-3 rounded-lg ${statusSurface.bg}`}>
               <div className="flex items-center gap-2 mb-2">
                 {progress === 100 ? (
-                  <CheckCircle className={`w-4 h-4 ${statusSurface.icon}`} />
+                  <CheckCircle className={`w-4 h-4 flex-shrink-0 ${statusSurface.icon}`} />
                 ) : (
                   <LoadingSpinner inline size="sm" className={statusSurface.icon} />
                 )}

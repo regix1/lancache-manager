@@ -13,7 +13,6 @@ import { MultiSelectDropdown } from '@components/ui/MultiSelectDropdown';
 import { ToggleSwitch } from '@components/ui/ToggleSwitch';
 import { Tooltip } from '@components/ui/Tooltip';
 import { ConfirmationModal } from '@components/common/ConfirmationModal';
-import LoadingSpinner from '@components/common/LoadingSpinner';
 import ApiService from '@services/api.service';
 import { assertOk } from '@services/apiError';
 import {
@@ -120,7 +119,8 @@ interface GuestConfigurationProps {
   // so the Session length row hides instead of spinning
   guestDefaultsError: string | null;
   // False until the host first reads the guest defaults: the sign-in, theme and rate values below
-  // are then starting values nobody stored, so their rows are not drawn
+  // are then starting values nobody stored, so their rows are drawn only while the first read is
+  // out, when the host keeps the whole pane hidden and needs its height
   guestDefaultsLoaded: boolean;
   guestModeLocked: boolean;
   onToggleGuestLock: (locked: boolean) => Promise<void>;
@@ -961,9 +961,13 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
     }
   };
 
+  const hostRowsDrawn = guestDefaultsLoaded || guestDefaultsError === null;
+
   const headerLines: React.ReactNode[] =
     guestDuration === null
-      ? []
+      ? guestDefaultsError === null
+        ? ['\u00a0']
+        : []
       : [
           t(
             guestModeLocked
@@ -978,6 +982,11 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
   if (guestDuration?.source === 'ui') sessionLengthHelpKey = 'user.panes.help.lengthUi';
   else if (guestDuration?.source === 'config')
     sessionLengthHelpKey = 'user.panes.help.lengthConfig';
+  const sessionLengthHelp = (
+    <HelpPopover aria-label={t('user.panes.help.lengthAria')}>
+      <p>{t(sessionLengthHelpKey)}</p>
+    </HelpPopover>
+  );
 
   // A Reset waiting for Save shows the length the server falls back to.
   const sessionLengthDropdown = guestDuration !== null && (
@@ -1080,7 +1089,7 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
 
   const guestSeesRows = (
     <>
-      {guestDefaultsLoaded && (
+      {hostRowsDrawn && (
         <>
           <PaneSettingRow label={t('user.guest.sections.defaultTheme')}>
             <span className="user-settings-dropdown">
@@ -1235,9 +1244,9 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
 
       <div className="pane-body">
         {/* A failed first read leaves the group without a row, so its heading goes too */}
-        {(guestDefaultsLoaded || guestDuration !== null || guestDefaultsError === null) && (
+        {(hostRowsDrawn || guestDuration !== null) && (
           <PaneSection title={t('user.panes.sections.guestSignIn')}>
-            {guestDefaultsLoaded && (
+            {hostRowsDrawn && (
               <PaneSettingRow
                 label={t('user.panes.prefs.newGuestsCanSignIn')}
                 help={
@@ -1255,14 +1264,7 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
               </PaneSettingRow>
             )}
             {guestDuration !== null ? (
-              <PaneSettingRow
-                label={t('user.panes.prefs.sessionLength')}
-                help={
-                  <HelpPopover aria-label={t('user.panes.help.lengthAria')}>
-                    <p>{t(sessionLengthHelpKey)}</p>
-                  </HelpPopover>
-                }
-              >
+              <PaneSettingRow label={t('user.panes.prefs.sessionLength')} help={sessionLengthHelp}>
                 {/* One row across the field column: the dropdown alone fills it, and with Reset
                     beside it the two take equal halves. */}
                 <div className="grid grid-flow-col auto-cols-fr gap-2 w-full max-w-md">
@@ -1290,8 +1292,11 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
             ) : (
               // A failed first read shows only in the host's error box above the pane
               guestDefaultsError === null && (
-                <PaneSettingRow label={t('user.panes.prefs.sessionLength')}>
-                  <LoadingSpinner inline size="sm" />
+                <PaneSettingRow
+                  label={t('user.panes.prefs.sessionLength')}
+                  help={sessionLengthHelp}
+                >
+                  <span className="h-10 max-sm:h-11" />
                 </PaneSettingRow>
               )
             )}

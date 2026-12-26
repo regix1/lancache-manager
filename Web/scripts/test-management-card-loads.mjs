@@ -517,6 +517,7 @@ const cardBindings = {
   HelpSection: passthrough,
   HelpNote: passthrough,
   HelpDefinition: () => null,
+  HeldHeight: passthrough,
   useAccordionGroupItem: () => undefined,
   useCallback: (callback) => callback
 };

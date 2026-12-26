@@ -31,6 +31,7 @@ import { EmptyState } from '@components/ui/ManagerCard';
 import StatusDot from '@components/common/StatusDot';
 import { PRESENCE_LEVEL, VARIANT_BY_STATUS } from '@utils/statusVariant';
 import ListRowSkeleton from '@components/common/ListRowSkeleton';
+import HeldPane from '@components/common/HeldPane';
 import PaneSkeleton from '@components/common/PaneSkeleton';
 import GuestConfiguration from './GuestConfiguration';
 import SignInPane from './SignInPane';
@@ -724,11 +725,6 @@ const UserTab: React.FC = () => {
   const sessionPane = (session: Session): React.ReactNode => {
     const ownerId =
       typeof session.accountId === 'string' && session.accountId !== '' ? session.accountId : null;
-    // The pane's header names the owner's account, so it waits for the accounts list to answer or
-    // fail rather than gaining those lines after it is drawn.
-    if (ownerId !== null && !accountsState.loaded && accountsState.loadError === null) {
-      return <PaneSkeleton lines={2} />;
-    }
     return (
       <SessionDetail
         // Keyed by the session it shows, so a session that ends keeps its pane.
@@ -738,6 +734,11 @@ const UserTab: React.FC = () => {
           ownerId === null
             ? null
             : (accounts.find((account: UserAccount) => account.id === ownerId) ?? null)
+        }
+        // The pane's header names the owner's account, so it waits for the accounts list to answer
+        // or fail rather than gaining those lines after it is drawn.
+        accountUnread={
+          ownerId !== null && !accountsState.loaded && accountsState.loadError === null
         }
         otherSessions={
           ownerId === null
@@ -785,7 +786,7 @@ const UserTab: React.FC = () => {
           />
         </div>
       )}
-      {guestDefaultsLoaded || guestDefaultsError !== null ? (
+      <HeldPane waiting={!guestDefaultsLoaded && guestDefaultsError === null} lines={1}>
         <GuestConfiguration
           key="guestAccess"
           guestDuration={guestDuration}
@@ -804,9 +805,7 @@ const UserTab: React.FC = () => {
           onGuestRefreshRateLockChange={handleUpdateGuestRefreshRateLock}
           availableThemes={availableThemes}
         />
-      ) : (
-        <PaneSkeleton lines={1} />
-      )}
+      </HeldPane>
     </>
   );
 
@@ -909,15 +908,22 @@ const UserTab: React.FC = () => {
                       label: (
                         <>
                           {filterLabels[key]}
-                          <Badge variant="neutral" className="badge-count">
-                            {/* Until its list's first read ends the chip holds a one-digit
-                                width, rather than reading 0. */}
-                            {!owner.loaded && owner.loadError === null ? (
+                          {/* Until its list is read the chip holds a one-digit width, rather
+                              than reading 0; a failed first read hides it but keeps its room. */}
+                          <Badge
+                            variant="neutral"
+                            className={
+                              !owner.loaded && owner.loadError !== null
+                                ? 'badge-count invisible'
+                                : 'badge-count'
+                            }
+                          >
+                            {owner.loaded ? (
+                              counts[key]
+                            ) : (
                               <span>
                                 <span className="text-skeleton skeleton-shimmer w-[1ch]" />
                               </span>
-                            ) : (
-                              counts[key]
                             )}
                           </Badge>
                         </>
@@ -984,7 +990,7 @@ const UserTab: React.FC = () => {
               paddingMode="none"
               radius="none"
             >
-              <div key={paneKey} className="animate-fade-in-fast">
+              <div key={paneKey} className="relative animate-fade-in-fast">
                 {detailContent()}
               </div>
             </CustomScrollbar>

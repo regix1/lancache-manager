@@ -1696,6 +1696,7 @@ test(
       React,
       Button,
       SegmentedControl,
+      HeldHeight: make('src/components/ui/HeldHeight.tsx', 'HeldHeight', { React }),
       LoadingSpinner,
       getIntegrationReasonKey,
       accessReasonKey: renderBindings.accessReasonKey,

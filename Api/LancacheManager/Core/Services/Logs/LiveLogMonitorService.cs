@@ -254,13 +254,16 @@ public class LiveLogMonitorService : ScheduledBackgroundService
             // Only a datasource still pending from the install's first start is seeded from the stored
             // start moment onward. Seeding covers EVERY source stem (access.log AND per-service files),
             // series-wide, starting at the first complete record at or after that moment (or the end
-            // when none exists or no moment was stored).
+            // when none exists).
             // Stem set, not current-file list: a source caught between rename and reopen
             // (rotations only on disk) still needs its series seeded to EOF.
             if (_stateService.IsLogStartUnset(ds.Name) && ds.LogSourceStems.Count > 0)
             {
                 try
                 {
+                    // Saves the start moment when the first start could not. Before the lock, because a log removal
+                    // can hold it until the app stops, and the next start would then save a later moment.
+                    _stateService.StartLogSeed([ds.Name]);
                     // Held through the count and the writes, so a log delete or reset cannot land
                     // between them and be overwritten with the old file's line counts.
                     await using LogFileLock logLock = await _operationStateService.LockLogFilesAsync(
@@ -276,7 +279,7 @@ public class LiveLogMonitorService : ScheduledBackgroundService
                     {
                         // Bound a silent seed count child so it cannot hold the Rows log lock indefinitely.
                         RustProcessHelper.ChildSilenceLimit.Value = RustProcessHelper.LogCountSilenceLimit;
-                        DateTime? sinceUtc = _stateService.GetSeedPendingSinceUtc();
+                        DateTime sinceUtc = _stateService.GetSeedPendingSinceUtc()!.Value;
                         LogLineCountResult count = await _rustProcessHelper.CountLogLinesAsync(
                             ds.LogPath,
                             sinceUtc: sinceUtc,
@@ -291,9 +294,7 @@ public class LiveLogMonitorService : ScheduledBackgroundService
                         long pendingLines = 0;
                         foreach ((string stem, long totalLines) in count.SourceLineCounts)
                         {
-                            long linesSince = sinceUtc.HasValue
-                                ? Math.Clamp(count.SourceLinesSince.GetValueOrDefault(stem, 0), 0, Math.Max(0, totalLines))
-                                : 0;
+                            long linesSince = Math.Clamp(count.SourceLinesSince.GetValueOrDefault(stem, 0), 0, Math.Max(0, totalLines));
                             long startPosition = totalLines - linesSince;
                             // An empty series gets no key: the importer reads a missing key as 0, and a
                             // stored 0 would read as a missing series once its empty file is gone.
@@ -306,11 +307,11 @@ public class LiveLogMonitorService : ScheduledBackgroundService
                                 stemsToImport.Add(stem);
                                 pendingLines += linesSince;
                             }
-                            else if (sinceUtc.HasValue)
+                            else
                             {
                                 _logger.LogInformation(
                                     "Datasource '{Name}': Source '{Source}' has no readable record at or after {SinceUtc}; starting at end of file",
-                                    ds.Name, stem, sinceUtc.Value.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture));
+                                    ds.Name, stem, sinceUtc.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture));
                             }
                         }
                         // A log counted again can have a resume record from before its rewrite.
@@ -323,7 +324,7 @@ public class LiveLogMonitorService : ScheduledBackgroundService
                         {
                             _lastFileSizes[WatermarkKey(ds.Name, stem)] = -1;
                         }
-                        if (pendingLines > 0 && sinceUtc.HasValue)
+                        if (pendingLines > 0)
                         {
                             _logger.LogInformation(
                                 "Datasource '{Name}': Fresh install - initialized {SourceCount} source position(s) ({LineCount} lines total, {PendingLines} line(s) since {SinceUtc})",
@@ -331,7 +332,7 @@ public class LiveLogMonitorService : ScheduledBackgroundService
                                 count.SourceLineCounts.Count,
                                 count.LinesProcessed,
                                 pendingLines,
-                                sinceUtc.Value.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture));
+                                sinceUtc.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture));
                         }
                         else
                         {

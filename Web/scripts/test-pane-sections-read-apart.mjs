@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { addNickname } from './clients-new-nickname.mjs';
 import { adminName, answers, openClients, openUsers, pickRow } from './tab-page.mjs';
 import { server, settle, translator, withBrowser } from './transpile-module.mjs';
 
@@ -121,14 +122,7 @@ test(
         });
         try {
           assert.equal(await page.evaluate(() => globalThis.innerWidth), width, 'viewport width');
-          await page
-            .locator('.split-view-list-foot')
-            .getByRole('button', {
-              name: translate('management.sections.clients.addNickname'),
-              exact: true
-            })
-            .click();
-          await page.evaluate(settle);
+          await addNickname(page);
           const addAddresses = page
             .getByRole('button', {
               name: translate('management.sections.clients.pane.addAddresses'),

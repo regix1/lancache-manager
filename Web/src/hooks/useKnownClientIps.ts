@@ -19,8 +19,12 @@ import { useTimeoutCallback } from './useTimeoutCallback';
 interface KnownClientIps {
   clientIps: string[];
   loading: boolean;
+  /** Whether a read has worked, so an empty list means that there are no addresses. */
+  loaded: boolean;
+  /** Why the last read failed. */
+  error: string | null;
   /** Reloads if the list has gone stale. Safe to call whenever the list becomes visible. */
-  refresh: () => void;
+  refresh: () => Promise<void>;
 }
 
 /** Successive group writes can land within a moment of each other, so the burst collapses into one load. */
@@ -54,10 +58,11 @@ export function useKnownClientIps(): KnownClientIps {
   const { t } = useTranslation();
   const [clientIps, setClientIps] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loaded, setLoaded] = useState(false);
   const authModeRef = useRef(authMode);
   const scheduleReload = useTimeoutCallback(REFRESH_DEBOUNCE_MS);
 
-  const { load, reset } = useLoadLifecycle<ClientStat[]>({
+  const { error, load, reset } = useLoadLifecycle<ClientStat[]>({
     // Mock mode shows the generated groups, never a real network's addresses.
     canLoad: () =>
       !mockMode && (authModeRef.current === 'authenticated' || authModeRef.current === 'guest'),
@@ -73,6 +78,7 @@ export function useKnownClientIps(): KnownClientIps {
       ),
     onLoaded: (stats: ClientStat[]) => {
       setClientIps(stats.map((stat) => stat.clientIp));
+      setLoaded(true);
     },
     onFailed: (error: unknown) => {
       notifyError(t('management.sections.clients.errors.failedToLoadIps'), error, {
@@ -94,14 +100,13 @@ export function useKnownClientIps(): KnownClientIps {
     } else {
       reset();
       setClientIps([]);
+      setLoaded(false);
       setLoading(false);
     }
   }, [authLoading, authMode, load, mockMode, reset]);
 
   // Stable, so a caller can depend on it without its effect re-running for the hook's own reasons.
-  const refresh = useCallback(() => {
-    void load(false);
-  }, [load]);
+  const refresh = useCallback(() => load(false), [load]);
 
   // Events raised while the socket was down are never delivered, which is exactly what the
   // freshness window cannot account for, so a genuine reconnect forces a reload.
@@ -131,5 +136,5 @@ export function useKnownClientIps(): KnownClientIps {
     };
   }, [on, off, load, scheduleReload]);
 
-  return { clientIps, loading, refresh };
+  return { clientIps, loading, loaded, error, refresh };
 }

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {
   FREE,
   HELD,
+  KEY_STATUS,
   openIntegrations,
   openWizard,
   PLATFORMS
@@ -19,16 +20,6 @@ import { browserTest, settle, translator } from './transpile-module.mjs';
  */
 
 const t = translator('en');
-const KEY_STATUS = {
-  version: 'V2',
-  isV2Available: true,
-  isV1Available: false,
-  hasApiKey: false,
-  isFullyOperational: true,
-  message: '',
-  lastChecked: '2026-12-11T18:05:16Z',
-  canManage: true
-};
 const WIDTHS = [1440, 390];
 
 const retryIn = (part) =>

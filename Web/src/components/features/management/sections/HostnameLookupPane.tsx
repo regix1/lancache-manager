@@ -6,7 +6,9 @@ import PaneSettingRow from '@components/common/PaneSettingRow';
 import SaveBar from '@components/common/SaveBar';
 import { Alert } from '@components/ui/Alert';
 import { ErrorBlock } from '@components/ui/ErrorBlock';
+import { HeldHeight } from '@components/ui/HeldHeight';
 import { HelpPopover } from '@components/ui/HelpPopover';
+import { LoadingState } from '@components/ui/ManagerCard';
 import { TextInput } from '@components/ui/TextInput';
 import { ToggleSwitch } from '@components/ui/ToggleSwitch';
 import { withoutSent } from '@components/features/user/draftEdits';
@@ -38,6 +40,8 @@ const HOSTNAME_SWITCHES = [
 
 interface HostnameLookupPaneProps {
   mockMode: boolean;
+  /** The addresses could not be read, so nobody knows the two numbers below. */
+  addressesUnread: boolean;
   /** Addresses without a nickname, and how many of them a lookup has named. */
   unnamedCount: number;
   namedCount: number;
@@ -47,6 +51,7 @@ interface HostnameLookupPaneProps {
 /** Hostname lookup for the whole install: on or off, where to look, and who sees the names. */
 const HostnameLookupPane: React.FC<HostnameLookupPaneProps> = ({
   mockMode,
+  addressesUnread,
   unnamedCount,
   namedCount,
   onSuccess
@@ -198,6 +203,97 @@ const HostnameLookupPane: React.FC<HostnameLookupPaneProps> = ({
     t
   ]);
 
+  const form = (
+    <>
+      <p
+        className={`flex items-center gap-2 text-sm text-themed-secondary${
+          addressesUnread ? ' invisible' : ''
+        }`}
+      >
+        <span>
+          {t('management.sections.clients.hostnames.status', {
+            count: namedCount,
+            total: unnamedCount
+          })}
+        </span>
+        <HelpPopover
+          position="left"
+          width={320}
+          aria-label={t('management.sections.clients.hostnames.statusHelpLabel')}
+        >
+          <p>{t('management.sections.clients.hostnames.statusHelp')}</p>
+        </HelpPopover>
+      </p>
+      {hostnamesReasonKey ? (
+        <Alert color="warning" className="max-w-md">
+          {t(hostnamesReasonKey)}
+        </Alert>
+      ) : null}
+      <PaneSection title={t('management.sections.clients.hostnames.lookupTitle')}>
+        {HOSTNAME_SWITCHES.map(({ key, label }) => (
+          <div key={key}>
+            <PaneSettingRow
+              label={t(`management.sections.clients.hostnames.${label}Label`)}
+              help={
+                <HelpPopover
+                  position="left"
+                  width={320}
+                  aria-label={t(`management.sections.clients.hostnames.${label}Label`)}
+                >
+                  <p>{t(`management.sections.clients.hostnames.${label}Help`)}</p>
+                </HelpPopover>
+              }
+            >
+              <ToggleSwitch
+                size="md"
+                options={getOnOffOptions(t)}
+                value={hostnameForm[key] ? 'on' : 'off'}
+                onChange={(value: string) =>
+                  setDraft((previous) => ({ ...previous, [key]: value === 'on' }))
+                }
+              />
+            </PaneSettingRow>
+            <p className="mt-2 text-sm text-themed-muted">
+              {t(`management.sections.clients.hostnames.${label}Description`)}
+            </p>
+          </div>
+        ))}
+        <div>
+          <PaneSettingRow
+            label={t('management.sections.clients.hostnames.resolverLabel')}
+            help={
+              <HelpPopover
+                position="left"
+                width={320}
+                aria-label={t('management.sections.clients.hostnames.resolverLabel')}
+              >
+                <p>{t('management.sections.clients.hostnames.resolverHelp')}</p>
+              </HelpPopover>
+            }
+          >
+            <TextInput
+              {...noAutofill}
+              size="md"
+              className="clients-field max-w-md"
+              value={hostnameForm.resolver}
+              onChange={(event: React.ChangeEvent<HTMLInputElement>) =>
+                setDraft((previous) => ({
+                  ...previous,
+                  resolver: event.target.value
+                }))
+              }
+              placeholder={t('management.sections.clients.hostnames.resolverPlaceholderShort')}
+              aria-label={t('management.sections.clients.hostnames.resolverLabel')}
+            />
+          </PaneSettingRow>
+          <p className="mt-2 text-sm text-themed-muted">
+            {t('management.sections.clients.hostnames.resolverDescription')}
+          </p>
+        </div>
+      </PaneSection>
+    </>
+  );
+
   return (
     <>
       <PaneHeader
@@ -216,94 +312,15 @@ const HostnameLookupPane: React.FC<HostnameLookupPaneProps> = ({
             retrying={hostnamesLoading}
           />
         )}
-        {(hostnamesError === null || hostnamesLoaded) && (
-          <>
-            <p className="flex items-center gap-2 text-sm text-themed-secondary">
-              <span>
-                {t('management.sections.clients.hostnames.status', {
-                  count: namedCount,
-                  total: unnamedCount
-                })}
-              </span>
-              <HelpPopover
-                position="left"
-                width={320}
-                aria-label={t('management.sections.clients.hostnames.statusHelpLabel')}
-              >
-                <p>{t('management.sections.clients.hostnames.statusHelp')}</p>
-              </HelpPopover>
-            </p>
-            {hostnamesReasonKey ? (
-              <Alert color="warning" className="max-w-md">
-                {t(hostnamesReasonKey)}
-              </Alert>
-            ) : null}
-            <PaneSection title={t('management.sections.clients.hostnames.lookupTitle')}>
-              {HOSTNAME_SWITCHES.map(({ key, label }) => (
-                <div key={key}>
-                  <PaneSettingRow
-                    label={t(`management.sections.clients.hostnames.${label}Label`)}
-                    help={
-                      <HelpPopover
-                        position="left"
-                        width={320}
-                        aria-label={t(`management.sections.clients.hostnames.${label}Label`)}
-                      >
-                        <p>{t(`management.sections.clients.hostnames.${label}Help`)}</p>
-                      </HelpPopover>
-                    }
-                  >
-                    <ToggleSwitch
-                      size="md"
-                      options={getOnOffOptions(t)}
-                      value={hostnameForm[key] ? 'on' : 'off'}
-                      onChange={(value: string) =>
-                        setDraft((previous) => ({ ...previous, [key]: value === 'on' }))
-                      }
-                    />
-                  </PaneSettingRow>
-                  <p className="mt-2 text-sm text-themed-muted">
-                    {t(`management.sections.clients.hostnames.${label}Description`)}
-                  </p>
+        {mockMode || hostnamesLoaded
+          ? form
+          : hostnamesError === null && (
+              <HeldHeight loading={<div className="flex flex-col gap-6">{form}</div>}>
+                <div className="mb-auto">
+                  <LoadingState shape="fields" rows={4} />
                 </div>
-              ))}
-              <div>
-                <PaneSettingRow
-                  label={t('management.sections.clients.hostnames.resolverLabel')}
-                  help={
-                    <HelpPopover
-                      position="left"
-                      width={320}
-                      aria-label={t('management.sections.clients.hostnames.resolverLabel')}
-                    >
-                      <p>{t('management.sections.clients.hostnames.resolverHelp')}</p>
-                    </HelpPopover>
-                  }
-                >
-                  <TextInput
-                    {...noAutofill}
-                    size="md"
-                    className="clients-field max-w-md"
-                    value={hostnameForm.resolver}
-                    onChange={(event: React.ChangeEvent<HTMLInputElement>) =>
-                      setDraft((previous) => ({
-                        ...previous,
-                        resolver: event.target.value
-                      }))
-                    }
-                    placeholder={t(
-                      'management.sections.clients.hostnames.resolverPlaceholderShort'
-                    )}
-                    aria-label={t('management.sections.clients.hostnames.resolverLabel')}
-                  />
-                </PaneSettingRow>
-                <p className="mt-2 text-sm text-themed-muted">
-                  {t('management.sections.clients.hostnames.resolverDescription')}
-                </p>
-              </div>
-            </PaneSection>
-          </>
-        )}
+              </HeldHeight>
+            )}
 
         <SaveBar
           dirty={(hostnamesChanged || saveFailure !== null) && !mockMode}

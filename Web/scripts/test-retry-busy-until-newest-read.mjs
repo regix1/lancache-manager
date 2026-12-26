@@ -319,7 +319,7 @@ test('excluded clients and orphaned downloads: Retry stays busy when DownloadsRe
                   deleteClientGroup: async () => undefined,
                   refreshGroups: async () => undefined
                 }),
-                useKnownClientIps: () => ({ clientIps: [], loading: false })
+                useKnownClientIps: () => ({ clientIps: [], loading: false, error: null })
               }
             ),
           exclusionReads,

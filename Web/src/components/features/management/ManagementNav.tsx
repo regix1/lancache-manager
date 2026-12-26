@@ -184,8 +184,9 @@ const ManagementNav: React.FC<ManagementNavProps> = ({
           })()}
         </div>
 
-        {/* Tab buttons row */}
-        <div className="grid grid-cols-3 p-0.5 rounded-b-lg border border-t-0 bg-themed-tertiary border-themed-primary">
+        {/* Tab buttons row. On phones each column is as wide as its longest label needs and the
+            rest is shared, because the longest label does not fit in a third of a small screen. */}
+        <div className="grid grid-cols-[repeat(3,auto)] sm:grid-cols-3 p-0.5 rounded-b-lg border border-t-0 bg-themed-tertiary border-themed-primary">
           {tabs.map((tab) => {
             const isActive = activeSection === tab.id;
             const isDisabled = tab.id !== 'settings' && !isAdmin;
@@ -207,7 +208,7 @@ const ManagementNav: React.FC<ManagementNavProps> = ({
                   ${isDisabled ? 'opacity-40 cursor-not-allowed' : 'cursor-pointer'}
                 `}
               >
-                <Icon className="w-3.5 h-3.5 nav-tab-icon" />
+                <Icon className="w-3.5 h-3.5 flex-shrink-0 nav-tab-icon" />
                 <span className="whitespace-nowrap">{t(tab.shortLabelKey)}</span>
               </button>
             );

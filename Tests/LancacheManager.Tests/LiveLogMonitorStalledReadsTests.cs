@@ -133,9 +133,7 @@ public sealed class LiveLogMonitorStalledReadsTests
             fixture.State.IsLogStartUnset("alpha"),
             "a listing that failed was taken for a folder without logs, so its old lines are imported later");
 
-        DatasourceFoundAtALaterStartTests.EndTheRetryWait(monitor);
-        // RunAsync takes no token; WaitAsync bounds the test's wait
-        await monitor.RunAsync().WaitAsync(AnswerWindow, CancellationToken.None);
+        await DatasourceFoundAtALaterStartTests.CountAgainAsync(monitor);
 
         Assert.Equal(oldLines, fixture.State.GetLogSourcePositions("alpha").GetValueOrDefault(stem));
     }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { contrastRatio } from './contrast.mjs';
+import { strongestPixel } from './contrast.mjs';
 import { NORMAL_ROWS, openDemo } from './downloads-demo.mjs';
 import { dashboardServiceIcons, SERVICE_ICON_CLASSES } from './service-icons.mjs';
 import { measureTaps, resize, showing, showTab } from './tab-page.mjs';
@@ -96,62 +96,8 @@ const rowIconsOnCard = async (page) => {
     });
     if (!icon) return icons;
     await page.evaluate(settle);
-    const clip = {
-      x: Math.floor(icon.x) - RING_PX,
-      y: Math.floor(icon.y) - RING_PX,
-      width: Math.ceil(icon.width) + 2 * RING_PX,
-      height: Math.ceil(icon.height) + 2 * RING_PX
-    };
-    const shot = (await page.screenshot({ clip })).toString('base64');
-    icons.push({ ...icon, ...(await strongestPixel(page, { shot, ring: RING_PX })) });
+    icons.push({ ...icon, ...(await strongestPixel(page, icon, RING_PX)) });
   }
-};
-
-/**
- * Decodes the PNG `shot` of the icon with a `ring` px band of card around it in the page (Node has
- * no PNG decoder here), takes the band's most common color as the card, and returns the WCAG
- * contrast of the icon pixel that stands out most from it.
- */
-const strongestPixel = async (page, { shot, ring }) => {
-  const { card, inner } = await page.evaluate(
-    async ({ png, band }) => {
-      const image = new globalThis.Image();
-      image.src = `data:image/png;base64,${png}`;
-      await image.decode();
-      const canvas = globalThis.document.createElement('canvas');
-      canvas.width = image.width;
-      canvas.height = image.height;
-      const drawing = canvas.getContext('2d');
-      drawing.drawImage(image, 0, 0);
-      const pixels = drawing.getImageData(0, 0, image.width, image.height).data;
-      const counts = new Map();
-      const inside = [];
-      for (let y = 0; y < image.height; y += 1) {
-        for (let x = 0; x < image.width; x += 1) {
-          const at = (y * image.width + x) * 4;
-          const rgb = [pixels[at], pixels[at + 1], pixels[at + 2]];
-          if (x >= band && y >= band && x < image.width - band && y < image.height - band) {
-            inside.push(rgb);
-          } else {
-            const key = rgb.join(',');
-            counts.set(key, (counts.get(key) ?? 0) + 1);
-          }
-        }
-      }
-      return {
-        card: [...counts.entries()]
-          .sort((a, b) => b[1] - a[1])[0][0]
-          .split(',')
-          .map(Number),
-        inner: inside
-      };
-    },
-    { png: shot, band: ring }
-  );
-  const color = ([r, g, b]) => ({ r, g, b });
-  // Rounding keeps order, so the highest rounded ratio is the rounded highest ratio.
-  const ratio = Math.max(1, ...inner.map((rgb) => contrastRatio(color(rgb), color(card))));
-  return { ratio, card: `rgb(${card.join(', ')})` };
 };
 
 test(

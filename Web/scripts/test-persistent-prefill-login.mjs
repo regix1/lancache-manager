@@ -465,6 +465,7 @@ test('sign in opens the existing modal and successful login refreshes server sta
         'HelpNote',
         'HelpDefinition',
         'SegmentedControl',
+        'HeldHeight',
         'SteamAuthModal'
       ].map((name) => [name, name])
     ),

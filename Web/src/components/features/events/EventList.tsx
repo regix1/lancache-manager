@@ -185,11 +185,11 @@ const EventCard = React.memo(
                   {statusLabel}
                 </Badge>
                 <div className="flex items-center gap-1.5 text-xs text-[var(--theme-text-muted)]">
-                  <Calendar className="w-3.5 h-3.5" />
+                  <Calendar className="w-3.5 h-3.5 flex-shrink-0" />
                   <span>{formattedStart}</span>
                 </div>
                 <div className="flex items-center gap-1.5 text-xs text-[var(--theme-text-muted)]">
-                  <Clock className="w-3.5 h-3.5" />
+                  <Clock className="w-3.5 h-3.5 flex-shrink-0" />
                   <span>{formattedDuration}</span>
                 </div>
               </div>

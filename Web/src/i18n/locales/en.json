@@ -3380,7 +3380,7 @@
       },
       "loading": {
         "scanning": "Scanning log files for services...",
-        "mayTakeMinutes": "This may take several minutes for large log files"
+        "mayTakeMinutes": "This can take minutes for large logs"
       },
       "modal": {
         "removeServiceLogs": "Remove Service Logs",

@@ -172,7 +172,7 @@ const SteamWebApiStatus: React.FC = () => {
           </p>
         )}
         {/* A failed status read already shows its reason in the box above. */}
-        {!canManage && error === null && (
+        {!canManage && error === null && !loading && (
           <p className="text-sm text-themed-muted" role="status">
             {!isLoading && error === null && status?.canManage === false
               ? t(getIntegrationReasonKey(status.ownershipReason))
@@ -230,9 +230,15 @@ const SteamWebApiStatus: React.FC = () => {
                     {loading && <LoadingSpinner inline size="xs" />}
                     {stateLabel}
                   </p>
-                  {!loading && status && (
+                  {(loading || status) && (
                     <p className="mgmt-row__meta">
-                      {t('management.steamWebApi.lastChecked')}: {formattedLastChecked}
+                      {loading ? (
+                        <span className="text-skeleton skeleton-shimmer w-2/5" aria-hidden="true" />
+                      ) : (
+                        <>
+                          {t('management.steamWebApi.lastChecked')}: {formattedLastChecked}
+                        </>
+                      )}
                     </p>
                   )}
                   {showWarning && status?.version === 'BothFailed' && status?.hasApiKey && (

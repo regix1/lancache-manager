@@ -120,6 +120,23 @@ const SteamLoginManager: React.FC<SteamLoginManagerProps> = ({ mockMode, onError
         : null;
   const isAuthenticated = steamAuthMode === 'authenticated';
 
+  const accountLines = (title: string, detail: string): React.ReactNode => (
+    <div className="mgmt-row__body justify-center">
+      <p className="mgmt-row__title">{title}</p>
+      <p className="mgmt-row__meta">{detail}</p>
+    </div>
+  );
+  const signedOutLines = accountLines(
+    t('management.steamAuth.status.anonymous'),
+    t('management.steamAuth.status.publicOnly')
+  );
+  const signedInLines = accountLines(
+    mockMode || authenticatedUsername === ''
+      ? t('management.steamAuth.steamUser')
+      : authenticatedUsername,
+    t('management.steamAuth.status.canAccessRestricted')
+  );
+
   const signIn = (
     <div className="steam-integration">
       {/* The box of a failed read gives its own reason. */}
@@ -177,20 +194,10 @@ const SteamLoginManager: React.FC<SteamLoginManagerProps> = ({ mockMode, onError
           >
             {isAuthenticated ? <UserCheck className="w-4 h-4" /> : <User className="w-4 h-4" />}
           </div>
-          <div className="mgmt-row__body">
-            <p className="mgmt-row__title">
-              {isAuthenticated
-                ? mockMode || authenticatedUsername === ''
-                  ? t('management.steamAuth.steamUser')
-                  : authenticatedUsername
-                : t('management.steamAuth.status.anonymous')}
-            </p>
-            <p className="mgmt-row__meta">
-              {isAuthenticated
-                ? t('management.steamAuth.status.canAccessRestricted')
-                : t('management.steamAuth.status.publicOnly')}
-            </p>
-          </div>
+          {/* As high as the taller of the two answers, so the read does not move the card. */}
+          <HeldHeight loading={<HeldHeight loading={signedOutLines}>{signedInLines}</HeldHeight>}>
+            {statusLoading ? null : isAuthenticated ? signedInLines : signedOutLines}
+          </HeldHeight>
           <div className="mgmt-row__actions steam-integration__pair">
             {isAuthenticated || access?.canLogout || access?.ownershipReason ? (
               <>

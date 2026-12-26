@@ -102,11 +102,23 @@
      would compute a negative length and void the whole declaration. */
   border-radius: max(0px, calc(var(--theme-border-radius-lg) - 2px))
     max(0px, calc(var(--theme-border-radius-lg) - 2px)) 0 0;
-  background: var(--event-frame-color, var(--theme-primary));
-  color: var(--theme-button-text);
+  position: relative;
+  isolation: isolate;
+  color: var(--theme-text-primary);
   font-size: var(--font-size-sm);
   font-weight: 600;
   letter-spacing: 0.02em;
+}
+
+/* Half of the event color, so the name on it stays readable in light and dark themes. */
+.event-frame-bar::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background: var(--event-frame-color, var(--theme-primary));
+  opacity: 0.5;
 }
 
 /* Tooltip trigger wrapper around the bar when multiple events are active */
@@ -405,7 +417,6 @@
 
 .calendar-day-number--today {
   background-color: var(--theme-primary-subtle);
-  color: var(--theme-primary);
 }
 
 .calendar-day--past .calendar-day-number {
@@ -515,7 +526,7 @@
   font-weight: 700;
   line-height: 1;
   text-align: left;
-  color: var(--theme-button-text);
+  color: var(--theme-text-primary);
   background: linear-gradient(90deg, var(--event-span-from) 0%, var(--event-span-to) 100%);
 }
 
@@ -573,15 +584,14 @@
   font-size: var(--font-size-sm);
   font-weight: 500;
   text-align: left;
-  color: var(--popover-event-text);
+  /* The event color on its own tint stays under 4.5:1, so the text takes the primary text color. */
+  color: var(--theme-text-primary);
   background-color: var(--popover-event-fill);
 }
 
-/* An ended row keeps its event's tint, edge and dot, dimmed; its text takes the primary text
-   color, since the event color on its own tint stays under 4.5:1. */
+/* An ended row keeps its event's tint, edge and dot, dimmed. */
 .calendar-day-popover-event--ended {
   opacity: 0.8;
-  color: var(--theme-text-primary);
 }
 
 .calendar-day-popover-dot {
@@ -615,7 +625,7 @@
 }
 
 .event-active-chip {
-  color: var(--event-chip-color);
+  color: var(--theme-text-primary);
   background-color: var(--event-chip-bg);
 }
 

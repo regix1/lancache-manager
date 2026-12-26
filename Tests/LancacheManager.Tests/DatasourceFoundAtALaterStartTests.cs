@@ -161,9 +161,7 @@ public sealed class DatasourceFoundAtALaterStartTests : IDisposable
             await AppendAsync("", "new line");
             if (folderBackWhileRunning)
             {
-                EndTheRetryWait(monitor);
-                // RunAsync takes no token; WaitAsync bounds the wait.
-                await monitor.RunAsync().WaitAsync(Limit, CancellationToken.None);
+                await CountAgainAsync(monitor);
             }
             else
             {
@@ -604,6 +602,14 @@ public sealed class DatasourceFoundAtALaterStartTests : IDisposable
     /// <summary>The next tick reads a waiting datasource again, as it does once the retry time is over.</summary>
     internal static void EndTheRetryWait(LiveLogMonitorService monitor) =>
         ((IDictionary)CacheScanGateHarness.GetField(monitor, "_seedRetries")!).Clear();
+
+    /// <summary>The live monitor's next look at a log that waits for its start position, once the retry time is over.</summary>
+    internal static async Task CountAgainAsync(StalledLogMountLiveMonitorTests.MonitorRuns monitor)
+    {
+        EndTheRetryWait(monitor);
+        // RunAsync takes no token; WaitAsync bounds the wait.
+        await monitor.RunAsync().WaitAsync(Limit, CancellationToken.None);
+    }
 
     private void AddCache(string name) => Directory.CreateDirectory(Path.Combine(CacheRoot, name, "00"));
 

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { addNickname } from './clients-new-nickname.mjs';
 import { answers, detail, openClients, pickRow, withLivingRoom } from './tab-page.mjs';
 import { server, settle, translator, withBrowser } from './transpile-module.mjs';
 
@@ -42,18 +43,6 @@ const openPane = (browser, width, overrides) =>
     stored: { 'management-active-section': 'clients' },
     route: server({ ...answers(), ...overrides })
   });
-
-/** Starts a new nickname from the list foot and settles. */
-const addNickname = async (page) => {
-  await page
-    .locator('.split-view-list-foot')
-    .getByRole('button', {
-      name: translate('management.sections.clients.addNickname'),
-      exact: true
-    })
-    .click();
-  await page.evaluate(settle);
-};
 
 /**
  * Runs in the page. Where the glyphs of the deepest visible element of the open pane whose text is

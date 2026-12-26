@@ -220,6 +220,14 @@ const XboxDaemonStatus: React.FC<XboxDaemonStatusProps> = ({ mockMode, onError, 
             )
           ))
         }
+        connectedDetail={t('management.sections.integrations.xboxDaemonStatus.connectedDesc')}
+        connectedExtraDetail={
+          <div className="text-xs mt-1">
+            {t('management.sections.integrations.xboxDaemonStatus.loginExpiresInDays', {
+              count: 90
+            })}
+          </div>
+        }
         auth={{
           enabled: !mockMode,
           reason,

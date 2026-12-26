@@ -247,9 +247,9 @@ export const LoadingState: React.FC<LoadingStateProps> = ({
             </div>
             <div className="rounded-lg border border-[var(--theme-card-border)] bg-[var(--theme-card-bg)] p-6 space-y-4">
               <div className="flex items-center justify-between gap-4">
-                <div className={`${block} h-9 w-9`} />
+                <div className={`${block} h-9 w-9 flex-shrink-0`} />
                 <div className={`${block} h-5 w-36`} />
-                <div className={`${block} h-9 w-9`} />
+                <div className={`${block} h-9 w-9 flex-shrink-0`} />
               </div>
               <div className="grid grid-cols-7 gap-1 sm:gap-2">
                 {Array.from({ length: 7 }, (_, i) => (

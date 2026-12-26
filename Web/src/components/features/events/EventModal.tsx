@@ -353,7 +353,7 @@ const EventModal: React.FC<EventModalProps> = ({
         bodyFlexLayout
         title={
           <div className="flex items-center gap-2">
-            <CalendarDays className="w-5 h-5 text-[var(--theme-primary)]" />
+            <CalendarDays className="w-5 h-5 flex-shrink-0 text-[var(--theme-primary)]" />
             <span>
               {readOnly && shownEvent
                 ? shownEvent.name

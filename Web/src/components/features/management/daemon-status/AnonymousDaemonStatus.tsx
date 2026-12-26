@@ -138,6 +138,7 @@ const AnonymousDaemonStatus: React.FC<AnonymousDaemonStatusProps> = ({ service, 
       notConnectedLabel={copy.notConnected}
       headline={connected ? copy.availableHeadline : copy.notConnected}
       detail={connected ? copy.availableDetail : copy.unavailableDetail}
+      connectedDetail={copy.availableDetail}
       readout={
         <span className="text-xs text-themed-muted">{copy.sessionCount(activeSessions)}</span>
       }

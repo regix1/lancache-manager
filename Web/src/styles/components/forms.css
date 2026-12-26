@@ -357,6 +357,10 @@
     border-radius: calc(var(--theme-border-radius) - 3px);
   }
 
+  .segmented-control-button > svg {
+    flex-shrink: 0;
+  }
+
   /* An unselected segment sat on a transparent fill with nothing under the cursor, so the control
      read as a pair of labels rather than something to click. The selected segment already carries
      its own fill and is left alone. Keyboard focus is the global button:focus-visible ring. */

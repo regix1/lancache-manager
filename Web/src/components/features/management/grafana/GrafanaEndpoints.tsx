@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { SectionErrorChip, SectionHeaderChip } from '@components/ui/SectionHeaderActions';
 import { Button } from '@components/ui/Button';
 import { ErrorBlock } from '@components/ui/ErrorBlock';
+import { HeldHeight } from '@components/ui/HeldHeight';
 import { HelpPopover, HelpSection, HelpNote, HelpDefinition } from '@components/ui/HelpPopover';
 import { EnhancedDropdown, type DropdownOption } from '@components/ui/EnhancedDropdown';
 import { AccordionSection } from '@components/ui/AccordionSection';
@@ -67,6 +68,17 @@ const confirmSetting = (saves: SettingSaves, value: string, change: number): voi
  * for the longest label plus the leading icon and the chevron.
  */
 const POLLING_DROPDOWN_WIDTH = 'min-w-[150px]';
+
+/**
+ * What the hidden access row draws until the rule is read, to hold its height. The row is as high with
+ * every rule the server can send.
+ */
+const UNREAD_SECURITY: MetricsSecurityResponse = {
+  requiresAuthentication: false,
+  source: 'default',
+  canToggle: true,
+  envVarValue: false
+};
 
 const GrafanaEndpoints: React.FC = () => {
   const { t } = useTranslation();
@@ -330,7 +342,9 @@ const GrafanaEndpoints: React.FC = () => {
           ? t('management.grafana.securedOption')
           : t('management.grafana.publicOption')}
       </SectionHeaderChip>
-    ) : undefined;
+    ) : (
+      <span className="skeleton-shimmer rounded h-[1.0625rem] w-14" aria-hidden="true" />
+    );
 
   const helpAccessory = (
     <HelpPopover position="left" width={320} aria-label={t('common.help')}>
@@ -365,30 +379,39 @@ const GrafanaEndpoints: React.FC = () => {
     </HelpPopover>
   );
 
+  const shownSecurity = metricsSecurity ?? UNREAD_SECURITY;
+  const accessRow = (
+    <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+      <div>
+        <span className="text-sm font-medium text-themed-primary">
+          {t('management.grafana.accessMode')}
+        </span>
+        <p className="metrics-source-label">{t(METRICS_SOURCE_KEYS[shownSecurity.source])}</p>
+      </div>
+      <MetricsAccessSwitch security={shownSecurity} setSecurity={changeSecurity} />
+    </div>
+  );
+
   const controls = (
     <>
-      <p className="text-themed-muted text-sm mb-4">
-        {metricsSecurity?.requiresAuthentication
-          ? t('management.grafana.securedDescription')
-          : t('management.grafana.publicDescription')}
-      </p>
+      {/* Until the rule is read, the card names no access mode and only holds the room for it. */}
+      <div className="text-themed-muted text-sm mb-4">
+        <HeldHeight loading={t('management.grafana.securedDescription')}>
+          {metricsSecurity &&
+            (metricsSecurity.requiresAuthentication
+              ? t('management.grafana.securedDescription')
+              : t('management.grafana.publicDescription'))}
+        </HeldHeight>
+      </div>
 
       {/* Endpoint access toolbar */}
       <div className="mb-4 p-3 rounded-lg border bg-themed-tertiary border-themed-secondary">
         {metricsSecurity === null ? (
-          <LoadingSpinner inline size="sm" />
+          <HeldHeight loading={accessRow}>
+            <LoadingSpinner inline size="sm" />
+          </HeldHeight>
         ) : (
-          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-            <div>
-              <span className="text-sm font-medium text-themed-primary">
-                {t('management.grafana.accessMode')}
-              </span>
-              <p className="metrics-source-label">
-                {t(METRICS_SOURCE_KEYS[metricsSecurity.source])}
-              </p>
-            </div>
-            <MetricsAccessSwitch security={metricsSecurity} setSecurity={changeSecurity} />
-          </div>
+          accessRow
         )}
       </div>
 
@@ -433,7 +456,7 @@ const GrafanaEndpoints: React.FC = () => {
           <div className="p-3 rounded-lg border bg-themed-tertiary border-themed-secondary">
             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
               <div className="flex items-center gap-2">
-                <RefreshCw className="w-4 h-4 text-themed-muted" />
+                <RefreshCw className="w-4 h-4 flex-shrink-0 text-themed-muted" />
                 <div>
                   <span className="text-sm font-medium text-themed-primary">
                     {t('management.grafana.dataRefreshRate')}
@@ -472,7 +495,7 @@ const GrafanaEndpoints: React.FC = () => {
           <div className="mt-2 p-3 rounded-lg border bg-themed-tertiary border-themed-secondary">
             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
               <div className="flex items-center gap-2">
-                <Clock className="w-4 h-4 text-themed-muted" />
+                <Clock className="w-4 h-4 flex-shrink-0 text-themed-muted" />
                 <div>
                   <span className="text-sm font-medium text-themed-primary">
                     {t('management.grafana.scrapeIntervalRate')}
@@ -503,7 +526,7 @@ const GrafanaEndpoints: React.FC = () => {
           <div className="mt-2 p-3 rounded-lg border bg-themed-tertiary border-themed-secondary">
             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
               <div className="flex items-center gap-2">
-                <ListOrdered className="w-4 h-4 text-themed-muted" />
+                <ListOrdered className="w-4 h-4 flex-shrink-0 text-themed-muted" />
                 <div>
                   <span className="text-sm font-medium text-themed-primary">
                     {t('management.grafana.topGames')}
@@ -543,7 +566,7 @@ const GrafanaEndpoints: React.FC = () => {
       {/* Stale data warning - shown when scrape is faster than refresh */}
       {parseInt(scrapeInterval) < parseInt(dataRefreshRate) && (
         <p className="text-xs mt-2 px-3 flex items-center gap-1.5 text-themed-warning">
-          <Lightbulb className="w-3 h-3 icon-warning" />
+          <Lightbulb className="w-3 h-3 flex-shrink-0 icon-warning" />
           {t('management.grafana.staleDataWarning')}
         </p>
       )}
@@ -559,7 +582,9 @@ const GrafanaEndpoints: React.FC = () => {
         >
           {/* Prometheus Configuration - shows config based on current auth state */}
           <div className="p-3 rounded-lg border bg-themed-tertiary border-themed-secondary">
-            <p className="text-xs text-themed-muted mb-3">
+            <p
+              className={`text-xs text-themed-muted mb-3${metricsSecurity === null ? ' invisible' : ''}`}
+            >
               {metricsSecurity?.requiresAuthentication
                 ? t('management.grafana.prometheusConfigSecured')
                 : t('management.grafana.prometheusConfigPublic')}
@@ -589,12 +614,12 @@ const GrafanaEndpoints: React.FC = () => {
               </div>
               {metricsSecurity?.requiresAuthentication && (
                 <p className="text-xs text-themed-muted flex items-center gap-1.5">
-                  <Lightbulb className="w-3 h-3 icon-warning" />
+                  <Lightbulb className="w-3 h-3 flex-shrink-0 icon-warning" />
                   {t('management.grafana.replaceApiKey')}
                 </p>
               )}
               <p className="text-xs text-themed-muted flex items-center gap-1.5">
-                <Lightbulb className="w-3 h-3 icon-info" />
+                <Lightbulb className="w-3 h-3 flex-shrink-0 icon-info" />
                 {t('management.grafana.portInfo')}
               </p>
             </div>

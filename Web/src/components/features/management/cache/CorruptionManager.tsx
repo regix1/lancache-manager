@@ -92,6 +92,9 @@ import { getNginxReopenGate } from '@utils/nginxReopenAvailability';
 import { sessionStore } from '@utils/storage';
 import { useSectionExpanded } from '@hooks/useSectionExpanded';
 
+/** A date as long as a real one, for the hidden line of a saved scan. */
+const STAND_IN_TIME = new Date();
+
 interface CorruptionManagerProps {
   authMode: AuthMode;
   mockMode: boolean;
@@ -328,7 +331,7 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
   } = useOptimisticPending<'removeSelected'>();
 
   const projection = useMemo(() => projectCorruptionCounts(corruptionCounts), [corruptionCounts]);
-  const formattedLastDetection = useFormattedDateTime(lastDetectionTime);
+  const formattedLastDetection = useFormattedDateTime(lastDetectionTime ?? STAND_IN_TIME);
   const skippedCoverageTotal = useMemo(
     () =>
       scanCoverage
@@ -1249,6 +1252,34 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
     }
   };
 
+  const showsLoadingRows = isLoading && !isScanning && !cachedLoadError;
+  const showsScanMeta = hasCachedResults && lastDetectionTime && !isScanBusy && !isLoading;
+  // With no saved scan this is drawn hidden, with stand-in values, to hold its room.
+  const scanMeta = (
+    <>
+      {t('common.resultsFromPreviousScan')} · {formattedLastDetection} ·{' '}
+      {t(
+        detectionMethod === 'structural'
+          ? 'management.corruption.methods.structural.label'
+          : 'management.corruption.methods.repeatedMiss.label'
+      )}
+      {detectionMethod === 'repeated_miss' && (
+        <> · {t('management.corruption.evidenceWindow', { days: lookbackDays })}</>
+      )}
+      {detectionMethod === 'structural' && (scanCoverage || !hasCachedResults) && (
+        <>
+          {' '}
+          ·{' '}
+          {t('management.corruption.coverageSummary', {
+            checked: formatCount(scanCoverage?.filesChecked ?? 0),
+            skipped: formatCount(skippedCoverageTotal),
+            errors: formatCount(scanCoverage?.ioErrors ?? 0)
+          })}
+        </>
+      )}
+    </>
+  );
+
   const controlSelectors = (
     <div className="mgmt-toolbar">
       <div className="flex flex-col gap-2 w-full sm:w-auto sm:flex-row sm:flex-wrap sm:items-center">
@@ -1296,29 +1327,14 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
           </div>
         )}
       </div>
-      {hasCachedResults && lastDetectionTime && !isScanBusy && !isLoading && (
-        <p className="mgmt-scanmeta">
-          {t('common.resultsFromPreviousScan')} · {formattedLastDetection} ·{' '}
-          {t(
-            detectionMethod === 'structural'
-              ? 'management.corruption.methods.structural.label'
-              : 'management.corruption.methods.repeatedMiss.label'
-          )}
-          {detectionMethod === 'repeated_miss' && (
-            <> · {t('management.corruption.evidenceWindow', { days: lookbackDays })}</>
-          )}
-          {detectionMethod === 'structural' && scanCoverage && (
-            <>
-              {' '}
-              ·{' '}
-              {t('management.corruption.coverageSummary', {
-                checked: formatCount(scanCoverage.filesChecked),
-                skipped: formatCount(skippedCoverageTotal),
-                errors: formatCount(scanCoverage.ioErrors)
-              })}
-            </>
-          )}
-        </p>
+      {showsLoadingRows ? (
+        <div className="mgmt-scanmeta">
+          <HeldHeight loading={scanMeta}>
+            <span className="text-skeleton skeleton-shimmer w-3/5" aria-hidden="true" />
+          </HeldHeight>
+        </div>
+      ) : (
+        showsScanMeta && <p className="mgmt-scanmeta">{scanMeta}</p>
       )}
     </div>
   );
@@ -1702,7 +1718,7 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
 
           {(isScanning || hasRows) && loadErrorBlock}
 
-          {isLoading && !isScanning && !cachedLoadError ? (
+          {showsLoadingRows ? (
             loadingRows
           ) : isScanning ? null : hasRows ? (
             <div className="space-y-3">
@@ -1875,7 +1891,18 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
               </div>
             </div>
           ) : (
-            <HeldHeight loading={loadingRows}>
+            <HeldHeight
+              loading={
+                showsScanMeta ? (
+                  loadingRows
+                ) : (
+                  <div className="flex flex-col gap-2">
+                    <p className="mgmt-scanmeta">{scanMeta}</p>
+                    {loadingRows}
+                  </div>
+                )
+              }
+            >
               {loadErrorBlock}
               {hasCachedResults ? (
                 <EmptyState

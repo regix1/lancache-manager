@@ -4,6 +4,7 @@ using LancacheManager.Core.Services;
 using LancacheManager.Infrastructure.Services;
 using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Middleware;
+using LancacheManager.Models;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -289,6 +290,64 @@ public sealed class FreshInstallSeedOnSlowLogMountTests
 
         Assert.True(File.Exists(Path.Combine(fixture.OperationsPath, "rust_positions_alpha.json")));
         Assert.Empty(fixture.RustHelper.CountRequests);
+    }
+
+    /// <summary>
+    /// Version 1.10.7 stored the datasources still to count and no start moment. The first start of this version is
+    /// that moment. When it cannot be saved then, the next look saves it before it waits for a log that a removal holds.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AListStoredWithoutAMomentIsCountedFromTheFirstStartAfterTheUpgradeAsync(bool firstSaveFails)
+    {
+        using var fixture = new LogsControllerRustFileOperationsTests.ControllerFixture(includeBeta: false);
+        fixture.State.SetSetupCompleted(true);
+        fixture.State.SetHasProcessedLogs(true);
+        fixture.State.UpdateState(stored => stored.LogProcessing.SeedPendingDatasources = new HashSet<string> { "alpha" });
+        await File.WriteAllTextAsync(
+            Path.Combine(fixture.AlphaLogPath, "access.log"),
+            string.Concat(Enumerable.Repeat("x\n", 6)),
+            CancellationToken.None);
+        fixture.RustHelper.CountHandler = (_, _) => Task.FromResult(
+            new LogLineCountResult(6, 1, new Dictionary<string, long> { ["access.log"] = 6 })
+            {
+                SourceLinesSince = new Dictionary<string, long> { ["access.log"] = 2 }
+            });
+        var state = (LogsControllerRustFileOperationsTests.WriteFailingStateService)fixture.State;
+        var monitor = new StalledLogMountLiveMonitorTests.MonitorRuns(fixture);
+
+        state.FailWrites = firstSaveFails;
+        DateTime beforeStart = DateTime.UtcNow;
+        await monitor.RunStartupAsync().WaitAsync(AnswerWindow);
+        DateTime afterStart = DateTime.UtcNow;
+        state.FailWrites = false;
+
+        string root = Path.GetDirectoryName(fixture.AlphaLogPath)!;
+        if (firstSaveFails)
+        {
+            Assert.Null(StateTestMethods.CreateStateService(root).GetSeedPendingSinceUtc());
+            Assert.Empty(fixture.RustHelper.CountRequests);
+            DatasourceFoundAtALaterStartTests.EndTheRetryWait(monitor);
+            Task look;
+            await using (await fixture.RepairOwner.LockLogFilesAsync(
+                null, OperationType.LogRemoval, LogFileLockKind.Rewrite, CancellationToken.None))
+            {
+                look = monitor.RunAsync();
+                await OperationRepairTests.WaitForAsync(
+                    () => look.IsCompleted || state.GetSeedPendingSinceUtc() != null);
+                Assert.False(look.IsCompleted, "the look did not wait for the log");
+                Assert.NotNull(StateTestMethods.CreateStateService(root).GetSeedPendingSinceUtc());
+                Assert.Empty(fixture.RustHelper.CountRequests);
+            }
+            await look.WaitAsync(AnswerWindow);
+        }
+
+        DateTime? storedMoment = StateTestMethods.CreateStateService(root).GetSeedPendingSinceUtc();
+        Assert.NotNull(storedMoment);
+        Assert.InRange(storedMoment.Value, beforeStart, afterStart);
+        Assert.Equal([storedMoment], fixture.RustHelper.CountSinceUtc);
+        Assert.Equal(4, state.GetLogSourcePositions("alpha").GetValueOrDefault("access.log"));
     }
 
     [Fact]

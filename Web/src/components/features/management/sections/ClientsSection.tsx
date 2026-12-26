@@ -92,7 +92,12 @@ const ClientsSection: React.FC<ClientsSectionProps> = ({
   const isDesktop = useIsDesktop();
   const { clientGroups, loading, error, loaded, deleteClientGroup, refreshGroups } =
     useClientGroups();
-  const { enabled: hostnamesEnabled, getHostnameForIp } = useClientHostnames();
+  const {
+    enabled: hostnamesEnabled,
+    loading: hostnamesLoading,
+    loaded: hostnamesLoaded,
+    getHostnameForIp
+  } = useClientHostnames();
   const { refreshStats } = useStats();
   const { refreshDownloads } = useDownloads();
   const { on, off, isConnected } = useSignalR();
@@ -100,7 +105,13 @@ const ClientsSection: React.FC<ClientsSectionProps> = ({
 
   // ALL client IPs without time filtering - management sections should not be affected by time
   // filters - kept current as client groups change.
-  const { clientIps: allClientIps, loading: loadingClients } = useKnownClientIps();
+  const {
+    clientIps: allClientIps,
+    loading: loadingClients,
+    loaded: addressesLoaded,
+    error: addressesError,
+    refresh: refreshAddresses
+  } = useKnownClientIps();
 
   // The rule list as the server last answered it, with the version naming it. Every pane's PUT is
   // built from this plus only that pane's change, never from another pane's draft, and sends this
@@ -356,6 +367,11 @@ const ClientsSection: React.FC<ClientsSectionProps> = ({
   const loadingLists = loading || loadingClients || !rulesLoaded;
   const nicknamesUnread = error !== null && !loaded;
   const rulesUnread = excludedLoadError !== null && !rulesLoaded;
+  const addressesUnread = addressesError !== null && !addressesLoaded;
+  // Without the addresses nobody knows how many clients have no nickname.
+  const countUnread = (key: ClientsFilter): boolean =>
+    addressesUnread && (key === 'all' || key === 'unnamed');
+  const namesRead = mockMode || hostnamesLoaded;
   // Desktop opens on the first client, or on the Prefill traffic pane when there is none; a phone
   // opens on the list with nothing picked. Unknown while the lists load, so no row is drawn
   // selected and then moved when they land.
@@ -447,7 +463,17 @@ const ClientsSection: React.FC<ClientsSectionProps> = ({
 
   // ---- Rows ----
 
-  const entryLine = (entry: ClientEntry): string => {
+  // The line of an address without a name. Until the names are read nobody knows that it has none,
+  // so the line only keeps its room.
+  const noNameLine: React.ReactNode = namesRead ? (
+    t('management.sections.clients.list.noName')
+  ) : hostnamesLoading ? (
+    <span className="text-skeleton skeleton-shimmer w-16" />
+  ) : (
+    '\u00a0'
+  );
+
+  const entryLine = (entry: ClientEntry): React.ReactNode => {
     if (entry.group !== null) {
       return entry.ips.length > 2
         ? t('management.sections.clients.list.addressCount', { count: entry.ips.length })
@@ -456,7 +482,7 @@ const ClientsSection: React.FC<ClientsSectionProps> = ({
           : entry.ips.join(', ');
     }
     return getHostnameForIp(entry.ips[0]) === null
-      ? t('management.sections.clients.list.noName')
+      ? noNameLine
       : t('management.sections.clients.list.nameFromDns', { address: entry.ips[0] });
   };
 
@@ -485,6 +511,7 @@ const ClientsSection: React.FC<ClientsSectionProps> = ({
         return (
           <HostnameLookupPane
             mockMode={mockMode}
+            addressesUnread={addressesUnread}
             unnamedCount={unnamedIps.length}
             namedCount={namedByLookup}
             onSuccess={onSuccess}
@@ -516,6 +543,8 @@ const ClientsSection: React.FC<ClientsSectionProps> = ({
             isNew={shownPick.kind === 'new'}
             rules={savedExcludedRules}
             knownIps={allKnownIps}
+            addressesUnread={addressesUnread}
+            noNameLine={noNameLine}
             mockMode={mockMode}
             saveRules={sendRuleChanges}
             onSaved={(next: ClientsPick) => {
@@ -545,6 +574,15 @@ const ClientsSection: React.FC<ClientsSectionProps> = ({
       onRetry={() => loadExcludedIps(true)}
       retrying={loadingExcluded}
       className={rulesUnread ? undefined : 'mb-4'}
+    />
+  );
+  const addressesErrorBox = addressesError !== null && (
+    <ErrorBlock
+      title={t('management.sections.clients.errors.failedToLoadIps')}
+      message={addressesError}
+      retryLabel={t('common.retry')}
+      onRetry={() => refreshAddresses()}
+      className="mb-4"
     />
   );
 
@@ -586,13 +624,15 @@ const ClientsSection: React.FC<ClientsSectionProps> = ({
                 lead={<Network className="list-row__icon" aria-hidden="true" />}
                 title={t('management.sections.clients.list.hostnameLookup')}
                 trailing={
-                  loadingLists
+                  loadingLists || !namesRead
                     ? undefined
-                    : hostnamesEnabled
-                      ? t('management.sections.clients.list.hostnameSummary', {
-                          count: namedByLookup
-                        })
-                      : t('management.sections.clients.hostnames.disabled')
+                    : !hostnamesEnabled
+                      ? t('management.sections.clients.hostnames.disabled')
+                      : addressesUnread
+                        ? t('management.sections.clients.hostnames.enabled')
+                        : t('management.sections.clients.list.hostnameSummary', {
+                            count: namedByLookup
+                          })
                 }
                 line={null}
                 selected={shownKey === 'hostnames'}
@@ -623,7 +663,10 @@ const ClientsSection: React.FC<ClientsSectionProps> = ({
                   label: (
                     <>
                       {t(`management.sections.clients.filters.${key}`)}
-                      <Badge variant="neutral" className="badge-count">
+                      <Badge
+                        variant="neutral"
+                        className={countUnread(key) ? 'badge-count invisible' : 'badge-count'}
+                      >
                         {loadingLists ? (
                           <span>
                             <span className="text-skeleton skeleton-shimmer w-[1ch]" />
@@ -648,14 +691,16 @@ const ClientsSection: React.FC<ClientsSectionProps> = ({
                   <ListRowSkeleton />
                 </ul>
               ) : shownEntries.length === 0 ? (
-                <EmptyState
-                  variant="text"
-                  title={
-                    entries.length === 0
-                      ? t('management.sections.clients.noClientsYet')
-                      : t('modals.clientGroup.emptyStates.noAddressMatches')
-                  }
-                />
+                <div className={countUnread(filter) ? 'invisible' : undefined}>
+                  <EmptyState
+                    variant="text"
+                    title={
+                      entries.length === 0 && !addressesUnread
+                        ? t('management.sections.clients.noClientsYet')
+                        : t('modals.clientGroup.emptyStates.noAddressMatches')
+                    }
+                  />
+                </div>
               ) : (
                 <ul
                   className="list-rows list-rows--items"
@@ -739,11 +784,13 @@ const ClientsSection: React.FC<ClientsSectionProps> = ({
   return (
     <TabPanel tabId="clients">
       <GroupHeading label={t('management.sections.clients.groupManagement')} />
-      {/* A later read that failed: the lists and the open pane stay, with the reason above them. */}
+      {/* A later read or the address read that failed: the lists and the open pane stay, with the
+          reason above them. */}
       {isAdmin && !nicknamesUnread && !rulesUnread && (
         <>
           {nicknamesErrorBox}
           {rulesErrorBox}
+          {addressesErrorBox}
         </>
       )}
       <Card padding="none" className="split-view-card">

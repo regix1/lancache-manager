@@ -23,6 +23,10 @@ const LOAD_FAILURE = 'The server could not be reached.';
 /** Stands in for the guest settings, whose props a test reads. */
 const GuestSettings = () => React.createElement('form', null, 'guest settings');
 
+/** Stands in for the box that keeps the settings hidden, under the loading picture, while it waits. */
+const HeldPane = ({ waiting, children }) =>
+  React.createElement('div', null, waiting ? 'loading skeleton' : children);
+
 /** The Users screen's guest-defaults state, its shipped loader, and the shipped Guest access pane. */
 const guestAccessScreen = () => {
   const state = {
@@ -90,7 +94,7 @@ const guestAccessScreen = () => {
             React.createElement('button', null, retryLabel)
           ),
         GuestConfiguration: GuestSettings,
-        PaneSkeleton: () => React.createElement('div', null, 'loading skeleton'),
+        HeldPane,
         handleUpdateDuration: () => undefined,
         handleToggleGuestLock: () => undefined,
         sessionsState: { loaded: true, reload: async () => undefined },
@@ -184,9 +188,10 @@ test('after a failed first read the guest settings show no value nobody read, an
     for (let step = 0; step < 6; step += 1) {
       await settle();
       const children = screen.elements().props.children;
-      const index = children.findIndex((child) => child?.type === GuestSettings);
-      mountedAt.push(`${index} ${children[index]?.key}`);
-      rows = elementsIn(store.draw(() => Pane(children[index].props))).filter(
+      const index = children.findIndex((child) => child?.type === HeldPane);
+      const settings = children[index].props.children;
+      mountedAt.push(`${index} ${settings.key}`);
+      rows = elementsIn(store.draw(() => Pane(settings.props))).filter(
         (element) => element.type === Row
       );
     }

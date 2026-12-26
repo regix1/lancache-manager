@@ -87,8 +87,11 @@ const watchAccount = () => {
   const seen = [];
   globalThis.accountsSeen = seen;
   const note = () => {
-    const title = globalThis.document.querySelector('.steam-integration .mgmt-row__title');
-    const name = title.textContent;
+    // The card also holds both answers hidden, for their height.
+    const title = [
+      ...globalThis.document.querySelectorAll('.steam-integration .mgmt-row__title')
+    ].find((line) => line.checkVisibility({ visibilityProperty: true }));
+    const name = title?.textContent ?? 'no name';
     if (name !== seen.at(-1)) seen.push(name);
     globalThis.requestAnimationFrame(note);
   };

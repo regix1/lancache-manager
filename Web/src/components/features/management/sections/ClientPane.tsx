@@ -129,6 +129,10 @@ interface ClientPaneProps {
   /** The rule list last loaded from the server. */
   rules: ClientExclusionRule[];
   knownIps: string[];
+  /** The addresses could not be read, so an address missing from `knownIps` says nothing. */
+  addressesUnread: boolean;
+  /** What stands under an address that shows no name. */
+  noNameLine: React.ReactNode;
   mockMode: boolean;
   saveRules: SaveRules;
   /** Moves the selection to the row this pane's save made, once both writes are done. */
@@ -147,6 +151,8 @@ const ClientPane: React.FC<ClientPaneProps> = ({
   isNew,
   rules,
   knownIps,
+  addressesUnread,
+  noNameLine,
   mockMode,
   saveRules,
   onSaved,
@@ -660,7 +666,7 @@ const ClientPane: React.FC<ClientPaneProps> = ({
               ? t('management.sections.clients.pane.pickAddresses')
               : t('management.sections.clients.pane.pickedCount', { count: pendingIps.length })
           ]
-        : [unnamedLabel === null ? t('management.sections.clients.list.noName') : initialIps[0]];
+        : [unnamedLabel === null ? noNameLine : initialIps[0]];
 
   const [menuOpen, setMenuOpen] = useState(false);
   const showsGroupFields = group !== null || isNew || nickname.trim() !== '';
@@ -829,7 +835,9 @@ const ClientPane: React.FC<ClientPaneProps> = ({
                   // An address nothing has downloaded from shows no stats once it is saved, so it
                   // says why here rather than looking like a nickname that quietly does nothing.
                   note={
-                    knownIpSet.has(ip) ? undefined : t('modals.clientGroup.messages.notSeenYet')
+                    addressesUnread || knownIpSet.has(ip)
+                      ? undefined
+                      : t('modals.clientGroup.messages.notSeenYet')
                   }
                 />
               ))}
@@ -849,6 +857,7 @@ const ClientPane: React.FC<ClientPaneProps> = ({
           <CollapsibleRegion open={pickerOpen} className="max-w-md">
             <AddressPicker
               knownIps={knownIps}
+              addressesUnread={addressesUnread}
               memberIps={baseIps}
               groupId={savedGroupId}
               chosen={chosen}

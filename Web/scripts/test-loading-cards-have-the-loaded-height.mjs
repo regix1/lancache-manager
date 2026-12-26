@@ -6,20 +6,25 @@ import {
   schedulesAnswers,
   SLACK_PX
 } from './live-refetch-harness.mjs';
+import { heldRoute, under } from './loading-pieces-harness.mjs';
 import { session } from './prefill-page.mjs';
 import {
+  checkLoadingHeights,
   datasourceList,
+  dockerCard,
   drawnAs,
   evictionSettings,
+  grafanaCard,
   guestSettings,
-  measureFirstRead,
+  signedIn,
   signInCard,
+  statusKey,
   titled,
   VIEWS,
   widget
 } from './retry-card.mjs';
-import { answers, expandAll, managementCard, savedScan } from './tab-page.mjs';
-import { browserTest, settle, translator } from './transpile-module.mjs';
+import { answers, expandAll, managementCard, openTab, savedScan } from './tab-page.mjs';
+import { browserTest, server, settle, translator } from './transpile-module.mjs';
 
 /**
  * Cards of the built app that take the height of the loaded card while they load, so the page does
@@ -33,8 +38,9 @@ const SESSIONS = 'management.prefillSessions';
 const ROW_PX = 1440;
 /** The widths at which a session's row has one fixed height; on a phone its text decides that. */
 const WIDE = [ROW_PX, 1100, 768];
-const loginKey = (platform) =>
-  `management.sections.integrations.${platform}DaemonStatus.loginButton`;
+/** The widths for a card whose height only its text's lines change. */
+const PHONES = [ROW_PX, 390, 375, 320];
+const loginKey = (platform) => `${statusKey(platform)}.loginButton`;
 
 /** A dashboard with five services, whose sizes are small enough that no row wraps at 320 px. */
 const fiveServices = () => {
@@ -56,6 +62,30 @@ const signedOut = (platform) => {
     arrived: (page) => page.getByRole('button', { name: t(loginKey(platform)), exact: true })
   };
 };
+
+/** The open Epic or Xbox card once it is signed in, which its Logout button shows. */
+const openSignedIn = (platform) => ({
+  ...signedIn(platform),
+  prepare: expandAll,
+  arrived: (page) =>
+    managementCard(page, `${statusKey(platform)}.title`).getByRole('button', {
+      name: t(`${statusKey(platform)}.logout`),
+      exact: true
+    }),
+  widths: PHONES
+});
+
+/** The open Battle.net or Riot card, which then says what Docker means for its prefill. */
+const openDockerCard = (platform, dockerAvailable) => ({
+  ...dockerCard(platform, dockerAvailable),
+  prepare: expandAll,
+  arrived: (page) =>
+    managementCard(page, `${statusKey(platform)}.title`).getByText(
+      t(`${statusKey(platform)}.docker${dockerAvailable ? 'Available' : 'Unavailable'}Desc`),
+      { exact: true }
+    ),
+  widths: PHONES
+});
 
 /** A card of `VIEWS` titled `key`, answered with `json`, which makes it draw the text `text`. */
 const filled = (name, key, json, text) => ({
@@ -106,10 +136,21 @@ const cacheGrowth = (range, snapshot, text) => {
   };
 };
 
-/** Each card by name; `widths` when not every width counts, `taller` for room it may take more while it loads. */
+/** Each card by name, with `widths` when other widths than the usual ones count. */
 const CARDS = {
   'the Epic sign-in card': signedOut('epic'),
   'the Xbox sign-in card': signedOut('xbox'),
+  'the Epic card, signed in': openSignedIn('epic'),
+  'the Xbox card, signed in': openSignedIn('xbox'),
+  'the Battle.net card': openDockerCard('battlenet', true),
+  'the Battle.net card without Docker': openDockerCard('battlenet', false),
+  'the Riot card': openDockerCard('riot', true),
+  'the Riot card without Docker': openDockerCard('riot', false),
+  'the Grafana card': {
+    ...grafanaCard(false, 'accessMode'),
+    prepare: expandAll,
+    widths: PHONES
+  },
   'Service Analytics': {
     tab: 'dashboard',
     shown: '.dashboard-analytics-row',
@@ -133,8 +174,7 @@ const CARDS = {
       [{ ...VIEWS['Log Removal'].works.json[0], serviceCounts: { steam: 12 } }],
       t('management.batchSelect.selectAll')
     ),
-    // The sentence that counting can take minutes needs a second line at this width.
-    taller: { 320: 20 }
+    widths: [...WIDE, 390, 360, 320]
   },
   'the eviction settings card': {
     ...evictionSettings,
@@ -228,19 +268,35 @@ const CARDS = {
   )
 };
 
-for (const [name, { widths = [...WIDE, 390, 320], taller = {}, ...view }] of Object.entries(CARDS))
-  browserTest(`${name} is as high while it loads as when it is loaded`, async (browser) => {
-    const wrong = [];
-    for (const width of widths) {
-      const { loading, after } = await measureFirstRead(browser, view, width);
-      for (const [card, height] of Object.entries(after)) {
-        const extra = loading[card] - height;
-        if (extra < -SLACK_PX || extra > SLACK_PX + (taller[width] ?? 0))
-          wrong.push(`${width} px: ${loading[card]} px while loading, ${height} px loaded`);
-      }
-    }
-    assert.deepEqual(wrong, [], wrong.join('\n'));
+checkLoadingHeights(CARDS, [...WIDE, 390, 320]);
+
+browserTest('the Theme tab gives no number of themes before it has read them', async (browser) => {
+  const { stored, url, route, answer } = CARDS['Theme Management'];
+  const held = heldRoute(server(route), { hold: under(url) });
+  const { context, page } = await openTab(browser, {
+    width: ROW_PX,
+    language: 'en',
+    stored,
+    tab: 'management',
+    shown: '.management-nav-container',
+    route: held.route
   });
+  try {
+    const card = managementCard(page, 'management.themes.title');
+    const kinds = `${t('management.themes.system')}|${t('management.themes.custom')}`;
+    const numbers = async () =>
+      (await card.innerText()).match(new RegExp(`\\d+ (${kinds})`, 'g')) ?? [];
+    await card.getByText(t('management.themes.loadingThemes'), { exact: true }).waitFor();
+    assert.deepEqual(await numbers(), [], 'the numbers shown while the themes load');
+    await held.release(server({ ...route, [url]: answer.json }));
+    await card.locator('.theme-slider').getByRole('slider').waitFor();
+    const read = await numbers();
+    assert.equal(read.length, 2, `the numbers of system and custom themes, got ${read}`);
+    assert.notEqual(parseInt(read[0], 10), 0, 'the built-in themes are counted');
+  } finally {
+    await context.close();
+  }
+});
 
 browserTest('Retry and the login button of a sign-in card stand on one line', async (browser) => {
   const wrong = [];
@@ -250,10 +306,7 @@ browserTest('Retry and the login button of a sign-in card stand on one line', as
     });
     try {
       const key = platform.toLowerCase();
-      const card = managementCard(
-        page,
-        `management.sections.integrations.${key}DaemonStatus.title`
-      );
+      const card = managementCard(page, `${statusKey(key)}.title`);
       const middle = async (label) => {
         const button = card.getByRole('button', { name: t(label), exact: true });
         await button.waitFor();

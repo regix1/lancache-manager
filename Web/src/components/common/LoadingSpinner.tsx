@@ -32,7 +32,7 @@ const LoadingSpinner: React.FC<LoadingSpinnerProps> = ({
   if (inline) {
     return (
       <Loader2
-        className={`${sizeClasses[size]} animate-spin${className ? ` ${className}` : ''}`}
+        className={`${sizeClasses[size]} flex-shrink-0 animate-spin${className ? ` ${className}` : ''}`}
         style={style}
       />
     );

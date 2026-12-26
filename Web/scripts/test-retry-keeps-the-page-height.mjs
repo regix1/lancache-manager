@@ -17,7 +17,12 @@ describe('Retry moves nothing until it answers', { ...runsIfPlaywright, concurre
     for (const width of [1440, 390]) {
       test(`${name}, ${width} px`, () =>
         withBrowser((browser) =>
-          checkRetryKeepsHeight(browser, { ...view, width, boxes: view.boxes?.[width] })
+          checkRetryKeepsHeight(browser, {
+            ...view,
+            width,
+            boxes: view.boxes?.[width],
+            cardHeight: view.cardHeight?.[width]
+          })
         ));
     }
   }

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { makeStub } from './count-dialog-harness.mjs';
 import { SLACK_PX } from './live-refetch-harness.mjs';
 import {
+  corruptionCard,
   drawnAs,
   evictionSettings,
   guestSettings,
@@ -43,12 +44,7 @@ const PAGES = [
     'PeakUsageHours, the whole read failed': widget('widgets.peakUsageHours.title')
   }),
   seen('Event Compare', { EventCompareChart: drawnAs('.line-trend-card') }),
-  storageCard(
-    '/api/cache/corruption/cached',
-    'management.corruption.errors.loadCachedData',
-    { 'management-corruption-expanded': 'true' },
-    { CorruptionManager: titled('management.corruption.title') }
-  ),
+  corruptionCard,
   {
     ...storageCard(
       '/api/cache/corruption/history',

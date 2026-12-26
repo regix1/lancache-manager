@@ -61,6 +61,12 @@ interface DaemonStatusCardProps {
   detail: string;
   /** Further muted lines under `detail` — Xbox's Microsoft-account login expiry. */
   extraDetail?: React.ReactNode;
+  /**
+   * What `detail` and `extraDetail` say once connected. Both answers get the room of these lines, so
+   * the card is as high before a read answers as after it, whatever the answer is.
+   */
+  connectedDetail: string;
+  connectedExtraDetail?: React.ReactNode;
   /** Right-hand readout on cards with no login control, e.g. the active session count. */
   readout?: React.ReactNode;
   auth?: DaemonStatusAuth;
@@ -91,6 +97,8 @@ const DaemonStatusCard: React.FC<DaemonStatusCardProps> = ({
   headline,
   detail,
   extraDetail,
+  connectedDetail,
+  connectedExtraDetail,
   readout,
   auth,
   children
@@ -106,7 +114,10 @@ const DaemonStatusCard: React.FC<DaemonStatusCardProps> = ({
     ) : (
       <SectionHeaderChip variant="neutral">{notConnectedLabel}</SectionHeaderChip>
     )
-  ) : undefined;
+  ) : (
+    // On a phone the chip has a line of its own, which the closed card holds until the read answers.
+    <span className="skeleton-shimmer rounded h-[1.0625rem] w-20" aria-hidden="true" />
+  );
 
   const answered = !loading && loadError === null;
   // Until a read answers, the hidden panel gives the card its height, without a reason.
@@ -118,17 +129,27 @@ const DaemonStatusCard: React.FC<DaemonStatusCardProps> = ({
         className={`flex flex-col sm:flex-row ${reason ? 'sm:items-end' : 'sm:items-center'} sm:justify-between gap-4`}
       >
         <div className="flex-1 min-w-0">
-          <p className="text-themed-primary text-sm font-medium mb-1 break-words">{headline}</p>
-          <p className="text-xs text-themed-muted">{detail}</p>
-          {extraDetail}
-          {reason && (
-            <div className="mt-2 sm:[&_button]:self-end">
-              <SignInReason
-                reason={reason}
-                onRetry={auth?.enabled ? () => void onRetry() : undefined}
-              />
-            </div>
-          )}
+          <HeldHeight
+            loading={
+              <>
+                <p className="text-sm font-medium mb-1">{connectedLabel}</p>
+                <p className="text-xs">{connectedDetail}</p>
+                {connectedExtraDetail}
+              </>
+            }
+          >
+            <p className="text-themed-primary text-sm font-medium mb-1 break-words">{headline}</p>
+            <p className="text-xs text-themed-muted">{detail}</p>
+            {extraDetail}
+            {reason && (
+              <div className="mt-2 sm:[&_button]:self-end">
+                <SignInReason
+                  reason={reason}
+                  onRetry={auth?.enabled ? () => void onRetry() : undefined}
+                />
+              </div>
+            )}
+          </HeldHeight>
         </div>
         {readout && <div className="flex-shrink-0">{readout}</div>}
         {/* Stacked, the row is a column and the button would sit against the left edge while

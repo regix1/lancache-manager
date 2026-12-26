@@ -653,6 +653,7 @@ test('log positions, log counts and themes keep their boxes through Retry', asyn
         markLoaded: noop,
         themeService: { loadThemes: () => read.promise },
         setThemes: noop,
+        setListRead: noop,
         getErrorMessage: (error) => error.message
       }),
       answer: { themes: [], loadError: null }

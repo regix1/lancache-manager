@@ -130,6 +130,8 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
   // State Management
   const [themes, setThemes] = useState<Theme[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
+  // Until one read of the whole list worked, nobody knows how many custom themes there are.
+  const [listRead, setListRead] = useState(false);
   const [currentTheme, setCurrentTheme] = useState('dark-default');
   const { isLoading, setLoading, hasInitiallyLoaded, markLoaded } = useManagerLoading(false);
   const [isUploading, setIsUploading] = useState(false);
@@ -234,6 +236,7 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
       if (request !== themesRequestRef.current) return;
       if (themesError === null) {
         setThemes(data);
+        setListRead(true);
       } else {
         setThemes((existing) => [
           ...data,
@@ -1256,8 +1259,14 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
                     {t('management.themes.installedThemes')}
                   </h4>
                   <span className="text-xs text-themed-muted">
-                    {systemThemes.length} {t('management.themes.system')}, {customThemes.length}{' '}
-                    {t('management.themes.custom')}
+                    {!hasInitiallyLoaded ? (
+                      <span className="text-skeleton skeleton-shimmer w-24" aria-hidden="true" />
+                    ) : (
+                      <>
+                        {systemThemes.length} {t('management.themes.system')}
+                        {listRead && `, ${customThemes.length} ${t('management.themes.custom')}`}
+                      </>
+                    )}
                   </span>
                 </div>
                 {!hasInitiallyLoaded ? (

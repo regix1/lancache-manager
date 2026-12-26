@@ -43,13 +43,27 @@ const SAVED = {
   displayName: 'alice'
 };
 
-/** Answers a status read with `FREE` or a failure, once `read` is let go. */
-const heldStatus = (read, ending) => async (route) => {
-  await read.promise;
-  return ending === 'answers'
-    ? route.fulfill({ json: FREE })
-    : route.fulfill({ status: 500, json: {} });
+/** The status answer of a Steam Web API that works without a key. */
+const KEY_STATUS = {
+  version: 'V2',
+  isV2Available: true,
+  isV1Available: false,
+  hasApiKey: false,
+  isFullyOperational: true,
+  message: '',
+  lastChecked: '2026-12-11T18:05:16Z',
+  canManage: true
 };
+
+/** Answers a status read with `FREE` or the failure `status`, once `read` is let go. */
+const heldStatus =
+  (read, ending, status = 500) =>
+  async (route) => {
+    await read.promise;
+    return ending === 'answers'
+      ? route.fulfill({ json: FREE })
+      : route.fulfill({ status, json: {} });
+  };
 
 /** `own` maps `"<METHOD> <path>"` to a route handler and is asked first; `stub` answers the rest. */
 const openPage = async (browser, { width, own, stub = answers(), ...options }) => {
@@ -302,10 +316,12 @@ export {
   FREE,
   HELD,
   heldStatus,
+  KEY_STATUS,
   openCodeStep,
   openIntegrations,
   openWizard,
   PLATFORMS,
   RECOVERABLE,
+  SAVED,
   saysRunning
 };

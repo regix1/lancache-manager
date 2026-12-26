@@ -161,10 +161,10 @@ public sealed class LogRewriteStoppedTwiceTests : IDisposable
         return removalId;
     }
 
-    private static string AccessLog(OperationRepairTests.DispatchHarness harness) =>
+    internal static string AccessLog(OperationRepairTests.DispatchHarness harness) =>
         Path.Combine(harness.Root, "alpha-logs", "access.log");
 
-    private static async Task<Guid> BeginLogStepAsync(
+    internal static async Task<Guid> BeginLogStepAsync(
         OperationRepairTests.DispatchHarness harness, OperationType type, string datasource)
     {
         if (type == OperationType.GameRemoval)
@@ -195,7 +195,7 @@ public sealed class LogRewriteStoppedTwiceTests : IDisposable
     /// The app's next start, before its repairs run. The child that rewrites the log is held, so the test can stop the
     /// app on either side of the rewrite, or it finds no line left to remove and ends.
     /// </summary>
-    private static async Task<OperationRepairTests.DispatchHarness> NextStartAsync(
+    internal static async Task<OperationRepairTests.DispatchHarness> NextStartAsync(
         OperationType type, string datasource, string root, ConcurrentQueue<string> children, bool held)
     {
         // Every new harness writes its own log, so the log the app stopped with goes back in its place.
@@ -256,7 +256,7 @@ public sealed class LogRewriteStoppedTwiceTests : IDisposable
     /// One live pass of the app's own importer, and the lines its child would import. No child runs here: the pass
     /// writes the line it starts at just before it launches one, and writes nothing when it leaves the log unread.
     /// </summary>
-    private static async Task<string[]> RunLivePassAsync(OperationRepairTests.DispatchHarness harness, string datasource)
+    internal static async Task<string[]> RunLivePassAsync(OperationRepairTests.DispatchHarness harness, string datasource)
     {
         await using ServiceProvider services = RemovalInTheRetryMinuteTests.ImportServices(harness.Owner);
         var processor = new RustLogProcessorService(
@@ -285,7 +285,7 @@ public sealed class LogRewriteStoppedTwiceTests : IDisposable
     }
 
     /// <summary>Replaces the log with one that has no line of the removed target, as the child does.</summary>
-    private static void RemoveTargetLines(OperationRepairTests.DispatchHarness harness)
+    internal static void RemoveTargetLines(OperationRepairTests.DispatchHarness harness)
     {
         string log = AccessLog(harness);
         string replacement = Path.Combine(harness.Root, "access.log.rewritten");
@@ -327,7 +327,7 @@ public sealed class LogRewriteStoppedTwiceTests : IDisposable
     /// waits for its start position is left unread. Without a line for the log itself, the datasource's older position
     /// is where the pass starts.
     /// </summary>
-    private static bool Import(OperationRepairTests.DispatchHarness harness, string datasource, HashSet<string> imported)
+    internal static bool Import(OperationRepairTests.DispatchHarness harness, string datasource, HashSet<string> imported)
     {
         if (harness.State.IsLogStartUnset(datasource))
         {

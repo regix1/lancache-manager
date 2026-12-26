@@ -937,7 +937,6 @@ const EventCalendar: React.FC<EventCalendarProps> = ({ events, onEventClick, onD
                     const rowColors = {
                       '--popover-event-fill': isEnded ? subtleVar : mutedVar,
                       '--popover-event-edge': isEnded ? emphasisVar : colorVar,
-                      '--popover-event-text': colorVar,
                       '--popover-event-dot': colorVar
                     } as React.CSSProperties;
                     return (

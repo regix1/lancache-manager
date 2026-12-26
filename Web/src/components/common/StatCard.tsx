@@ -122,8 +122,10 @@ const StatCard: React.FC<StatCardProps> = ({
         <div className="flex-1 min-w-0">
           {/* min-h-6 (1.5rem) reserves the HelpPopover trigger's height (p-1 + w-4 h-4 icon)
               whether or not THIS card has a tooltip, so cards with and without one still line
-              their value/sparkline up in shared grids like .stat-cards-3col. */}
-          <div className="flex items-center gap-1 min-h-6">
+              their value/sparkline up in shared grids like .stat-cards-3col. On phones the
+              dashboard's hide button covers the last 47px of this row, and 8px stay free between
+              the two buttons. */}
+          <div className="flex items-center gap-1 min-h-6 max-sm:pr-[3.4375rem]">
             <p className="dash-card-title inline-block transition-colors">{title}</p>
             {tooltip && (
               <HelpPopover width={260} aria-label={t('common.help')}>

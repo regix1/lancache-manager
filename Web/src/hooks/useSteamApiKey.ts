@@ -55,7 +55,7 @@ export function useSteamApiKey(options: UseSteamApiKeyOptions = {}): UseSteamApi
   const { onSaveSuccess, statusNotifications = false } = options;
   const { t } = useTranslation();
   const { authenticationEnabled, authMode, accountId, sessionId, isLoading } = useAuth();
-  const { status, error, refresh } = useSteamWebApiStatus();
+  const { status, loading, error, refresh } = useSteamWebApiStatus();
   const identity = JSON.stringify([authenticationEnabled, authMode, accountId, sessionId]);
   const identityRef = useRef(identity);
   identityRef.current = identity;
@@ -69,14 +69,16 @@ export function useSteamApiKey(options: UseSteamApiKeyOptions = {}): UseSteamApi
     !isLoading &&
     formIdentityRef.current === identity &&
     (authenticationEnabled === false || (error === null && status?.canManage === true));
-  const ownershipReason = canManage
-    ? null
-    : !isLoading &&
-        formIdentityRef.current === identity &&
-        error === null &&
-        status?.canManage === false
-      ? t(getIntegrationReasonKey(status.ownershipReason))
-      : t('errors.integration.statusUnavailable');
+  // While the first read is out nothing is known yet, so no reason is given.
+  const ownershipReason =
+    canManage || loading
+      ? null
+      : !isLoading &&
+          formIdentityRef.current === identity &&
+          error === null &&
+          status?.canManage === false
+        ? t(getIntegrationReasonKey(status.ownershipReason))
+        : t('errors.integration.statusUnavailable');
   const { addNotification, updateNotification, scheduleAutoDismiss } = useNotifications();
 
   const [apiKey, setApiKey] = useState('');

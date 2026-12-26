@@ -127,6 +127,8 @@ const matchAddresses = (
 interface AddressPickerProps {
   /** Every address the install knows about, named and unnamed alike. */
   knownIps: string[];
+  /** The addresses could not be read, so an address missing from `knownIps` says nothing. */
+  addressesUnread: boolean;
   /** The addresses the client already holds; they are listed above the picker, not in it. */
   memberIps: string[];
   /** The client's own id, so its addresses count as its own; null until it exists. */
@@ -141,6 +143,7 @@ interface AddressPickerProps {
 /** Search, type or look up the addresses a client takes. Picking only stages; the pane's Save writes. */
 const AddressPicker: React.FC<AddressPickerProps> = ({
   knownIps,
+  addressesUnread,
   memberIps,
   groupId,
   chosen,
@@ -600,9 +603,11 @@ const AddressPicker: React.FC<AddressPickerProps> = ({
           variant="plain"
           icon={Users}
           title={
-            knownIps.length === 0
-              ? t('modals.clientGroup.emptyStates.noAddressesYet')
-              : t('modals.clientGroup.emptyStates.everyAddressNamed')
+            addressesUnread
+              ? t('management.sections.clients.errors.failedToLoadIps')
+              : knownIps.length === 0
+                ? t('modals.clientGroup.emptyStates.noAddressesYet')
+                : t('modals.clientGroup.emptyStates.everyAddressNamed')
           }
           subtitle={t('modals.clientGroup.emptyStates.everyAddressNamedHint')}
         />
@@ -616,7 +621,9 @@ const AddressPicker: React.FC<AddressPickerProps> = ({
               ? t('management.sections.clients.invalidIps', {
                   addresses: invalidTyped.join(', ')
                 })
-              : t('modals.clientGroup.emptyStates.noAddressMatches')}
+              : addressesUnread
+                ? t('management.sections.clients.errors.failedToLoadIps')
+                : t('modals.clientGroup.emptyStates.noAddressMatches')}
           </p>
           <Button type="button" size="sm" variant="default" onClick={handleClearSearch}>
             {t('modals.clientGroup.actions.clearSearch')}
@@ -678,7 +685,7 @@ const AddressPicker: React.FC<AddressPickerProps> = ({
                   {rowLabel.substitutesAddress && (
                     <span className="mgmt-row__meta">{row.address}</span>
                   )}
-                  {row.unseen && (
+                  {row.unseen && !addressesUnread && (
                     <span className="mgmt-row__meta">
                       {t('modals.clientGroup.messages.notSeenOnNetwork')}
                     </span>

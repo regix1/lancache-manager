@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { makeStub } from './count-dialog-harness.mjs';
-import { FREE } from './integration-sign-in-page.mjs';
-import { dashboardAnswers } from './live-refetch-harness.mjs';
+import { FREE, SAVED } from './integration-sign-in-page.mjs';
+import { dashboardAnswers, grafanaAnswers, SLACK_PX } from './live-refetch-harness.mjs';
 import { loadedBatch, PIECES } from './loading-pieces-harness.mjs';
 import { deferred } from './login-hook-drivers.mjs';
 import {
@@ -21,7 +21,7 @@ import {
   waitFor,
   withGuest
 } from './tab-page.mjs';
-import { builtAppOrigin, server, settle, translator } from './transpile-module.mjs';
+import { browserTest, builtAppOrigin, server, settle, translator } from './transpile-module.mjs';
 
 const t = translator('en');
 const SESSIONS = 'management.prefillSessions';
@@ -101,7 +101,7 @@ const logCountsRead = {
   url: '/api/logs/service-counts/by-datasource',
   route: makeStub(),
   placeholder: says('management.logRemoval.loading.scanning'),
-  cardHeight: 216,
+  cardHeight: { 1440: 216, 390: 272 },
   works: { json: [logCounts('default', true), logCounts('lan2', true)] },
   loaded: t('management.batchSelect.selectAll'),
   menu: { card: 'management.logRemoval.title', item: 'common.refresh' },
@@ -172,7 +172,10 @@ const dashboardCard = (title) => ({
   loaded: batch.recentDownloads.groups[0].name
 });
 
-/** The views whose first read can fail, each as `checkRetryKeepsHeight` takes it; `boxes` is by window width. */
+/**
+ * The views whose first read can fail, each as `checkRetryKeepsHeight` takes it; `boxes` and
+ * `cardHeight` are by window width.
+ */
 export const VIEWS = {
   'Log Removal': { ...logCountsRead, title: t('management.logRemoval.errors.loadFailed') },
   'Log Removal, two datasources': {
@@ -192,7 +195,7 @@ export const VIEWS = {
     route: themesPage(),
     title: t('management.themes.errors.failedToLoadCommunity'),
     placeholder: says('management.themes.community.loading'),
-    cardHeight: 170,
+    cardHeight: { 1440: 170, 390: 230 },
     prepare: press('management.themes.community.title'),
     works: { headers: crossOrigin, json: [{ name: 'harbor.toml', type: 'file' }] },
     loaded: 'Harbor',
@@ -205,13 +208,13 @@ export const VIEWS = {
     ...sessionsRead,
     title: t(`${SESSIONS}.errors.loadSessions`),
     placeholder: says(`${SESSIONS}.loadingSessions`),
-    cardHeight: 321
+    cardHeight: { 1440: 321, 390: 520 }
   },
   'Session History': {
     ...sessionsRead,
     title: t(`${SESSIONS}.errors.loadHistory`),
     placeholder: says(`${SESSIONS}.loading`),
-    cardHeight: 429,
+    cardHeight: { 1440: 429, 390: 608 },
     // While Live Sessions is open its own box reports the failure of this read.
     prepare: press(`${SESSIONS}.liveSessions`)
   },
@@ -220,7 +223,7 @@ export const VIEWS = {
     url: '/api/system/prefill/persistent/list',
     title: t(`${SESSIONS}.persistentSessions.errors.load`),
     placeholder: says(`${SESSIONS}.persistentSessions.loading`),
-    cardHeight: 264,
+    cardHeight: { 1440: 264, 390: 372 },
     works: { json: [] },
     loaded: t(`${SESSIONS}.persistentSessions.noContainers`)
   },
@@ -229,7 +232,7 @@ export const VIEWS = {
     url: '/api/prefill-admin/bans',
     title: t(`${SESSIONS}.errors.loadBans`),
     placeholder: says(`${SESSIONS}.bannedUsers.loadingBans`),
-    cardHeight: 264,
+    cardHeight: { 1440: 264, 390: 424 },
     works: {
       json: [
         {
@@ -581,6 +584,14 @@ export const evictionSettings = storageCard(
   }
 );
 
+/** The view of the Corruption card, for `measureFirstRead`. */
+export const corruptionCard = storageCard(
+  '/api/cache/corruption/cached',
+  'management.corruption.errors.loadCachedData',
+  { 'management-corruption-expanded': 'true' },
+  { CorruptionManager: titled('management.corruption.title') }
+);
+
 /** The view of a guest's session settings on the Users page, for `measureFirstRead`. */
 export const guestSettings = {
   tab: 'users',
@@ -594,6 +605,9 @@ export const guestSettings = {
   cards: { SessionPreferences: drawnAs('.split-view-detail .session-pane .pane-body') }
 };
 
+/** The key that every text on the Integrations card of `platform` begins with. */
+export const statusKey = (platform) => `management.sections.integrations.${platform}DaemonStatus`;
+
 /** The view of the Epic or Xbox sign-in card, signed out, for `measureFirstRead`. */
 export const signInCard = (platform) => {
   const url = `/api/${platform}/game-mappings/auth-status`;
@@ -601,14 +615,61 @@ export const signInCard = (platform) => {
     stored: { 'management-active-section': 'integrations' },
     url,
     route: { ...answers(), [url]: FREE },
-    title: t(`management.sections.integrations.${platform}DaemonStatus.loadError`),
+    title: t(`${statusKey(platform)}.loadError`),
     prepare: expandAll,
-    cards: {
-      [`DaemonStatusCard, ${platform}`]: titled(
-        `management.sections.integrations.${platform}DaemonStatus.title`
-      )
-    }
+    cards: { [`DaemonStatusCard, ${platform}`]: titled(`${statusKey(platform)}.title`) }
   };
+};
+
+/**
+ * The view of the closed card of Integrations whose title has the key `key`, for
+ * `measureFirstRead`. `json` answers its read of `url`, and `arrived` finds in the card what that
+ * answer draws. A test of the open card adds `prepare: expandAll`.
+ */
+export const integrationCard = (key, url, route, json, arrived) => ({
+  stored: { 'management-active-section': 'integrations' },
+  url,
+  route,
+  answer: { json },
+  arrived: (page) => arrived(managementCard(page, key)),
+  cards: { [key]: titled(key) }
+});
+
+/** The closed Epic or Xbox card once it is signed in, with `changes` to the account that is read. */
+export const signedIn = (platform, changes = {}) =>
+  integrationCard(
+    `${statusKey(platform)}.title`,
+    `/api/${platform}/game-mappings/auth-status`,
+    answers(),
+    { ...SAVED, ...changes },
+    (card) => card.getByText(t(`${statusKey(platform)}.connected`), { exact: true })
+  );
+
+/** The closed Battle.net or Riot card, which says whether Docker can run its prefill. */
+export const dockerCard = (platform, dockerAvailable) =>
+  integrationCard(
+    `${statusKey(platform)}.title`,
+    `/api/${platform}-daemon/status`,
+    answers(),
+    { dockerAvailable, activeSessions: 0 },
+    (card) =>
+      card.getByText(
+        t(`${statusKey(platform)}.${dockerAvailable ? 'connected' : 'notConnected'}`),
+        { exact: true }
+      )
+  );
+
+/** The closed Grafana card with public or secured access, which then says the text `text`. */
+export const grafanaCard = (requiresAuthentication, text) => {
+  const url = '/api/metrics/security';
+  const read = grafanaAnswers({ requiresAuthentication });
+  return integrationCard(
+    'management.grafana.title',
+    url,
+    { ...answers(), ...read },
+    read[url],
+    (card) => card.getByText(t(`management.grafana.${text}`), { exact: true })
+  );
 };
 
 /**
@@ -673,4 +734,23 @@ export const measureFirstRead = async (
   } finally {
     await context.close();
   }
+};
+
+/**
+ * One test for each view of `cards`, by name: what it measures is as high while its read is out as
+ * after its answer, at the view's own `widths` or else at `usual`.
+ */
+export const checkLoadingHeights = (cards, usual) => {
+  for (const [name, { widths = usual, ...view }] of Object.entries(cards))
+    browserTest(`${name} is as high while it loads as when it is loaded`, async (browser) => {
+      const wrong = [];
+      for (const width of widths) {
+        const { loading, after } = await measureFirstRead(browser, view, width);
+        for (const [card, height] of Object.entries(after)) {
+          if (Math.abs(loading[card] - height) > SLACK_PX)
+            wrong.push(`${width} px: ${loading[card]} px while loading, ${height} px loaded`);
+        }
+      }
+      assert.deepEqual(wrong, [], wrong.join('\n'));
+    });
 };

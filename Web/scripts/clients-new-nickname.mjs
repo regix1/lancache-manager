@@ -151,6 +151,18 @@ export const clientsStore = ({ hold = null, lose = null } = {}) => {
   return store;
 };
 
+/** Starts a new nickname from the list foot and settles. */
+export const addNickname = async (page) => {
+  await page
+    .locator('.split-view-list-foot')
+    .getByRole('button', {
+      name: translate('management.sections.clients.addNickname'),
+      exact: true
+    })
+    .click();
+  await page.evaluate(settle);
+};
+
 /** Runs in the page. Which of `addresses` the list draws checked, and what its foot button says. */
 export const listState = (addresses) => {
   const document = globalThis.document;

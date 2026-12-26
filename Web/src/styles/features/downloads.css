@@ -627,9 +627,19 @@
 
   .active-downloads-view .view-toggle-row {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
+    gap: 0.5rem;
     padding: 0 0.25rem;
+  }
+
+  /* The two segments with their counts are wider than the card on the narrowest phones; without
+     their icons they fit. */
+  @media (max-width: 359.98px) {
+    .active-downloads-view .view-toggle-row .segmented-control-button > svg {
+      display: none;
+    }
   }
 
   .active-downloads-view .refresh-btn {

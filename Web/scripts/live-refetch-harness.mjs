@@ -2,7 +2,13 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { sourceFiles, tokens } from './source-contracts.mjs';
 import { answerGet, answers, GUEST, openTab, pickOption, resize } from './tab-page.mjs';
-import { builtAppOrigin, operationRunRow, server, settle } from './transpile-module.mjs';
+import {
+  builtAppOrigin,
+  operationRunRow,
+  server,
+  settle,
+  translator
+} from './transpile-module.mjs';
 
 /**
  * Shared by the browser tests that check what an open page does when the server tells it, over the
@@ -354,6 +360,22 @@ export const eventRow = (id, name, startTimeUtc, endTimeUtc) => ({
   endTimeUtc,
   colorIndex: 1,
   createdAtUtc: startTimeUtc
+});
+
+/** An event that began an hour ago and ends in an hour. */
+export const runningEvent = eventRow(1, 'Harbor LAN', iso(-3600), iso(3600));
+
+/** The answers of the three Grafana settings, public by default; `security` changes the access one. */
+export const grafanaAnswers = (security = {}) => ({
+  '/api/metrics/security': {
+    requiresAuthentication: false,
+    source: 'default',
+    canToggle: true,
+    envVarValue: false,
+    ...security
+  },
+  '/api/metrics/interval': { interval: 10 },
+  '/api/metrics/game-limit': { gameLimit: 100 }
 });
 
 /**
@@ -1257,6 +1279,24 @@ export const downloadsRoute = (overrides = {}, total = TOTAL) => {
     }
     return fallback(route);
   };
+};
+
+/** Opens Downloads > Active with the live speeds `speeds`, while `events` run. */
+export const openActiveDownloads = async (browser, { width, language, speeds, events }) => {
+  const opened = await openTab(browser, {
+    width,
+    language,
+    route: downloadsRoute({
+      '/api/speeds/current': speeds,
+      '/api/events': events,
+      '/api/events/active': events
+    }),
+    tab: 'downloads',
+    shown: '.downloads-header'
+  });
+  const name = new RegExp(`^${translator(language)('downloads.header.activeTab')}`);
+  await opened.page.getByRole('radio', { name }).click();
+  return opened;
 };
 
 /**

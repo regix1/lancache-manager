@@ -581,8 +581,7 @@ li:has(> .list-row-check) {
   /* A short pane's card reaches down to the page's foot, so it and its Save bar end as far above
      the footer as a long pane's do. Each box from main down to the pane body is a column that
      grows into the room; only a page whose split card shows a pane takes these rules. A session
-     pane sits in one more box, kept hidden while its reads run, so that box joins the chain once
-     it shows. */
+     pane and Guest access sit in one more box, which joins the chain. */
   main:has(.split-view[data-phone-view='detail']),
   main :has(.split-view[data-phone-view='detail']),
   .split-view[data-phone-view='detail'],
@@ -594,7 +593,7 @@ li:has(> .list-row-check) {
     .split-view-detail-scroll
     > .csb-viewport
     > *
-    > .session-pane:not([hidden]) {
+    > .session-pane {
     display: flex;
     flex-direction: column;
   }
@@ -610,7 +609,7 @@ li:has(> .list-row-check) {
     .split-view-detail-scroll
     > .csb-viewport
     > *
-    > .session-pane:not([hidden]),
+    > .session-pane,
   .split-view[data-phone-view='detail']
     .split-view-detail-scroll
     > .csb-viewport

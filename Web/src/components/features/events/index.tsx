@@ -135,7 +135,6 @@ const EventsTab: React.FC = () => {
                 className="event-active-chip inline-flex items-center gap-1.5 px-2.5 py-1 text-sm themed-border-radius-sm font-medium transition"
                 style={
                   {
-                    '--event-chip-color': themeColorVar(colorToken),
                     '--event-chip-bg': themeColorVar(colorToken, 'muted')
                   } as React.CSSProperties
                 }

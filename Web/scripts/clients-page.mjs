@@ -281,6 +281,7 @@ export const mountClients = ({
   const hostnames = {
     enabled: false,
     loading: false,
+    loaded: true,
     error: null,
     reason: null,
     settings: {
@@ -307,7 +308,7 @@ export const mountClients = ({
   const runNow = (fn) => fn();
   const stats = { refreshStats: async () => undefined };
   const downloads = { refreshDownloads: async () => undefined };
-  const known = { clientIps: knownIps, loading: false };
+  const known = { clientIps: knownIps, loading: false, error: null };
 
   const real = {
     ...sharedReal,
