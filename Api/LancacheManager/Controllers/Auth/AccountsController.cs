@@ -168,6 +168,7 @@ public class AccountsController : ControllerBase
             Username = credentials.Username,
             Role = SessionType.User,
             IsMainAdmin = false,
+            IsDisabled = true,
             CreatedAtUtc = DateTimeExtensions.StoredNow()
         };
         account.PasswordHash = _passwordHasher.HashPassword(account, request.Password);
@@ -224,6 +225,11 @@ public class AccountsController : ControllerBase
                     Error = "There is no main administrator, so no account can be created. Create the main administrator first"
                 });
         }
+
+        // Saved switched off so a failed delete or a stop before it leaves no usable account.
+        await context.UserAccounts.Where(a => a.Id == account.Id)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(a => a.IsDisabled, false));
+        account.IsDisabled = false;
 
         await RecordAsync(IdentityAuditEvent.AccountCreated, caller, session, account.Id);
 

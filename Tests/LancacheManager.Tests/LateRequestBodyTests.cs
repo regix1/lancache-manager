@@ -1,6 +1,9 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Reflection;
 using System.Text;
+using LancacheManager.Core.Interfaces;
+using LancacheManager.Hubs;
 using LancacheManager.Infrastructure.Data;
 using LancacheManager.Infrastructure.Services;
 using LancacheManager.Models;
@@ -120,6 +123,215 @@ public sealed class LateRequestBodyTests
         int left = await context.UserAccounts.Where(account => account.Username == name).ExecuteDeleteAsync();
         Assert.True(left == (keyReplaced ? 0 : 1) && (changedFirst ? (int)answered >= 400 : answered == HttpStatusCode.Created),
             $"{(keyReplaced ? "key replaced" : "nothing happened")} before the account was saved: the request is answered {(int)answered}, and {left} accounts are left");
+    }
+
+    /// <summary>
+    /// The request saves the account after the owner replaced the API key, and the cleanup delete fails.
+    /// The row that stays must be disabled and refused at sign-in even when the caller holds the new key.
+    /// </summary>
+    [Fact]
+    public async Task AnAccountSavedAfterAKeyChangeStaysDisabledWhenCleanupFailsAsync()
+    {
+        string name = $"late-{Guid.NewGuid():N}";
+        const string password = "Late-Request-9";
+        HttpClient? visitor = null;
+        HttpStatusCode answered = default;
+        bool failCleanupDelete = false;
+        bool deleteFailed = false;
+        var create = new SignInWhileItsAccountIsDeletedTests.SteppedRequest(async _ =>
+        {
+            using HttpResponseMessage answer = await visitor!.PostAsJsonAsync(
+                "/api/accounts", new CreateAccountRequest { Username = name, Password = password });
+            answered = answer.StatusCode;
+        });
+        var saves = new SignInWhileItsAccountIsDeletedTests.StopAroundSaves(create)
+        {
+            Before = saving => saving.ChangeTracker.Entries<UserAccount>()
+                .Any(entry => entry.State == EntityState.Added && entry.Entity.Username == name)
+        };
+        var cleanupGate = new CleanupCommandGate
+        {
+            NonQueryStarting = (command, _) =>
+            {
+                if (failCleanupDelete && command.CommandText.Contains("DELETE FROM \"UserAccounts\"", StringComparison.Ordinal))
+                {
+                    deleteFailed = true;
+                    throw new InvalidOperationException("Simulated cleanup delete failure.");
+                }
+                return Task.CompletedTask;
+            }
+        };
+        using var host = new EndpointAuthorizationHost(testServices: services =>
+            services.ConfigureDbContext<AppDbContext>(options => options.AddInterceptors(saves, cleanupGate)));
+        using HttpClient signedIn = await host.CreateAdminClientAsync();
+        visitor = signedIn;
+        using HttpClient owner = await host.CreateAdminClientAsync();
+
+        try
+        {
+            Assert.True(await create.StepAsync(besideAnother: false));
+            Assert.Equal(default, answered);
+
+            using HttpResponseMessage replaced = await owner.PostAsync("/api/api-keys/regenerate", null).WaitAsync(_limit);
+            Assert.Equal(HttpStatusCode.OK, replaced.StatusCode);
+            string newKey = host.Application.Services.GetRequiredService<ApiKeyService>().GetApiKey();
+
+            failCleanupDelete = true;
+            await create.FinishAsync().WaitAsync(_limit);
+            failCleanupDelete = false;
+
+            Assert.True(deleteFailed, "the cleanup delete command was not intercepted");
+            Assert.Equal(HttpStatusCode.InternalServerError, answered);
+
+            await using AppDbContext context = await UsernameCaseTests.NewContextAsync(host);
+            UserAccount? row = await context.UserAccounts.SingleOrDefaultAsync(account => account.Username == name);
+            Assert.NotNull(row);
+
+            using HttpClient loginClient = SlowClient(host);
+            await EndpointAuthorizationHost.PrimeAntiforgeryAsync(loginClient);
+            using HttpResponseMessage loginAnswer = await loginClient.PostAsJsonAsync(
+                "/api/auth/login",
+                new LoginRequest { ApiKey = newKey, Username = name, Password = password });
+
+            Assert.True(
+                row.IsDisabled && loginAnswer.StatusCode == HttpStatusCode.Unauthorized,
+                $"after a failed cleanup delete, IsDisabled was {row.IsDisabled} and POST /api/auth/login answered {(int)loginAnswer.StatusCode}");
+        }
+        finally
+        {
+            failCleanupDelete = false;
+            await using AppDbContext cleanup = await UsernameCaseTests.NewContextAsync(host);
+            await cleanup.UserAccounts.Where(account => account.Username == name).ExecuteDeleteAsync();
+        }
+    }
+
+    /// <summary>
+    /// An ordinary account creation returns the account enabled, lists it enabled, lets it sign in
+    /// right away, and broadcasts AccountsChanged once only after the database row is enabled.
+    /// </summary>
+    [Fact]
+    public async Task AnOrdinaryCreatedAccountIsEnabledAndBroadcastOnlyOnceEnabledAsync()
+    {
+        string name = $"enabled-{Guid.NewGuid():N}";
+        const string password = "Late-Request-9";
+        ISignalRNotificationService notifications = DispatchProxy.Create<ISignalRNotificationService, RecordingNotificationProxy>();
+        var recorder = (RecordingNotificationProxy)(object)notifications;
+        var disabledOnBroadcast = new List<bool?>();
+        IDbContextFactory<AppDbContext>? contexts = null;
+        bool watchBroadcast = false;
+        recorder.OnInvoked = (method, args) =>
+        {
+            if (watchBroadcast
+                && method.Name == nameof(ISignalRNotificationService.NotifyAllAsync)
+                && args.Length > 0
+                && args[0] as string == SignalREvents.AccountsChanged)
+            {
+                using AppDbContext read = contexts!.CreateDbContext();
+                disabledOnBroadcast.Add(read.UserAccounts.SingleOrDefault(account => account.Username == name)?.IsDisabled);
+            }
+        };
+        using var host = new EndpointAuthorizationHost(testServices: services => services.AddSingleton(notifications));
+        contexts = host.Application.Services.GetRequiredService<IDbContextFactory<AppDbContext>>();
+        using HttpClient owner = await host.CreateAdminClientAsync();
+        string apiKey = host.Application.Services.GetRequiredService<ApiKeyService>().GetApiKey();
+
+        try
+        {
+            watchBroadcast = true;
+            using HttpResponseMessage createdAnswer = await owner.PostAsJsonAsync(
+                "/api/accounts", new CreateAccountRequest { Username = name, Password = password });
+            watchBroadcast = false;
+            Assert.Equal(HttpStatusCode.Created, createdAnswer.StatusCode);
+            AccountResponse? created = await createdAnswer.Content.ReadFromJsonAsync<AccountResponse>();
+            Assert.NotNull(created);
+            Assert.False(created.IsDisabled);
+
+            Assert.Equal([false], disabledOnBroadcast);
+
+            List<AccountResponse>? listed = await owner.GetFromJsonAsync<List<AccountResponse>>("/api/accounts");
+            Assert.NotNull(listed);
+            AccountResponse entry = Assert.Single(listed, account => account.Username == name);
+            Assert.False(entry.IsDisabled);
+
+            using HttpClient loginClient = SlowClient(host);
+            await EndpointAuthorizationHost.PrimeAntiforgeryAsync(loginClient);
+            using HttpResponseMessage loginAnswer = await loginClient.PostAsJsonAsync(
+                "/api/auth/login",
+                new LoginRequest { ApiKey = apiKey, Username = name, Password = password });
+            Assert.Equal(HttpStatusCode.OK, loginAnswer.StatusCode);
+        }
+        finally
+        {
+            watchBroadcast = false;
+            await using AppDbContext cleanup = await UsernameCaseTests.NewContextAsync(host);
+            await cleanup.UserAccounts.Where(account => account.Username == name).ExecuteDeleteAsync();
+        }
+    }
+
+    /// <summary>
+    /// When switching a newly saved account on fails, the caller receives the same 500 response as
+    /// other database write failures, no AccountsChanged event is sent, the row stays disabled, and
+    /// sign-in is refused.
+    /// </summary>
+    [Fact]
+    public async Task AnAccountWhoseEnableWriteFailsStaysDisabledAsync()
+    {
+        string name = $"enable-fail-{Guid.NewGuid():N}";
+        const string password = "Late-Request-9";
+        bool failEnable = false;
+        bool enableFailed = false;
+        ISignalRNotificationService notifications = DispatchProxy.Create<ISignalRNotificationService, RecordingNotificationProxy>();
+        var recorder = (RecordingNotificationProxy)(object)notifications;
+        var enableGate = new CleanupCommandGate
+        {
+            NonQueryStarting = (command, _) =>
+            {
+                if (failEnable && command.CommandText.Contains("UPDATE \"UserAccounts\"", StringComparison.Ordinal))
+                {
+                    enableFailed = true;
+                    throw new InvalidOperationException("Simulated enable update failure.");
+                }
+                return Task.CompletedTask;
+            }
+        };
+        using var host = new EndpointAuthorizationHost(testServices: services =>
+        {
+            services.AddSingleton(notifications);
+            services.ConfigureDbContext<AppDbContext>(options => options.AddInterceptors(enableGate));
+        });
+        using HttpClient owner = await host.CreateAdminClientAsync();
+        string apiKey = host.Application.Services.GetRequiredService<ApiKeyService>().GetApiKey();
+        int broadcastsBefore = recorder.Sent(SignalREvents.AccountsChanged).Count;
+
+        try
+        {
+            failEnable = true;
+            using HttpResponseMessage createdAnswer = await owner.PostAsJsonAsync(
+                "/api/accounts", new CreateAccountRequest { Username = name, Password = password });
+            failEnable = false;
+
+            Assert.True(enableFailed, "the enable update command was not intercepted");
+            Assert.Equal(HttpStatusCode.InternalServerError, createdAnswer.StatusCode);
+            Assert.Equal(broadcastsBefore, recorder.Sent(SignalREvents.AccountsChanged).Count);
+
+            await using AppDbContext context = await UsernameCaseTests.NewContextAsync(host);
+            UserAccount? row = await context.UserAccounts.SingleOrDefaultAsync(account => account.Username == name);
+            Assert.NotNull(row);
+            Assert.True(row.IsDisabled);
+
+            using HttpClient loginClient = SlowClient(host);
+            await EndpointAuthorizationHost.PrimeAntiforgeryAsync(loginClient);
+            using HttpResponseMessage loginAnswer = await loginClient.PostAsJsonAsync(
+                "/api/auth/login",
+                new LoginRequest { ApiKey = apiKey, Username = name, Password = password });
+            Assert.Equal(HttpStatusCode.Unauthorized, loginAnswer.StatusCode);
+        }
+        finally
+        {
+            failEnable = false;
+            await using AppDbContext cleanup = await UsernameCaseTests.NewContextAsync(host);
+            await cleanup.UserAccounts.Where(account => account.Username == name).ExecuteDeleteAsync();
+        }
     }
 
     /// <summary>
