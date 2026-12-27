@@ -95,16 +95,40 @@ public sealed class CacheSizeWithASilentDiskTests
     }
 
     /// <summary>
-    /// A cache folder that does not exist, or whose mount point does not, is a disk the sizes leave out, like one that
-    /// does not answer. Once it is back, a point is stored as before.
+    /// A cache folder that does not exist is a disk the sizes leave out, like one that does not answer. Once it is
+    /// back, a point is stored as before.
     /// </summary>
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task AMissingCacheFolderOrMountPointIsNamedAndNoPointIsStoredWithoutItAsync(bool mountPointMissing)
+    [Fact]
+    public async Task AMissingCacheFolderIsNamedAndNoPointIsStoredWithoutItAsync()
     {
         if (!OperatingSystem.IsLinux()) return;
 
+        await AssertMissingDiskIsNamedAndSkippedAsync((_, betaFolder) =>
+        {
+            Directory.Delete(betaFolder, recursive: true);
+        });
+    }
+
+    /// <summary>
+    /// A cache folder whose mount point does not exist as a directory is a disk the sizes leave out, like one that
+    /// does not answer. Once it is back, a point is stored as before.
+    /// </summary>
+    [NonDirectoryMountFact]
+    public async Task AMissingMountPointIsNamedAndNoPointIsStoredWithoutItAsync()
+    {
+        string? missingMount = FindNonDirectoryMount();
+        Assert.NotNull(missingMount);
+
+        await AssertMissingDiskIsNamedAndSkippedAsync((beta, _) =>
+        {
+            // The path names the parent folder, while by its text it lies under the non-directory mount point.
+            beta.CachePath = missingMount + "/..";
+            Assert.True(Directory.Exists(beta.CachePath));
+        });
+    }
+
+    private static async Task AssertMissingDiskIsNamedAndSkippedAsync(Action<ResolvedDatasource, string> makeMissing)
+    {
         await using CacheFileCountBackgroundTests.CountRunHarness harness =
             await CacheFileCountBackgroundTests.CountRunHarness.CreateAsync(datasourceNames: ["alpha", "beta"]);
         await using ServiceProvider services = new ServiceCollection()
@@ -117,18 +141,7 @@ public sealed class CacheSizeWithASilentDiskTests
         await ScheduledServiceStartupTests.InvokeScopedWorkAsync(snapshots);
         Assert.Equal(1, await CountSnapshotsAsync(harness));
 
-        if (mountPointMissing)
-        {
-            // Docker mounts this file into every container. The path below names the folder /etc, and by its text it
-            // lies under the mount point /etc/hostname, which is no folder.
-            Assert.Contains(await File.ReadAllLinesAsync("/proc/mounts"), mount => mount.Split(' ')[1] == "/etc/hostname");
-            beta.CachePath = "/etc/hostname/..";
-            Assert.True(Directory.Exists(beta.CachePath));
-        }
-        else
-        {
-            Directory.Delete(betaFolder, recursive: true);
-        }
+        makeMissing(beta, betaFolder);
 
         Assert.Equal(["beta"], (await harness.Service.GetCacheInfoAsync()).DatasourcesNotAnswering);
         await ScheduledServiceStartupTests.InvokeScopedWorkAsync(snapshots);
@@ -145,6 +158,31 @@ public sealed class CacheSizeWithASilentDiskTests
         Directory.CreateDirectory(betaFolder);
         await ScheduledServiceStartupTests.InvokeScopedWorkAsync(snapshots);
         Assert.Equal(2, await CountSnapshotsAsync(harness));
+    }
+
+    internal static string? FindNonDirectoryMount()
+    {
+        if (!OperatingSystem.IsLinux() || !File.Exists("/proc/mounts"))
+        {
+            return null;
+        }
+
+        foreach (string line in File.ReadAllLines("/proc/mounts"))
+        {
+            string[] parts = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length < 4) continue;
+
+            string mountPoint = LinuxPathResolver.DecodeMountPath(parts[1]);
+            if (mountPoint.Length > 1
+                && !mountPoint.EndsWith('/')
+                && !Directory.Exists(mountPoint)
+                && Directory.Exists(mountPoint + "/.."))
+            {
+                return mountPoint;
+            }
+        }
+
+        return null;
     }
 
     [Theory]
@@ -284,5 +322,19 @@ public sealed class CacheSizeWithASilentDiskTests
         listener.Start();
         listener.RecordObservableInstruments();
         return exported;
+    }
+}
+
+/// <summary>
+/// Runs only when /proc/mounts lists a mount point that is not a directory and whose parent directory exists.
+/// </summary>
+internal sealed class NonDirectoryMountFactAttribute : FactAttribute
+{
+    public NonDirectoryMountFactAttribute()
+    {
+        if (CacheSizeWithASilentDiskTests.FindNonDirectoryMount() is null)
+        {
+            Skip = "Needs a non-directory mount point in /proc/mounts whose parent exists.";
+        }
     }
 }

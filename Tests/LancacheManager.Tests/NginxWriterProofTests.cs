@@ -68,14 +68,17 @@ public sealed class NginxWriterProofTests : IDisposable
     }
 
     /// <summary>
-    /// The system refuses to open a folder as a log, and refuses the lease on a device, for every user.
+    /// The system refuses to open a folder as a log, and refuses a read lease on a file open for writing, for every user.
     /// </summary>
     [LinuxTheory]
     [InlineData("a folder", "Permission denied")]
-    [InlineData("/dev/null", "Invalid argument")]
+    [InlineData("a file open for writing", "Resource temporarily unavailable")]
     public void TryAcquire_NamesTheReasonTheSystemGave(string refused, string reason)
     {
-        string target = refused == "a folder" ? _root : refused;
+        string target = refused == "a folder" ? _root : Path.Combine(_root, "open-for-writing.log");
+        using FileStream? writer = refused == "a folder"
+            ? null
+            : new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
 
         bool acquired = NginxWriterProbe.TryAcquire([target], out IReadOnlyList<NginxHeldProof> proofs, out string? error);
 
