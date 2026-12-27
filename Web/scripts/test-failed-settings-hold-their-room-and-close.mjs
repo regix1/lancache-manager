@@ -82,7 +82,9 @@ const SETTINGS = {
       (service) => `/api/auth/guest/${service}/config`
     ),
     title: 'user.guest.prefill.errors.loadConfig',
-    section: 'user.panes.sections.guestPrefill'
+    section: 'user.panes.sections.guestPrefill',
+    onFirstRead: true,
+    barsBeforeRead: true
   },
   'GuestConfiguration, what a guest sees': {
     paths: ['/api/system/default-guest-preferences'],
@@ -118,11 +120,18 @@ for (const [name, settings] of Object.entries(SETTINGS))
           detail(page).locator('.user-settings-group', {
             has: page.locator('.pane-section__title', { hasText: t(settings.section) })
           });
-        await part.locator('.ed-trigger').first().waitFor();
-        await page.evaluate(settle);
+        if (settings.barsBeforeRead) {
+          await part.locator('.skeleton-shimmer').first().waitFor();
+          await page.evaluate(settle);
+        } else {
+          await part.locator('.ed-trigger').first().waitFor();
+          await page.evaluate(settle);
+        }
         const before = await heightOf(part);
-        await part.locator('.ed-trigger').first().click();
-        await page.locator(POPUP).first().waitFor();
+        if (!settings.barsBeforeRead) {
+          await part.locator('.ed-trigger').first().click();
+          await page.locator(POPUP).first().waitFor();
+        }
         state.failing = true;
         if (first) first.resolve();
         else if (settings.readAgain) settings.readAgain(opened);

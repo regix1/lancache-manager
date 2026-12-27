@@ -611,10 +611,17 @@ pub(super) fn probe_for(keys: &[ProbeKey], files: &FilesOnDisk) -> DownloadProbe
 /// caller can report incremental progress during large scans (millions of files).
 const FILE_COUNT_PROGRESS_INTERVAL: usize = 25_000;
 
+pub(super) struct CollectedFiles {
+    pub(super) files: FilesOnDisk,
+    pub(super) unchecked_folders: Vec<String>,
+    /// Subset of `unchecked_folders` that existed, had no unreadable subfolder, and held no cache files.
+    pub(super) empty_folders: Vec<String>,
+}
+
 pub(super) fn collect_files_on_disk<F>(
     datasources: &[DatasourceConfig],
     on_file_count: F,
-) -> (FilesOnDisk, Vec<String>)
+) -> CollectedFiles
 where
     F: FnMut(usize),
 {
@@ -623,18 +630,20 @@ where
 
 /// `collect_files_on_disk` with the folder walk passed in, so a test can report a folder that
 /// could not be read. Returns the index and, sorted, every cache folder the scan did not check:
-/// missing, holding no cache file, or with a folder of the cache layout that could not be read.
+/// missing, holding no cache file, or with a folder of the cache layout that could not be read,
+/// plus the subset of those folders that were only empty.
 fn collect_files_on_disk_with<F, W>(
     datasources: &[DatasourceConfig],
     mut on_file_count: F,
     mut walk_root: W,
-) -> (FilesOnDisk, Vec<String>)
+) -> CollectedFiles
 where
     F: FnMut(usize),
     W: FnMut(&Path, &mut dyn FnMut(&str)) -> bool,
 {
     let mut digests_by_root: HashMap<PathBuf, HashSet<u128>> = HashMap::new();
     let mut unchecked_roots = BTreeSet::new();
+    let mut empty_roots = BTreeSet::new();
     let mut total_files = 0usize;
     let mut files_since_last_report = 0usize;
     let mut non_hash_names = 0usize;
@@ -687,10 +696,12 @@ where
                 ds.name, ds.cache_path
             );
             unchecked_roots.insert(ds.cache_path.clone());
+            empty_roots.remove(&ds.cache_path);
             continue;
         }
         // Two datasources can share one root; once a walk of it succeeds, it was checked.
         unchecked_roots.remove(&ds.cache_path);
+        empty_roots.remove(&ds.cache_path);
 
         // A directory that exists but yields zero hash-named cache files is indistinguishable
         // from a wrong mount or path; a genuinely emptied cache is reconciled by the
@@ -701,6 +712,7 @@ where
                 ds.name, ds.cache_path
             );
             unchecked_roots.insert(ds.cache_path.clone());
+            empty_roots.insert(ds.cache_path.clone());
         }
         digests_by_root.insert(root, root_digests);
     }
@@ -727,13 +739,14 @@ where
         .iter()
         .map(|root| digests_by_root.remove(root))
         .collect();
-    (
-        FilesOnDisk {
+    CollectedFiles {
+        files: FilesOnDisk {
             digests_by_root: digests,
             roots,
         },
-        unchecked_roots.into_iter().collect(),
-    )
+        unchecked_folders: unchecked_roots.into_iter().collect(),
+        empty_folders: empty_roots.into_iter().collect(),
+    }
 }
 
 pub(super) fn collect_files_for_repair<F>(
@@ -1065,7 +1078,7 @@ mod tests {
         let datasources = [datasource("default", root.path(), "monolithic")];
 
         // The walk visits every file it can read and reports a folder of the layout it could not.
-        let (files, unchecked) = collect_files_on_disk_with(
+        let collected = collect_files_on_disk_with(
             &datasources,
             |_| {},
             |path, visit_file| {
@@ -1074,9 +1087,10 @@ mod tests {
             },
         );
 
-        assert!(files.digests_for_root(root.path()).is_none());
-        assert!(files.is_empty());
-        assert_eq!(unchecked, vec![root.path().to_string_lossy().into_owned()]);
+        assert!(collected.files.digests_for_root(root.path()).is_none());
+        assert!(collected.files.is_empty());
+        assert_eq!(collected.unchecked_folders, vec![root.path().to_string_lossy().into_owned()]);
+        assert!(collected.empty_folders.is_empty());
     }
 
     #[test]
@@ -1094,15 +1108,19 @@ mod tests {
             datasource("populated", &populated, "monolithic"),
         ];
 
-        let (files, unchecked) = collect_files_on_disk(&datasources, |_| {});
+        let collected = collect_files_on_disk(&datasources, |_| {});
 
-        assert_eq!(files.len(), 1);
+        assert_eq!(collected.files.len(), 1);
         assert_eq!(
-            unchecked,
+            collected.unchecked_folders,
             vec![
                 empty.to_string_lossy().into_owned(),
                 missing.to_string_lossy().into_owned()
             ]
+        );
+        assert_eq!(
+            collected.empty_folders,
+            vec![empty.to_string_lossy().into_owned()]
         );
     }
 
@@ -1117,10 +1135,11 @@ mod tests {
         std::os::unix::fs::symlink(parent.path().join("unmounted"), root.join("ab")).unwrap();
         let datasources = [datasource("default", &root, "monolithic")];
 
-        let (files, unchecked) = collect_files_on_disk(&datasources, |_| {});
+        let collected = collect_files_on_disk(&datasources, |_| {});
 
-        assert!(files.digests_for_root(&root).is_none());
-        assert_eq!(unchecked, vec![root.to_string_lossy().into_owned()]);
+        assert!(collected.files.digests_for_root(&root).is_none());
+        assert_eq!(collected.unchecked_folders, vec![root.to_string_lossy().into_owned()]);
+        assert!(collected.empty_folders.is_empty());
     }
 
     #[cfg(unix)]
@@ -1145,18 +1164,19 @@ mod tests {
             datasource("deeper", &deeper, "monolithic"),
         ];
 
-        let (files, unchecked) = collect_files_on_disk(&datasources, |_| {});
+        let collected = collect_files_on_disk(&datasources, |_| {});
 
         assert_eq!(
-            files.digests_for_root(&linked).map(|digests| digests.len()),
+            collected.files.digests_for_root(&linked).map(|digests| digests.len()),
             Some(1)
         );
         // Only a 2-hex folder directly under the root is followed, so the deeper root holds no file.
         assert_eq!(
-            files.digests_for_root(&deeper).map(|digests| digests.len()),
+            collected.files.digests_for_root(&deeper).map(|digests| digests.len()),
             Some(0)
         );
-        assert_eq!(unchecked, vec![deeper.to_string_lossy().into_owned()]);
+        assert_eq!(collected.unchecked_folders, vec![deeper.to_string_lossy().into_owned()]);
+        assert_eq!(collected.empty_folders, vec![deeper.to_string_lossy().into_owned()]);
     }
 
     #[test]
@@ -1170,7 +1190,7 @@ mod tests {
         let mut walks = 0;
 
         // The first walk of the shared root meets a folder it cannot read; the second reads it whole.
-        let (files, unchecked) = collect_files_on_disk_with(
+        let collected = collect_files_on_disk_with(
             &datasources,
             |_| {},
             |path, visit_file| {
@@ -1181,12 +1201,14 @@ mod tests {
 
         assert_eq!(walks, 2);
         assert_eq!(
-            files
+            collected
+                .files
                 .digests_for_root(root.path())
                 .map(|digests| digests.len()),
             Some(1)
         );
-        assert!(unchecked.is_empty());
+        assert!(collected.unchecked_folders.is_empty());
+        assert!(collected.empty_folders.is_empty());
     }
 
     #[test]
@@ -1200,7 +1222,7 @@ mod tests {
         let mut walks = 0;
 
         // The first walk of the shared root reads it whole; the second meets a folder it cannot read.
-        let (files, unchecked) = collect_files_on_disk_with(
+        let collected = collect_files_on_disk_with(
             &datasources,
             |_| {},
             |path, visit_file| {
@@ -1211,12 +1233,14 @@ mod tests {
 
         assert_eq!(walks, 2);
         assert_eq!(
-            files
+            collected
+                .files
                 .digests_for_root(root.path())
                 .map(|digests| digests.len()),
             Some(1)
         );
-        assert!(unchecked.is_empty());
+        assert!(collected.unchecked_folders.is_empty());
+        assert!(collected.empty_folders.is_empty());
     }
 
     #[cfg(unix)]
@@ -1232,7 +1256,7 @@ mod tests {
 
         // The first walk of the shared root finds nothing; a file appears, and the second walk
         // reads part of the root and then meets a folder it cannot read.
-        let (files, unchecked) = collect_files_on_disk_with(
+        let collected = collect_files_on_disk_with(
             &datasources,
             |_| {},
             |path, visit_file| {
@@ -1247,8 +1271,9 @@ mod tests {
         );
 
         assert_eq!(walks, 2);
-        assert!(files.digests_for_root(root.path()).is_none());
-        assert!(unchecked.contains(&root.path().to_string_lossy().into_owned()));
+        assert!(collected.files.digests_for_root(root.path()).is_none());
+        assert!(collected.unchecked_folders.contains(&root.path().to_string_lossy().into_owned()));
+        assert!(collected.empty_folders.is_empty());
     }
 
     #[test]
@@ -1766,8 +1791,9 @@ mod tests {
         ds.slice_sizes = vec![one_mib];
         let datasources = [ds];
         let roots = DatasourceRoots::from_configs(&datasources);
-        let (files, unchecked) = collect_files_on_disk(&datasources, |_| {});
-        assert!(unchecked.is_empty());
+        let collected = collect_files_on_disk(&datasources, |_| {});
+        let files = collected.files;
+        assert!(collected.unchecked_folders.is_empty());
 
         let key = ProbeKey::new(
             "wsus",

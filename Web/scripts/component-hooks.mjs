@@ -110,6 +110,16 @@ export const heldPage = (drawOnce, unmount) => {
   return { reads, held, settle, answer, drawOnce, unmount };
 };
 
+/** Holds each promise returned by `start` in `reads` until the test resolves or rejects it. */
+export const heldReads = () => {
+  const reads = [];
+  const start = () =>
+    new Promise((resolve, reject) => {
+      reads.push({ resolve, reject });
+    });
+  return { reads, start };
+};
+
 /** The reads `run` sends on `page`, a `heldPage`. */
 export const readsSentBy = async (page, run) => {
   const before = [...page.reads];

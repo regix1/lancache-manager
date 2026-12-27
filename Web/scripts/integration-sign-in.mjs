@@ -98,6 +98,9 @@ const aliases = {
     'const refresh=async()=>{globalThis.integrationTest.keyRefreshes=(globalThis.integrationTest.keyRefreshes??0)+1;};export const useSteamWebApiStatus=()=>({status:globalThis.integrationTest.keyStatus,error:globalThis.integrationTest.keyError,refresh});'
   )
 };
+aliases['./useNewestRead'] = await compileToUrl('../src/hooks/useNewestRead.ts', {
+  react: reactUrl
+});
 aliases['./useEndedAttemptAccess'] = await compileToUrl('../src/hooks/useEndedAttemptAccess.ts', {
   react: reactUrl
 });

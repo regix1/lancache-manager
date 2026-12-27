@@ -114,6 +114,7 @@ export const SessionPreferencesProvider: React.FC<{ children: React.ReactNode }>
   const pushedThemes = useRef<Map<string, string>>(new Map());
   /** The sessions `readAgain` reads once more when the read on the wire ends. */
   const rereadIds = useRef<Set<string>>(new Set());
+  const rereadPromises = useRef<Map<string, Promise<void>>>(new Map());
 
   const { on, off, isConnected } = useSignalR();
   const { isAdmin, hasSession, sessionId: authSessionId, isLoading: authLoading } = useAuth();
@@ -140,6 +141,7 @@ export const SessionPreferencesProvider: React.FC<{ children: React.ReactNode }>
   // answer go too, or the session's next read would lay them over a newer answer.
   const dropRead = useCallback((sessionId: string): void => {
     loadingIds.current.delete(sessionId);
+    rereadPromises.current.delete(sessionId);
     pendingDefaultClocks.current.delete(sessionId);
     pushedPreferences.current.delete(sessionId);
     pushedThemes.current.delete(sessionId);
@@ -334,14 +336,22 @@ export const SessionPreferencesProvider: React.FC<{ children: React.ReactNode }>
   }, [getCurrentSessionId, loadSessionPreferences, authLoading, hasSession]);
 
   // A Retry clears the two markers that make a load a no-op and asks again; a load already on the
-  // wire is handed back to it.
+  // wire is handed back to it, and it waits for any `readAgain` queued behind it.
   const resyncPreferences = useCallback(() => {
     const sessionId = getCurrentSessionId();
     if (!sessionId) return;
 
     loadedIds.current.delete(sessionId);
     failedIds.current.delete(sessionId);
-    return loadSessionPreferences(sessionId);
+    let awaited: Promise<void> | undefined = loadSessionPreferences(sessionId);
+    return awaited.then(async () => {
+      while (awaited !== undefined) {
+        const next = rereadPromises.current.get(sessionId) ?? loadingIds.current.get(sessionId);
+        if (next === undefined || next === awaited) break;
+        awaited = next;
+        await awaited;
+      }
+    });
   }, [getCurrentSessionId, loadSessionPreferences]);
 
   /**
@@ -360,7 +370,12 @@ export const SessionPreferencesProvider: React.FC<{ children: React.ReactNode }>
         failedIds.current.delete(sessionId);
         return loadSessionPreferences(sessionId);
       };
-      return running ? running.then(read) : read();
+      const next: Promise<void> = (running ? running.then(read) : read()).finally(() => {
+        if (rereadPromises.current.get(sessionId) === next)
+          rereadPromises.current.delete(sessionId);
+      });
+      rereadPromises.current.set(sessionId, next);
+      return next;
     },
     [nextLoadGeneration, loadSessionPreferences]
   );
@@ -375,6 +390,7 @@ export const SessionPreferencesProvider: React.FC<{ children: React.ReactNode }>
   useEffect(() => {
     if (!hasSession) {
       initialLoadDone.current = null;
+      rereadPromises.current.clear();
       pendingDefaultClocks.current.clear();
       pushedPreferences.current.clear();
       pushedThemes.current.clear();
@@ -694,6 +710,7 @@ export const SessionPreferencesProvider: React.FC<{ children: React.ReactNode }>
       // subscriber that moves them, so `previous` is the snapshot every decision below needs and no
       // other listener can have advanced it.
       const { previous } = applyDefaultGuestPreferencesChange(data);
+      if (data.key !== 'clock' && data.previousValue === data.value) return;
 
       const currentPrefs = isGuestWithLoadedPrefs();
       if (!currentPrefs) {

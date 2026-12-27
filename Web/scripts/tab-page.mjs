@@ -1406,6 +1406,18 @@ export const assertDragsScrollPage = async (page, rowSelector, label) => {
   }
 };
 
+/** The column resize handle at `index` and its cell's unrounded drawn width, or null when missing. */
+export const readColumnHandle = (page, index) =>
+  page.evaluate((idx) => {
+    const handle = globalThis.document.querySelectorAll('.data-table-resize-handle')[idx];
+    const cell = handle?.parentElement;
+    if (!handle || !cell) return null;
+    return {
+      ariaValueNow: Number(handle.getAttribute('aria-valuenow')),
+      drawnWidth: cell.getBoundingClientRect().width
+    };
+  }, index);
+
 /** True when two boxes share an area more than half a pixel wide and high. */
 export const rectsOverlap = (a, b) =>
   a.left < b.right - 0.5 &&

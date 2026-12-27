@@ -120,11 +120,17 @@ const GUEST_ROW = {
 const PUSHES = [
   ['DefaultGuestThemeChanged', { newThemeId: 'graphite' }],
   ['DefaultGuestThemeChanged', { newThemeId: 'light-default' }],
-  ['DefaultGuestPreferencesChanged', { key: 'sharpCorners', value: true }],
-  ['DefaultGuestPreferencesChanged', { key: 'disableTooltips', value: false }],
-  ['DefaultGuestPreferencesChanged', { key: 'disableTooltips', value: true }],
-  ['DefaultGuestPreferencesChanged', { key: 'showDatasourceLabels', value: false }],
-  ['DefaultGuestPreferencesChanged', { key: 'showClientNicknames', value: true }],
+  ['DefaultGuestPreferencesChanged', { key: 'sharpCorners', value: true, previousValue: false }],
+  ['DefaultGuestPreferencesChanged', { key: 'disableTooltips', value: false, previousValue: true }],
+  ['DefaultGuestPreferencesChanged', { key: 'disableTooltips', value: true, previousValue: false }],
+  [
+    'DefaultGuestPreferencesChanged',
+    { key: 'showDatasourceLabels', value: false, previousValue: true }
+  ],
+  [
+    'DefaultGuestPreferencesChanged',
+    { key: 'showClientNicknames', value: true, previousValue: false }
+  ],
   ['AllowedTimeFormatsChanged', { formats: ['utc'] }],
   [
     'DefaultGuestPreferencesChanged',
@@ -267,6 +273,46 @@ test("a guest's read that answers after an account signed in changes nothing on 
   }
 });
 
+test("an unchanged boolean default push leaves a guest's opposite value alone while a real change applies", async () => {
+  const shippedWindow = globalThis.window;
+  globalThis.window = new EventTarget();
+  try {
+    for (const [previousValue, expected, announcedCount] of [
+      [true, false, 0],
+      [false, true, 1]
+    ]) {
+      const announced = [];
+      const page = await mountSessionPreferences('session-1', { guest: true });
+      try {
+        page.drawOnce();
+        await page.settle();
+        assert.equal(page.reads.length, 1, 'one preferences read is out');
+        globalThis.window.addEventListener('preference-changed', (event) =>
+          announced.push(event.detail)
+        );
+        page.socket.deliver('DefaultGuestPreferencesChanged', {
+          key: 'sharpCorners',
+          value: true,
+          previousValue
+        });
+        await page.answer([page.reads[0]], reply(200, { ...GUEST_ROW, sharpCorners: false }));
+        assert.equal(
+          page.shown().currentPreferences.sharpCorners,
+          expected,
+          `previousValue=${previousValue}`
+        );
+        const cornerEvents = announced.filter((detail) => detail.key === 'sharpCorners');
+        assert.equal(cornerEvents.length, announcedCount, `previousValue=${previousValue}`);
+        if (announcedCount === 1) assert.equal(cornerEvents[0].value, true);
+      } finally {
+        page.unmount();
+      }
+    }
+  } finally {
+    globalThis.window = shippedWindow;
+  }
+});
+
 // The page draws a guest's theme and switches from two reads of the same row, this provider's and
 // the theme service's, which the page sends once this provider's has answered. Every read that is
 // out is answered oldest or newest first. Needs `npm run build` first.
@@ -303,8 +349,16 @@ test(
           await waitFor(() => held.length >= 1, 'the page read no preferences');
           defaultTheme = 'light-default';
           hub.send('DefaultGuestThemeChanged', { newThemeId: 'light-default' });
-          hub.send('DefaultGuestPreferencesChanged', { key: 'sharpCorners', value: true });
-          hub.send('DefaultGuestPreferencesChanged', { key: 'disableTooltips', value: true });
+          hub.send('DefaultGuestPreferencesChanged', {
+            key: 'sharpCorners',
+            value: true,
+            previousValue: false
+          });
+          hub.send('DefaultGuestPreferencesChanged', {
+            key: 'disableTooltips',
+            value: true,
+            previousValue: false
+          });
           await page.waitForTimeout(500);
           while (held.length > 0) {
             const route = newestFirst ? held.pop() : held.shift();

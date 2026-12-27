@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import React from 'react';
 import { createComponent, hookStore, reactUrl, turn } from './component-hooks.mjs';
-import { elementsIn, textsIn, withStubs } from './component-tree.mjs';
+import { elementsIn, retryOn, textsIn, withStubs } from './component-tree.mjs';
 import { failedAttempt } from './failure-attempt.mjs';
 import { compileToUrl, make, moduleUrl } from './transpile-module.mjs';
 
@@ -144,6 +144,9 @@ const aliases = {
   './loginAttemptTimeout': await compileToUrl('../src/hooks/loginAttemptTimeout.ts')
 };
 aliases['./useReconnectRefetch'] = await compileToUrl('../src/hooks/useReconnectRefetch.ts', {
+  react: reactUrl
+});
+aliases['./useNewestRead'] = await compileToUrl('../src/hooks/useNewestRead.ts', {
   react: reactUrl
 });
 aliases['./useTimeoutCallback'] = await compileToUrl('../src/hooks/useTimeoutCallback.ts', {
@@ -443,6 +446,7 @@ test('EpicAuthStep and XboxAuthStep clear their local error copy when authStatus
         ...hooks,
         useTranslation: () => ({ t: (key) => key }),
         failedAttempt,
+        useRetry: retryOn(hooks),
         [hookName]: ({ onError }) => {
           reportError = onError;
           return {

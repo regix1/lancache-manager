@@ -33,8 +33,10 @@ public class PrefillCacheService
     private readonly ConcurrentDictionary<(PrefillPlatform Platform, string AppId), UnwrittenRecord> _unwrittenRecords = new();
     // Held for one later write of a kept record, and by a clear from the drop of the kept records to the end of its
     // delete, so a later write never puts a game back into a list a clear emptied. A database reset holds it for the
-    // drop alone, before its delete.
+    // drop before its delete and to end the reset afterward.
     private readonly SemaphoreSlim _laterWriteGate = new(1, 1);
+    // Guarded by _laterWriteGate.
+    private readonly List<UnwrittenRecord> _heldForReset = [];
     // The upgrade stamped evictions from before it with the database clock, which can run ahead of the app clock
     // that stamps a record, so an eviction proves a record gone only when it is later by more than this.
     private static readonly TimeSpan _evictionClockMargin = TimeSpan.FromMinutes(1);
@@ -681,58 +683,69 @@ public class PrefillCacheService
         await _laterWriteGate.WaitAsync();
         try
         {
-            _unwrittenRecords.TryRemove((platform, appId), out _);
-            await using AppDbContext context = await _contextFactory.CreateDbContextAsync();
-
-            if (context.Database.IsRelational())
+            _unwrittenRecords.TryRemove((platform, appId), out UnwrittenRecord? dropped);
+            try
             {
-                try
+                await using AppDbContext context = await _contextFactory.CreateDbContextAsync();
+
+                if (context.Database.IsRelational())
                 {
-                    IExecutionStrategy execution = context.Database.CreateExecutionStrategy();
-                    return await execution.ExecuteAsync(async () =>
+                    try
                     {
-                        await using AppDbContext transactionContext = await _contextFactory.CreateDbContextAsync();
-                        await using IDbContextTransaction transaction = await transactionContext.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted);
-                        long parsedAppId = 0;
-                        bool hasParsedAppId = platform == PrefillPlatform.Steam && long.TryParse(appId, out parsedAppId);
-                        if (hasParsedAppId)
+                        IExecutionStrategy execution = context.Database.CreateExecutionStrategy();
+                        (int RemovedApps, int RemovedDepots) removed = await execution.ExecuteAsync(async () =>
                         {
-                            long cacheLock = SteamAppLockKey(parsedAppId);
-                            await transactionContext.Database.TakeAdvisoryLockAsync(
-                                $"SELECT pg_advisory_xact_lock({cacheLock})",
-                                default);
-                        }
+                            await using AppDbContext transactionContext = await _contextFactory.CreateDbContextAsync();
+                            await using IDbContextTransaction transaction = await transactionContext.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted);
+                            long parsedAppId = 0;
+                            bool hasParsedAppId = platform == PrefillPlatform.Steam && long.TryParse(appId, out parsedAppId);
+                            if (hasParsedAppId)
+                            {
+                                long cacheLock = SteamAppLockKey(parsedAppId);
+                                await transactionContext.Database.TakeAdvisoryLockAsync(
+                                    $"SELECT pg_advisory_xact_lock({cacheLock})",
+                                    default);
+                            }
 
-                        int removedApps = await transactionContext.PrefillCachedApps
-                            .Where(a => a.Platform == platform && a.AppId == appId)
-                            .ExecuteDeleteAsync();
-                        int removedDepots = hasParsedAppId
-                            ? await transactionContext.PrefillCachedDepots
-                                .Where(d => d.AppId == parsedAppId)
-                                .ExecuteDeleteAsync()
-                            : 0;
-                        await transaction.CommitAsync();
-                        return (removedApps, removedDepots);
-                    });
-                }
-                catch (LockBusyException)
-                {
-                    throw new ConflictException(
-                        "Another operation is touching the same cache files. Wait for it to finish.")
+                            int removedApps = await transactionContext.PrefillCachedApps
+                                .Where(a => a.Platform == platform && a.AppId == appId)
+                                .ExecuteDeleteAsync();
+                            int removedDepots = hasParsedAppId
+                                ? await transactionContext.PrefillCachedDepots
+                                    .Where(d => d.AppId == parsedAppId)
+                                    .ExecuteDeleteAsync()
+                                : 0;
+                            await transaction.CommitAsync();
+                            return (removedApps, removedDepots);
+                        });
+                        _heldForReset.RemoveAll(record => record.Platform == platform && record.AppId == appId);
+                        return removed;
+                    }
+                    catch (LockBusyException)
                     {
-                        StageKey = "errors.conflict.overlappingEntity"
-                    };
+                        throw new ConflictException(
+                            "Another operation is touching the same cache files. Wait for it to finish.")
+                        {
+                            StageKey = "errors.conflict.overlappingEntity"
+                        };
+                    }
                 }
-            }
 
-            List<PrefillCachedApp> apps = await context.PrefillCachedApps.Where(a => a.Platform == platform && a.AppId == appId).ToListAsync();
-            List<PrefillCachedDepot> entries = platform == PrefillPlatform.Steam && long.TryParse(appId, out long numericAppId)
-                ? await context.PrefillCachedDepots.Where(d => d.AppId == numericAppId).ToListAsync()
-                : [];
-            context.PrefillCachedApps.RemoveRange(apps);
-            context.PrefillCachedDepots.RemoveRange(entries);
-            await context.SaveChangesAsync();
-            return (apps.Count, entries.Count);
+                List<PrefillCachedApp> apps = await context.PrefillCachedApps.Where(a => a.Platform == platform && a.AppId == appId).ToListAsync();
+                List<PrefillCachedDepot> entries = platform == PrefillPlatform.Steam && long.TryParse(appId, out long numericAppId)
+                    ? await context.PrefillCachedDepots.Where(d => d.AppId == numericAppId).ToListAsync()
+                    : [];
+                context.PrefillCachedApps.RemoveRange(apps);
+                context.PrefillCachedDepots.RemoveRange(entries);
+                await context.SaveChangesAsync();
+                _heldForReset.RemoveAll(record => record.Platform == platform && record.AppId == appId);
+                return (apps.Count, entries.Count);
+            }
+            catch
+            {
+                if (dropped is not null) KeepUnwritten(dropped);
+                throw;
+            }
         }
         finally
         {
@@ -748,41 +761,31 @@ public class PrefillCacheService
         await _laterWriteGate.WaitAsync();
         try
         {
-            DropKeptRecords(platform);
-            await using AppDbContext retryContext = await _contextFactory.CreateDbContextAsync();
-            IExecutionStrategy execution = retryContext.Database.CreateExecutionStrategy();
-            return await execution.ExecuteAsync(async () =>
+            List<UnwrittenRecord> dropped = DropKeptRecords(platform);
+            try
             {
-                await using AppDbContext context = await _contextFactory.CreateDbContextAsync();
-                await using IDbContextTransaction transaction = await context.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead);
-                int apps = await context.PrefillCachedApps
-                    .Where(a => a.Platform == platform)
-                    .ExecuteDeleteAsync();
-                int depots = platform == PrefillPlatform.Steam
-                    ? await context.PrefillCachedDepots.ExecuteDeleteAsync()
-                    : 0;
-                await transaction.CommitAsync();
-                return (apps, depots);
-            });
-        }
-        finally
-        {
-            _laterWriteGate.Release();
-        }
-    }
-
-    /// <summary>
-    /// Drops the kept records of the platforms for a database reset, which deletes the rows itself. A later write on its
-    /// way ends first, so the reset deletes its row too.
-    /// </summary>
-    internal async Task DropKeptRecordsAsync(IReadOnlyCollection<PrefillPlatform> platforms, CancellationToken cancellationToken)
-    {
-        await _laterWriteGate.WaitAsync(cancellationToken);
-        try
-        {
-            foreach (PrefillPlatform platform in platforms)
+                await using AppDbContext retryContext = await _contextFactory.CreateDbContextAsync();
+                IExecutionStrategy execution = retryContext.Database.CreateExecutionStrategy();
+                (int RemovedApps, int RemovedDepots) removed = await execution.ExecuteAsync(async () =>
+                {
+                    await using AppDbContext context = await _contextFactory.CreateDbContextAsync();
+                    await using IDbContextTransaction transaction = await context.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead);
+                    int apps = await context.PrefillCachedApps
+                        .Where(a => a.Platform == platform)
+                        .ExecuteDeleteAsync();
+                    int depots = platform == PrefillPlatform.Steam
+                        ? await context.PrefillCachedDepots.ExecuteDeleteAsync()
+                        : 0;
+                    await transaction.CommitAsync();
+                    return (apps, depots);
+                });
+                _heldForReset.RemoveAll(record => record.Platform == platform);
+                return removed;
+            }
+            catch
             {
-                DropKeptRecords(platform);
+                foreach (UnwrittenRecord record in dropped) KeepUnwritten(record);
+                throw;
             }
         }
         finally
@@ -791,13 +794,61 @@ public class PrefillCacheService
         }
     }
 
-    // Takes no gate: the caller holds _laterWriteGate, which lets one holder in.
-    private void DropKeptRecords(PrefillPlatform platform)
+    /// <summary>
+    /// Drops and holds the kept records of the platforms for a database reset, which deletes the rows itself. A later
+    /// write on its way ends first, so the reset deletes its row too.
+    /// </summary>
+    internal async Task DropKeptRecordsAsync(IReadOnlyCollection<PrefillPlatform> platforms, CancellationToken cancellationToken)
     {
+        await _laterWriteGate.WaitAsync(cancellationToken);
+        try
+        {
+            foreach (PrefillPlatform platform in platforms)
+            {
+                _heldForReset.AddRange(DropKeptRecords(platform));
+            }
+        }
+        finally
+        {
+            _laterWriteGate.Release();
+        }
+    }
+
+    /// <summary>
+    /// Ends a database reset's hold on dropped records, restoring them when the reset did not commit.
+    /// </summary>
+    internal async Task EndResetAsync(bool committed)
+    {
+        await _laterWriteGate.WaitAsync(CancellationToken.None);
+        try
+        {
+            if (!committed)
+            {
+                foreach (UnwrittenRecord record in _heldForReset)
+                {
+                    KeepUnwritten(record);
+                }
+            }
+            _heldForReset.Clear();
+        }
+        finally
+        {
+            _laterWriteGate.Release();
+        }
+    }
+
+    // Takes no gate: the caller holds _laterWriteGate, which lets one holder in.
+    private List<UnwrittenRecord> DropKeptRecords(PrefillPlatform platform)
+    {
+        var dropped = new List<UnwrittenRecord>();
         foreach ((PrefillPlatform Platform, string AppId) game in _unwrittenRecords.Keys.Where(game => game.Platform == platform))
         {
-            _unwrittenRecords.TryRemove(game, out _);
+            if (_unwrittenRecords.TryRemove(game, out UnwrittenRecord? record))
+            {
+                dropped.Add(record);
+            }
         }
+        return dropped;
     }
 
     /// <summary>

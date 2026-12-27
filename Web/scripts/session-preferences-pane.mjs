@@ -131,7 +131,9 @@ export const mountSessionPreferencesPane = async ({
   cached = null,
   t = (key) => key,
   getErrorMessage = shippedGetErrorMessage,
-  notifyError = () => undefined
+  notifyError = () => undefined,
+  guestDefaultsLoaded = true,
+  systemRate = 'STANDARD'
 }) => {
   const { hooks, draw, unmount } = hookStore();
   const hub = eventHub();
@@ -150,7 +152,7 @@ export const mountSessionPreferencesPane = async ({
     useSaveFailure: saveFailure(hooks, notifyError),
     useDefaultGuestPreferences: () => ({ prefs: { allowedTimeFormats: [] } }),
     useAuth: () => ({ sessionType: viewer }),
-    useRefreshRate: () => ({ systemRate: 'STANDARD' }),
+    useRefreshRate: () => ({ systemRate }),
     changeFailure,
     getErrorMessage,
     isUnansweredError,
@@ -169,7 +171,7 @@ export const mountSessionPreferencesPane = async ({
     availableThemes: [{ id: 'dark-default', name: 'Dark' }],
     defaultGuestTheme: 'dark-default',
     defaultGuestRefreshRate: 'STANDARD',
-    guestDefaultsLoaded: true,
+    guestDefaultsLoaded,
     guestThreadDefaults: {
       values: prefillServiceRecord(() => null),
       error: null,
@@ -191,6 +193,12 @@ export const mountSessionPreferencesPane = async ({
 };
 
 const PREFERENCES_SECTION = 'user.panes.sections.prefs';
+
+/** The drawn `PaneSettingRow` whose label is `label`, or undefined. */
+export const rowFor = (PaneSettingRow, tree, label) =>
+  elementsIn(tree).find(
+    (element) => element.type === PaneSettingRow && element.props.label === label
+  );
 
 /** A guest's session row with no prefill access, plus `changes`. */
 export const guestSession = (changes) => ({
@@ -289,9 +297,7 @@ export const mountPane = async (session, row) => {
       .filter((element) => element.type === PaneSettingRow)
       .map((element) => element.props.label);
   const rowSwitch = (tree, label) => {
-    const [row] = elementsIn(tree).filter(
-      (element) => element.type === PaneSettingRow && element.props.label === label
-    );
+    const row = rowFor(PaneSettingRow, tree, label);
     assert.ok(row, `the pane draws no ${label} row`);
     return elementsIn(row).filter((element) => element.type === ToggleSwitch)[0].props;
   };

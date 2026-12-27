@@ -198,7 +198,6 @@ test('a preference save says whether its answer was lost or it was refused', asy
 
 /** Each asks about the time limit alone: it reads something, or it words the failure of a sign-in. */
 const TIME_LIMIT_ONLY = [
-  'src/App.tsx',
   'src/contexts/SetupStatusContext.tsx',
   'src/services/auth.service.ts',
   'src/utils/error.ts',

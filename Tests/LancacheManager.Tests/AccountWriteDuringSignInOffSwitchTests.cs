@@ -1,3 +1,4 @@
+using System.Data.Common;
 using LancacheManager.Controllers;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Infrastructure.Data;
@@ -119,6 +120,43 @@ public sealed class AccountWriteDuringSignInOffSwitchTests
         var conflict = Assert.IsType<ConflictObjectResult>(created.Result);
         Assert.Equal(AccountRefusalResponse.SignInOff, Assert.IsType<AccountRefusalResponse>(conflict.Value).StageKey);
         await AssertNoAccountAsync(installation, "an administrator's Create account");
+    }
+
+    [Fact]
+    public async Task DeletingAnAccountRemovedJustBeforeTheDelete_AnswersNotFoundAsync()
+    {
+        await using SignInModeScene installation = await SignInModeScene.SignedInInstallationAsync();
+        UserAccount ownerAccount = SignInModeScene.Account(Guid.NewGuid(), "owner", SessionType.Admin, mainAdmin: true);
+        UserAccount memberAccount = SignInModeScene.Account(Guid.NewGuid(), "member", SessionType.User, mainAdmin: false);
+        await installation.SeedAsync(ownerAccount);
+        await installation.SeedAsync(memberAccount);
+        (_, UserSession ownerSession) = await installation.Sessions.CreateAccountSessionAsync(new DefaultHttpContext(), ownerAccount);
+
+        bool deletedElsewhere = false;
+        async Task RemoveBeforeDeleteAsync(DbCommand command, CancellationToken _)
+        {
+            if (!deletedElsewhere
+                && command.CommandText.Contains("DELETE FROM \"UserAccounts\"", StringComparison.Ordinal))
+            {
+                deletedElsewhere = true;
+                await installation.DeleteElsewhereAsync(memberAccount.Id);
+            }
+        }
+
+        TestDbContextFactory intercepted = new(new DbContextOptionsBuilder<AppDbContext>(installation.Database.Options)
+            .AddInterceptors(new CleanupCommandGate
+            {
+                ReaderStarting = RemoveBeforeDeleteAsync,
+                NonQueryStarting = RemoveBeforeDeleteAsync
+            })
+            .Options);
+        AccountsController controller = installation.Controller<AccountsController>(ownerSession, intercepted);
+
+        ActionResult<MessageResponse> deleted = await controller.DeleteAccountAsync(memberAccount.Id);
+
+        Assert.True(deletedElsewhere, "the delete command was never intercepted");
+        NotFoundObjectResult notFound = Assert.IsType<NotFoundObjectResult>(deleted.Result);
+        Assert.Equal(AccountRefusalResponse.AccountNotFound, Assert.IsType<AccountRefusalResponse>(notFound.Value).StageKey);
     }
 
     /// <summary>The confirmed switch to unauthenticated mode, confirming the count the table holds now.</summary>

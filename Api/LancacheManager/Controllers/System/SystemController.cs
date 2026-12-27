@@ -1,3 +1,5 @@
+using System.Text;
+using System.Text.Json;
 using LancacheManager.Models;
 using LancacheManager.Models.ApiRequests;
 using LancacheManager.Configuration;
@@ -535,7 +537,9 @@ public class SystemController : ControllerBase
 
             if (hasCompletedPlatforms)
             {
-                state.CompletedPlatforms = request.CompletedPlatforms;
+                state.CompletedPlatforms = request.CompletedPlatforms is null
+                    ? null
+                    : MergeCompletedPlatforms(state.CompletedPlatforms, request.CompletedPlatforms);
                 hasUpdate = true;
             }
 
@@ -590,8 +594,7 @@ public class SystemController : ControllerBase
             });
         }
 
-        // The body holds none of the fields. That clears the whole wizard state, as the three
-        // nulls of the frontend's clearServerWizardState() do.
+        // The body holds none of the fields, so clear the whole wizard state.
         _stateService.UpdateState(state =>
         {
             state.CurrentSetupStep = null;
@@ -1054,21 +1057,26 @@ public class SystemController : ControllerBase
         try
         {
             var nicknamesChanged = false;
+            bool previousValue = false;
             _stateService.UpdateState(state =>
             {
                 switch (key)
                 {
                     case "sharpCorners":
+                        previousValue = state.DefaultGuestSharpCorners;
                         state.DefaultGuestSharpCorners = request.Value;
                         break;
                     case "disableTooltips":
+                        previousValue = state.DefaultGuestDisableTooltips;
                         state.DefaultGuestDisableTooltips = request.Value;
                         break;
                     case "showDatasourceLabels":
+                        previousValue = state.DefaultGuestShowDatasourceLabels;
                         state.DefaultGuestShowDatasourceLabels = request.Value;
                         break;
                     case "showClientNicknames":
-                        nicknamesChanged = state.DefaultGuestShowClientNicknames != request.Value;
+                        previousValue = state.DefaultGuestShowClientNicknames;
+                        nicknamesChanged = previousValue != request.Value;
                         state.DefaultGuestShowClientNicknames = request.Value;
                         break;
                 }
@@ -1086,7 +1094,8 @@ public class SystemController : ControllerBase
             PushOrder.Send(() => _notifications.NotifyAllAsync(SignalREvents.DefaultGuestPreferencesChanged, new
             {
                 key,
-                value = request.Value
+                value = request.Value,
+                previousValue
             }));
         }
         finally
@@ -1220,6 +1229,85 @@ public class SystemController : ControllerBase
             return limit.ToString();
 
         return concurrency;
+    }
+
+    /// <summary>
+    /// Merges an incoming completed-platforms JSON object with the stored one so a stale save cannot
+    /// drop a platform another window already marked finished. Explicit null is handled by the caller
+    /// to clear the entire value.
+    /// </summary>
+    private static string MergeCompletedPlatforms(string? stored, string incoming)
+    {
+        if (string.IsNullOrEmpty(stored))
+        {
+            return incoming;
+        }
+
+        try
+        {
+            using JsonDocument storedDoc = JsonDocument.Parse(stored);
+            if (storedDoc.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                return incoming;
+            }
+
+            JsonDocument incomingDoc;
+            try
+            {
+                incomingDoc = JsonDocument.Parse(incoming);
+            }
+            catch (JsonException)
+            {
+                return stored;
+            }
+
+            using (incomingDoc)
+            {
+                if (incomingDoc.RootElement.ValueKind != JsonValueKind.Object)
+                {
+                    return stored;
+                }
+
+                JsonElement storedRoot = storedDoc.RootElement;
+                JsonElement incomingRoot = incomingDoc.RootElement;
+                using var stream = new MemoryStream();
+                using (var writer = new Utf8JsonWriter(stream))
+                {
+                    writer.WriteStartObject();
+                    foreach (JsonProperty property in storedRoot.EnumerateObject())
+                    {
+                        if (incomingRoot.TryGetProperty(property.Name, out JsonElement incomingValue))
+                        {
+                            bool keepStored =
+                                (incomingValue.ValueKind == JsonValueKind.Null && property.Value.ValueKind != JsonValueKind.Null)
+                                || (incomingValue.ValueKind == JsonValueKind.False && property.Value.ValueKind == JsonValueKind.True);
+                            writer.WritePropertyName(property.Name);
+                            (keepStored ? property.Value : incomingValue).WriteTo(writer);
+                        }
+                        else
+                        {
+                            property.WriteTo(writer);
+                        }
+                    }
+
+                    foreach (JsonProperty property in incomingRoot.EnumerateObject())
+                    {
+                        if (!storedRoot.TryGetProperty(property.Name, out _))
+                        {
+                            property.WriteTo(writer);
+                        }
+                    }
+
+                    writer.WriteEndObject();
+                }
+
+                return Encoding.UTF8.GetString(stream.ToArray());
+            }
+        }
+        catch (JsonException)
+        {
+            return incoming;
+        }
     }
 
 }

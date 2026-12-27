@@ -4,6 +4,7 @@ import test from 'node:test';
 import { sameStoredValue } from '../src/components/features/user/preferenceDraftUtils.ts';
 import ts from 'typescript';
 import { hookStore, stubTimeout } from './component-hooks.mjs';
+import { newestReadOn } from './component-tree.mjs';
 import { deferred } from './login-hook-drivers.mjs';
 import {
   changeFailure,
@@ -4048,7 +4049,8 @@ test('settled empty container status does not re-enter initial loading during re
       snapshot = typeof update === 'function' ? update(snapshot) : update;
     },
     setPersistentError: () => undefined,
-    setLoadingPersistentContainers: (value) => loading.push(value)
+    setLoadingPersistentContainers: (value) => loading.push(value),
+    setRetryingPersistentContainers: () => undefined
   });
 
   await load();
@@ -4084,7 +4086,8 @@ test('container refresh failure retains its snapshot and still drains one traili
     setPersistentError: (value) => {
       readError = value;
     },
-    setLoadingPersistentContainers: () => undefined
+    setLoadingPersistentContainers: () => undefined,
+    setRetryingPersistentContainers: () => undefined
   });
 
   const pending = load();
@@ -4151,7 +4154,7 @@ test('availability retains same-owner snapshots and isolates one service failure
     },
     setLoadingIntegrationLoginAvailability: (value) => loading.push(value)
   };
-  const load = arrow(containerSource, 'loadIntegrationLoginAvailability', bindings);
+  const load = arrow(containerSource, 'readIntegrationLoginAvailability', bindings);
 
   await load();
   assert.equal(availability.get('steam').available, false);
@@ -4532,7 +4535,8 @@ test('feature owner keeps actual container and challenge subscriptions balanced 
     ...runtime,
     useTranslation: () => ({ t }),
     useSignalR,
-    useReconnectRefetch: () => undefined
+    useReconnectRefetch: () => undefined,
+    useNewestRead: newestReadOn(runtime)
   };
   const containerEvents = serviceIds.map((service) => service + 'DaemonSessionUpdated');
   const containerSignalR = component(
@@ -4761,7 +4765,8 @@ test('a persistent session update from a validity save reloads the shown re-logi
     ...runtime,
     useTranslation: () => ({ t: (key) => key }),
     useSignalR: () => ({ on, off, isConnected: true }),
-    useReconnectRefetch: () => undefined
+    useReconnectRefetch: () => undefined,
+    useNewestRead: newestReadOn(runtime)
   };
   let reloginDate = '2026-11-25T00:00:00Z';
   const containers = component(containerSource, 'useScheduledPrefillContainers', {

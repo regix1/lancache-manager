@@ -108,7 +108,7 @@ public sealed class GitHubEvents : OAuthEvents
         }
 
         using var setupLease = setup
-            ? await _signInService.EnterSetupAsync(context.HttpContext.RequestAborted)
+            ? await ExternalSignInService.EnterSetupAsync(context.HttpContext.RequestAborted)
             : null;
         var settings = _accessService.GetLoginSettings(loginId, setup);
         if (settings is null || settings.Revision != revision || !_signInService.ShownKeyIsCurrent(properties))

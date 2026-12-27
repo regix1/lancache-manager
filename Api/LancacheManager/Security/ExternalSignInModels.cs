@@ -5,4 +5,4 @@ public sealed record ExternalSignInResult(
     Guid SessionId,
     string RawToken,
     DateTime ExpiresAtUtc,
-    bool AccountCreated);
+    bool AccountMissing);

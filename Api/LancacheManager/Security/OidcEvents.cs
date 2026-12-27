@@ -115,7 +115,7 @@ public sealed class OidcEvents : OpenIdConnectEvents
         }
 
         using var setupLease = setup
-            ? await _signInService.EnterSetupAsync(httpContext.RequestAborted)
+            ? await ExternalSignInService.EnterSetupAsync(httpContext.RequestAborted)
             : null;
         var settings = _accessService.GetLoginSettings(loginId, setup);
         if (settings is null || settings.Revision != revision || !_signInService.ShownKeyIsCurrent(properties))

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import typescript from 'typescript';
+import { heldReads } from './component-hooks.mjs';
 import {
   bindLifted,
   compileToUrl,
@@ -10,22 +11,21 @@ import {
   liftHookCallback,
   parseSource
 } from './transpile-module.mjs';
-import { ApiError, failedAttempt, shownText, upgradeBindings } from './failure-attempt.mjs';
+import {
+  ApiError,
+  changeFailure,
+  failedAttempt,
+  failedWith,
+  isUnansweredError,
+  shownText,
+  upgradeBindings
+} from './failure-attempt.mjs';
 
 const CONFIG_CONTEXT = 'src/contexts/ConfigContext.tsx';
 const DATASOURCES = 'src/components/features/management/datasources/DatasourcesInfo.tsx';
 const CACHE_MANAGER = 'src/components/features/management/cache/CacheManager.tsx';
 const CACHE_SETTINGS = 'src/components/features/management/cache/CacheSettings.tsx';
 const LOG_REMOVAL = 'src/components/features/management/log-processing/LogRemovalManager.tsx';
-
-const heldReads = () => {
-  const reads = [];
-  const start = () =>
-    new Promise((resolve, reject) => {
-      reads.push({ resolve, reject });
-    });
-  return { reads, start };
-};
 
 const datasource = (name, overrides = {}) => ({
   name,
@@ -240,6 +240,9 @@ test('a failed log file delete still reloads the counts', async () => {
     deletingLogFileRef: { current: new Set() },
     setLogFileDeleteError: (update) => state.errors.push(shownText(update)),
     failedAttempt,
+    failedWith,
+    changeFailure,
+    isUnansweredError,
     ApiError,
     ApiService: { deleteLogFile: () => Promise.reject(new Error('unlink failed')) },
     loadData: async () => {

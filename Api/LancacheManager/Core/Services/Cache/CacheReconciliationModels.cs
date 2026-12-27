@@ -36,6 +36,8 @@ internal class EvictionScanResult
     public string? Error { get; set; }
     /// <summary>Cache folders the scan did not check (missing, empty, or partly unreadable); none of their downloads was marked evicted.</summary>
     public List<string> UncheckedFolders { get; set; } = new();
+    /// <summary>Subset of <see cref="UncheckedFolders"/> that existed, had no unreadable subfolder, and held no cache files.</summary>
+    public List<string> EmptyFolders { get; set; } = new();
 }
 
 internal sealed class CacheRepairDocument
@@ -61,7 +63,8 @@ internal sealed class CacheRepairSource
 internal sealed record LogPurgeTargets(
     IReadOnlyList<string> Urls,
     IReadOnlyList<long> DepotIds,
-    string? Service);
+    string? Service,
+    DateTime? MaxTimestampUtc = null);
 
 /// <summary>
 /// Progress-file schema written by the `cache_purge_log_entries` Rust binary - the same

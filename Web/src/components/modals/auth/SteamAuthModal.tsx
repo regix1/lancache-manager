@@ -11,6 +11,7 @@ import { LoginSteps } from './LoginSteps';
 import { LoginAttemptStatus } from './LoginAttemptStatus';
 import { type SteamLoginFlowState, type SteamAuthActions } from '@hooks/useSteamAuthentication';
 import { useHeldValue } from '@hooks/useHeldValue';
+import { useRetry } from '@hooks/useRetry';
 import { useSignalR } from '@contexts/SignalRContext/useSignalR';
 import { useTranslation } from 'react-i18next';
 
@@ -44,7 +45,7 @@ interface SteamAuthModalProps {
    *  attempt to answer.
    *  Mapping sign-in: set while `canAuthenticate` is false. The step stays, disabled, and its button
    *  reads the sign-in status again. */
-  onRetry?: () => void;
+  onRetry?: () => void | Promise<unknown>;
 }
 
 export const SteamAuthModal: React.FC<SteamAuthModalProps> = ({
@@ -71,6 +72,7 @@ export const SteamAuthModal: React.FC<SteamAuthModalProps> = ({
     [state, awaitingChallenge, loginDeadline, onRetry]
   );
   const shown = useHeldValue(opened ? live : null) ?? live;
+  const { running: retrying, retry } = useRetry(() => onRetry?.());
 
   const { loading, needsTwoFactor, needsEmailCode, username, password, twoFactorCode } = shown;
   const useManualCode = shown.useManualCode;
@@ -258,7 +260,8 @@ export const SteamAuthModal: React.FC<SteamAuthModalProps> = ({
               <Button
                 variant="filled"
                 color="primary"
-                onClick={onRetry}
+                onClick={retry}
+                loading={retrying}
                 aria-disabled={shown.loading && !canReadAgain}
                 className="min-h-[44px] sm:min-h-10"
               >

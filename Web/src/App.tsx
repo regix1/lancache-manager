@@ -34,7 +34,7 @@ import { FullScanRequiredModal } from '@components/modals/setup/FullScanRequired
 import ApiService from '@services/api.service';
 import { useConfig } from '@contexts/useConfig';
 import { isAdminAccountRequired } from '@utils/adminAccountSetup';
-import { getErrorMessage, isAbortError, isTimeoutError, isUnansweredError } from '@utils/error';
+import { getErrorMessage, isAbortError, isUnansweredError } from '@utils/error';
 import { failedWith, type ChangeFailure } from '@utils/failureAttempt';
 import { ApiError } from '@services/apiError';
 import themeService from '@services/theme.service';
@@ -110,7 +110,12 @@ const AppContent: React.FC = () => {
   } = useAuth();
   const { status: steamApiStatus, refresh: refreshSteamWebApiStatus } = useSteamWebApiStatus();
   const { refreshSteamAuth } = useSteamAuth();
-  const { isDockerAvailable, error: dockerLoadError, refreshDockerStatus } = useDockerSocket();
+  const {
+    isDockerAvailable,
+    isLoading: dockerLoading,
+    error: dockerLoadError,
+    refreshDockerStatus
+  } = useDockerSocket();
   const [_depotInitialized, setDepotInitialized] = useState<boolean | null>(null);
   const [checkingDepotStatus, setCheckingDepotStatus] = useState(true);
   const [showFullScanRequiredModal, setShowFullScanRequiredModal] = useState(false);
@@ -203,12 +208,12 @@ const AppContent: React.FC = () => {
 
   // Check if modal was dismissed this session
   const wasModalDismissed = useCallback(() => {
-    return sessionStore.getItem('fullScanModalDismissed') === 'true';
-  }, []);
+    return sessionStore.getItem('fullScanModalDismissed') === (sessionId ?? '');
+  }, [sessionId]);
 
   const markModalDismissed = useCallback(() => {
-    sessionStore.setItem('fullScanModalDismissed', 'true');
-  }, []);
+    sessionStore.setItem('fullScanModalDismissed', sessionId ?? '');
+  }, [sessionId]);
 
   const cancelFullScanCheck = useCallback(() => {
     fullScanRequestRef.current?.abort();
@@ -257,7 +262,7 @@ const AppContent: React.FC = () => {
         openFullScanPrompt();
       } catch (error: unknown) {
         if (!controller.signal.aborted && fullScanRequestRef.current === controller) {
-          if (fullScanPromptOwedRef.current && isTimeoutError(error)) {
+          if (fullScanPromptOwedRef.current) {
             openFullScanPrompt();
           } else {
             // An open prompt already says why its action failed.
@@ -301,6 +306,7 @@ const AppContent: React.FC = () => {
     const handleDepotMappingComplete = (event: DepotMappingCompleteEvent) => {
       // Any run ending frees the full-scan actions; a skipped one leaves the prompt as it is.
       fullScanActionRunningRef.current = false;
+      setFullScanAction(null);
       if (event.status === 'skipped') return;
       cancelFullScanCheck();
       if (event.success) {
@@ -446,6 +452,9 @@ const AppContent: React.FC = () => {
 
     if (authMode === 'unauthenticated') {
       hydratedThemeSessionRef.current = null;
+      themeService.stopPreview().catch((error) => {
+        console.error('[App] Failed to stop theme preview:', error);
+      });
       return;
     }
 
@@ -609,6 +618,7 @@ const AppContent: React.FC = () => {
               message={dockerLoadError}
               retryLabel={t('common.retry')}
               onRetry={() => refreshDockerStatus()}
+              retrying={dockerLoading}
             />
           </div>
         )}

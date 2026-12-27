@@ -57,13 +57,15 @@ public class DepotsController : ControllerBase
     public async Task<ActionResult<DepotFullStatusResponse>> GetDepotStatusAsync(CancellationToken cancellationToken = default)
     {
         PicsJsonData? picsData = null;
+        string? jsonFileStageKey = null;
         try
         {
             picsData = await _picsDataService.LoadFromJsonAsync();
         }
-        catch (ServiceUnavailableException)
+        catch (ServiceUnavailableException ex)
         {
             // The depot file service has already logged the reason; the database figures still answer.
+            jsonFileStageKey = ex.StageKey;
         }
         var dbMappingCount = await _steamKit2Service.GetDepotMappingCountAsync(cancellationToken);
 
@@ -74,7 +76,8 @@ public class DepotsController : ControllerBase
                 Exists = picsData != null,
                 Path = _picsDataService.GetPicsJsonFilePath(),
                 LastUpdated = picsData?.Metadata?.LastUpdated,
-                TotalMappings = picsData?.Metadata?.TotalMappings ?? 0
+                TotalMappings = picsData?.Metadata?.TotalMappings ?? 0,
+                StageKey = jsonFileStageKey
             },
             Database = new DepotDatabaseStatus
             {

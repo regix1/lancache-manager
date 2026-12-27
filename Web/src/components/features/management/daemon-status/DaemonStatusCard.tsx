@@ -143,10 +143,7 @@ const DaemonStatusCard: React.FC<DaemonStatusCardProps> = ({
             {extraDetail}
             {reason && (
               <div className="mt-2 sm:[&_button]:self-end">
-                <SignInReason
-                  reason={reason}
-                  onRetry={auth?.enabled ? () => void onRetry() : undefined}
-                />
+                <SignInReason reason={reason} onRetry={auth?.enabled ? onRetry : undefined} />
               </div>
             )}
           </HeldHeight>

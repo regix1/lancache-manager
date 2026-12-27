@@ -265,7 +265,10 @@ public abstract partial class PrefillDaemonServiceBase
             // A Docker timeout ends this call before the mark is written, so an owed re-adopt stays owed.
             (IReadOnlySet<string>? listedSessionIds, bool databaseFailed) =
                 await ReadoptPersistentContainersUnderStartLockAsync(cancellationToken);
-            SetReadoptOwed(databaseFailed);
+            if (databaseFailed || listedSessionIds is not null)
+            {
+                SetReadoptOwed(databaseFailed);
+            }
             return listedSessionIds;
         }
         finally

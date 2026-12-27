@@ -208,7 +208,7 @@ public sealed class EpicSignInMappingTests
         var ending = rig.Service.GetAuthStatus(rig.Fixture.Owner, start.AttemptId).LoginEnding;
         Assert.NotNull(ending);
         Assert.Equal(OperationStatus.Canceled, ending.Status);
-        Assert.Equal("errors.integration.attemptExpired", ending.StageKey);
+        Assert.Equal("errors.integration.signInCanceled", ending.StageKey);
         Assert.Equal(1, rig.SessionLock.CurrentCount);
         Assert.Equal(0, rig.ProcessingFlag);
     }

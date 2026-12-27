@@ -120,7 +120,7 @@ const SteamLoginManager: React.FC<SteamLoginManagerProps> = ({ mockMode, onError
         : null;
   const isAuthenticated = steamAuthMode === 'authenticated';
 
-  const accountLines = (title: string, detail: string): React.ReactNode => (
+  const accountLines = (title: React.ReactNode, detail: React.ReactNode): React.ReactNode => (
     <div className="mgmt-row__body justify-center">
       <p className="mgmt-row__title">{title}</p>
       <p className="mgmt-row__meta">{detail}</p>
@@ -136,15 +136,16 @@ const SteamLoginManager: React.FC<SteamLoginManagerProps> = ({ mockMode, onError
       : authenticatedUsername,
     t('management.steamAuth.status.canAccessRestricted')
   );
+  const loadingLines = accountLines(
+    <span className="text-skeleton skeleton-shimmer w-2/5" aria-hidden="true" />,
+    <span className="text-skeleton skeleton-shimmer w-3/5" aria-hidden="true" />
+  );
 
   const signIn = (
     <div className="steam-integration">
       {/* The box of a failed read gives its own reason. */}
       {reason && loadError === null && (
-        <SignInReason
-          reason={reason}
-          onRetry={mockMode ? undefined : () => void refreshSteamAuth()}
-        />
+        <SignInReason reason={reason} onRetry={mockMode ? undefined : () => refreshSteamAuth()} />
       )}
       <div className="steam-integration__subhead">
         <h4 className="mgmt-subhead caps-label">{t('management.steamAuth.sectionTitle')}</h4>
@@ -196,7 +197,7 @@ const SteamLoginManager: React.FC<SteamLoginManagerProps> = ({ mockMode, onError
           </div>
           {/* As high as the taller of the two answers, so the read does not move the card. */}
           <HeldHeight loading={<HeldHeight loading={signedOutLines}>{signedInLines}</HeldHeight>}>
-            {statusLoading ? null : isAuthenticated ? signedInLines : signedOutLines}
+            {statusLoading ? loadingLines : isAuthenticated ? signedInLines : signedOutLines}
           </HeldHeight>
           <div className="mgmt-row__actions steam-integration__pair">
             {isAuthenticated || access?.canLogout || access?.ownershipReason ? (
@@ -297,7 +298,7 @@ const SteamLoginManager: React.FC<SteamLoginManagerProps> = ({ mockMode, onError
         actions={actions}
         onCancelLogin={handleCancelLogin}
         loginDeadline={loginDeadline}
-        onRetry={state.canAuthenticate === false ? () => void refreshSteamAuth() : undefined}
+        onRetry={state.canAuthenticate === false ? () => refreshSteamAuth() : undefined}
       />
     </>
   );

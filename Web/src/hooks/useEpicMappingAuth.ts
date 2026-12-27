@@ -22,6 +22,7 @@ import {
   useSignInEndingWait
 } from './useSignInEndingWait';
 import { useTimeoutCallback } from './useTimeoutCallback';
+import { useNewestRead } from './useNewestRead';
 import { useEpicMappingRun, type EpicMappingRun } from './useEpicMappingRun';
 
 interface UseEpicMappingAuthOptions {
@@ -73,6 +74,7 @@ export function useEpicMappingAuth(options: UseEpicMappingAuthOptions = {}) {
   identityRef.current = identity;
   const requestRef = useRef(0);
   const statusRequestRef = useRef(0);
+  const refreshStatusRef = useRef<() => Promise<unknown>>(async () => undefined);
   const attemptRef = useRef<string | null>(null);
   const busyRef = useRef(false);
   const wasSignedInRef = useRef(false);
@@ -108,7 +110,7 @@ export function useEpicMappingAuth(options: UseEpicMappingAuthOptions = {}) {
     (authStatus?.canSignIn === true ||
       authStatus?.canRecover === true ||
       (authStatus?.canCancel === true && authStatus.attemptId === attemptId));
-  const refreshStatus = useCallback(async () => {
+  const runStatusRefresh = useCallback(async () => {
     if (!hasAccess || identityRef.current !== identity) return;
     const request = ++statusRequestRef.current;
     try {
@@ -136,7 +138,7 @@ export function useEpicMappingAuth(options: UseEpicMappingAuthOptions = {}) {
         statusRetriesRef.current += 1;
         scheduleStatusRetry(() => {
           if (!uncertainEndingRef.current) return;
-          void refreshStatus();
+          void refreshStatusRef.current();
         });
       }
     } finally {
@@ -144,6 +146,9 @@ export function useEpicMappingAuth(options: UseEpicMappingAuthOptions = {}) {
         setStatusLoading(false);
     }
   }, [identity, hasAccess, scheduleStatusRetry]);
+
+  const { read: refreshStatus, forget: forgetStatusRead } = useNewestRead(runStatusRefresh);
+  refreshStatusRef.current = refreshStatus;
   const [loading, setLoading] = useState(false);
   const [codeAccepted, setCodeAccepted] = useState(false);
   // From the moment a code is sent, so the mapping's first event, which arrives before the answer, is not missed.
@@ -209,6 +214,7 @@ export function useEpicMappingAuth(options: UseEpicMappingAuthOptions = {}) {
     wasSignedInRef.current = false;
     uncertainEndingRef.current = false;
     resetAuthForm();
+    forgetStatusRead();
     setError(null);
     setStatus(null);
     setStatusIdentity(null);

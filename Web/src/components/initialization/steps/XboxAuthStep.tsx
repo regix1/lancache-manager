@@ -9,6 +9,7 @@ import { SignInReason } from '@components/initialization/SignInReason';
 import LoadingSpinner from '@components/common/LoadingSpinner';
 import { accessReasonKey } from '@components/modals/auth/accessReason';
 import { useXboxMappingAuth } from '@hooks/useXboxMappingAuth';
+import { useRetry } from '@hooks/useRetry';
 import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
 
 interface XboxAuthStepProps {
@@ -47,6 +48,7 @@ export const XboxAuthStep: React.FC<XboxAuthStepProps> = ({
     onSuccess: handleSuccess,
     onError: handleError
   });
+  const statusRetry = useRetry(refreshStatus);
 
   const savedSignIn = authStatus?.canManage === true && authStatus.isAuthenticated;
   const succeededForCaller = succeeded === identity || savedSignIn;
@@ -178,7 +180,7 @@ export const XboxAuthStep: React.FC<XboxAuthStepProps> = ({
         {reason && (
           <SignInReason
             reason={reason}
-            onRetry={state.canAuthenticate === false ? () => void refreshStatus() : undefined}
+            onRetry={state.canAuthenticate === false ? () => refreshStatus() : undefined}
           />
         )}
 
@@ -220,7 +222,7 @@ export const XboxAuthStep: React.FC<XboxAuthStepProps> = ({
       {reason && (
         <SignInReason
           reason={reason}
-          onRetry={state.canAuthenticate === false ? () => void refreshStatus() : undefined}
+          onRetry={state.canAuthenticate === false ? () => refreshStatus() : undefined}
         />
       )}
       {shownError && (
@@ -237,7 +239,8 @@ export const XboxAuthStep: React.FC<XboxAuthStepProps> = ({
                 color="secondary"
                 size="sm"
                 className={blocked ? 'pointer-target-44' : 'pointer-target-44 invisible'}
-                onClick={() => void refreshStatus()}
+                loading={statusRetry.running}
+                onClick={statusRetry.retry}
               >
                 {t('common.retry')}
               </Button>

@@ -2,6 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { fragmentPassThrough, inert } from './component-tree.mjs';
+import { prefillRun } from './prefill-page.mjs';
+import { runCard } from './prefill-panel.mjs';
 import {
   builtStyles,
   compileToUrl,
@@ -21,12 +24,9 @@ const { shownGameName } = await import(await compileToUrl('../src/utils/shownGam
 // built stylesheet, at 1440 and 390 px, in English and Chinese. Run after `npm run build`, with
 // PLAYWRIGHT_PATH set to a playwright-core install whose Chromium is downloaded.
 
-const {
-  getPrefillProgressStateKey,
-  getPrefillRunProgress,
-  getPrefillRunReasonKey,
-  isPrefillRunActive
-} = await import(await compileTree('../src/components/features/prefill/hooks/prefillTypes.ts'));
+const { getPrefillRunReasonKey } = await import(
+  await compileTree('../src/components/features/prefill/hooks/prefillTypes.ts')
+);
 
 // i18next reads `key_one`/`key_other` (Chinese has only `key_other`) when a `count` is passed and the
 // bare key is absent.
@@ -43,92 +43,28 @@ const translate = (language) => {
   };
 };
 
-const content = ({ children }) => React.createElement(React.Fragment, null, children);
-const spinner = () => React.createElement('span', { className: 'test-spinner' });
-
-const render = (language, run) => {
-  const t = translate(language);
-  const Button = make('src/components/ui/Button.tsx', 'Button', {
-    React,
-    LoadingSpinner: spinner,
-    useOptionalDirectoryPermissionsContext: () => null
-  });
-  const Card = make('src/components/ui/Card.tsx', 'Card', { React });
-  const PrefillProgressCard = make(
-    'src/components/features/prefill/PrefillProgressCard.tsx',
-    'PrefillProgressCard',
+const Button = make('src/components/ui/Button.tsx', 'Button', {
+  React,
+  LoadingSpinner: inert('LoadingSpinner'),
+  useOptionalDirectoryPermissionsContext: () => null
+});
+const Card = make('src/components/ui/Card.tsx', 'Card', { React });
+const runOf = (state, counts) =>
+  prefillRun(
+    { startedAt: '2026-11-19T15:20:00Z', state, totalApps: 3, bytesTransferred: 0, ...counts },
+    undefined,
     {
-      React,
-      useTranslation: () => ({ t }),
-      useContext: React.useContext,
-      useEffect: React.useEffect,
-      useId: React.useId,
-      useState: React.useState,
-      PrefillContext: React.createContext(null),
-      Card,
-      Button,
-      Tooltip: content,
-      Alert: content,
-      // A closed details region draws nothing, as the shipped one does once its close has run.
-      CollapsibleRegion: ({ open, children }) =>
-        open ? React.createElement(React.Fragment, null, children) : null,
-      ProgressBar: () => React.createElement('div', { className: 'progress-bar-fill h-1' }),
-      Badge: ({ children }) => React.createElement('span', { className: 'themed-badge' }, children),
-      VARIANT_BY_STATUS,
-      FormattedTimestamp: () => null,
-      ChevronDown: () => null,
-      Download: () => null,
-      LoadingSpinner: spinner,
-      isPrefillRunActive,
-      getPrefillProgressStateKey,
-      getPrefillRunReasonKey,
-      shownGameName,
-      formatBytes: (bytes) => `${bytes} B`,
-      formatSpeed: () => 'N/A',
-      formatPercent: (value) => `${value}%`,
-      formatCount: String,
-      formatTimeRemaining: String,
-      formatEtaShort: String
+      runId: 'run-a',
+      options: {
+        selection: 'selected',
+        appIds: ['10', '20', '30'],
+        operatingSystems: ['windows'],
+        maxConcurrency: 8
+      },
+      autoConcurrencyCap: null,
+      currentMaxConcurrency: 8
     }
   );
-  return renderToStaticMarkup(
-    React.createElement(PrefillProgressCard, {
-      run,
-      serviceId: 'steam',
-      progress: getPrefillRunProgress(run),
-      onCancel: () => undefined
-    })
-  );
-};
-
-const runOf = (state, counts) => ({
-  runId: 'run-a',
-  sessionId: 'session',
-  daemonInstanceId: 'daemon',
-  options: {
-    selection: 'selected',
-    appIds: ['10', '20', '30'],
-    operatingSystems: ['windows'],
-    maxConcurrency: 8
-  },
-  autoConcurrencyCap: null,
-  currentMaxConcurrency: 8,
-  snapshot: {
-    startedAt: '2026-11-19T15:20:00Z',
-    state,
-    totalApps: 3,
-    completedApps: 0,
-    cachedApps: 0,
-    failedApps: 0,
-    skippedApps: 0,
-    canceledApps: 0,
-    bytesTransferred: 0,
-    ...counts
-  },
-  recovering: false,
-  cancelRequested: false,
-  historyIncomplete: false
-});
 
 // The card states: the one the report shows and the same card finished, where a completed-only result
 // line repeats the processed count, and states with a failed, skipped or canceled item, whose result
@@ -207,11 +143,26 @@ test(
         await page.setViewportSize({ width, height: 900 });
         for (const language of ['en', 'zh']) {
           const t = translate(language);
+          const bindings = {
+            useTranslation: () => ({ t }),
+            Card,
+            Button,
+            Tooltip: fragmentPassThrough,
+            Alert: fragmentPassThrough,
+            ProgressBar: () => React.createElement('div', { className: 'progress-bar-fill h-1' }),
+            Badge: ({ children }) =>
+              React.createElement('span', { className: 'themed-badge' }, children),
+            VARIANT_BY_STATUS,
+            FormattedTimestamp: () => null,
+            ChevronDown: () => null,
+            Download: () => null,
+            formatSpeed: () => 'N/A'
+          };
           for (const state of states) {
             const where = `${state.name}, ${language}, ${width} px`;
             await page.setContent(
               `<!doctype html><html><head><style>${styles}</style></head><body>` +
-                `<div class="p-4">${render(language, state.run)}</div></body></html>`
+                `<div class="p-4">${runCard(state.run, {}, bindings)}</div></body></html>`
             );
             assert.equal(await page.evaluate(() => globalThis.innerWidth), width, where);
             const lines = await page.evaluate(readCountLines, '[data-prefill-run]');
@@ -248,11 +199,6 @@ test(
 // not in its status ("Finished, 7 failed") and again in its games text ("3 downloaded · 7 failed").
 const renderActivityRow = (language, run) => {
   const t = translate(language);
-  const Button = make('src/components/ui/Button.tsx', 'Button', {
-    React,
-    LoadingSpinner: spinner,
-    useOptionalDirectoryPermissionsContext: () => null
-  });
   const ScheduledPrefillRecentRun = make(
     'src/components/features/management/schedules/scheduled-prefill/ScheduledPrefillActivityModal.tsx',
     'ScheduledPrefillRecentRun',
@@ -268,12 +214,12 @@ const renderActivityRow = (language, run) => {
         React.createElement('span', { className: 'status-dot', role: 'img', 'aria-label': label }),
       VARIANT_BY_STATUS,
       Button,
-      Alert: content,
+      Alert: fragmentPassThrough,
       // A closed details region draws nothing, as the shipped one does once its close has run.
       CollapsibleRegion: ({ open, children }) =>
         open ? React.createElement(React.Fragment, null, children) : null,
       ErrorBlock: () => null,
-      LoadingSpinner: spinner,
+      LoadingSpinner: inert('LoadingSpinner'),
       // A start time with no digits, so the only numbers on the row are its counts and its size.
       FormattedTimestamp: () => React.createElement('span', null, 'yesterday'),
       getPrefillRunReasonKey,

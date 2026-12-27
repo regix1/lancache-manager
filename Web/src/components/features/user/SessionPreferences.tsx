@@ -299,7 +299,9 @@ const SessionPreferences: React.FC<SessionPreferencesProps> = ({
         return guestDefaultsLoaded;
       case 'refreshRate':
         return (
-          hasOwnRate && guestDefaultsLoaded && (!viewerIsUser || prefs.refreshRateLocked !== true)
+          hasOwnRate &&
+          (!guest || guestDefaultsLoaded) &&
+          (!viewerIsUser || prefs.refreshRateLocked !== true)
         );
       case 'refreshRateLocked':
         // A guest's unset lock follows the lock for every guest, which is unknown until it loads.

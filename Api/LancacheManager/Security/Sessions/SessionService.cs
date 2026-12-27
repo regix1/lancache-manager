@@ -1118,7 +1118,15 @@ public class SessionService
             return false;
 
         context.UserSessions.Remove(session);
-        await context.SaveChangesAsync();
+        try
+        {
+            await context.SaveChangesAsync();
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            // Another request deleted the row between FindAsync and SaveChangesAsync.
+            return false;
+        }
 
         _logger.LogWarning("Permanently deleted session {SessionId}", sessionId);
         _connectionTrackingService?.DisconnectSession(sessionId);
@@ -1700,15 +1708,17 @@ public class SessionService
     /// Grant-only: active guest sessions with null or expired prefill for the given services, all in one transaction.
     /// Never revokes and never modifies an unexpired grant. <paramref name="store"/> runs before the commit, so no guest
     /// holds a right whose default is not stored; a retry runs it again. <paramref name="grants"/> names the guests also
-    /// when the commit's answer is lost and this throws.
+    /// when the commit's answer is lost and this throws; entries for guests absent from the latest load are removed.
+    /// Returns the guest session IDs loaded by the committed attempt.
     /// </summary>
-    public async Task GrantDefaultPrefillToEligibleGuestSessionsAsync(
+    public async Task<HashSet<Guid>> GrantDefaultPrefillToEligibleGuestSessionsAsync(
         IReadOnlyList<(PrefillPlatform Service, int DurationHours)> services,
         HashSet<(PrefillPlatform Service, GuestPrefillGrantResult Guest)> grants,
         Action? store = null)
     {
         // One moment for every try, so a guest whose right a lost commit did store is named once.
         var now = DateTime.UtcNow;
+        HashSet<Guid> loadedIds = [];
 
         await using AppDbContext context = await _dbContextFactory.CreateDbContextAsync();
         await context.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
@@ -1720,6 +1730,8 @@ public class SessionService
                          && !s.IsRevoked
                          && s.ExpiresAtUtc > now)
                 .ToListAsync();
+            loadedIds = guests.Select(session => session.Id).ToHashSet();
+            grants.RemoveWhere(grant => !loadedIds.Contains(grant.Guest.SessionId));
 
             foreach ((PrefillPlatform service, int durationHours) in services)
             {
@@ -1745,6 +1757,8 @@ public class SessionService
                 "Default {Service} prefill granted to {Count} eligible guest session(s), duration={Hours}h",
                 service, grants.Count(grant => grant.Service == service), durationHours);
         }
+
+        return loadedIds;
     }
 
     internal static DateTime? GetPrefillExpiresAt(UserSession session, PrefillPlatform service) =>

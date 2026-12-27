@@ -96,6 +96,10 @@ test('every sign-in surface draws the service buttons from the same filtered lis
   }
   const buttons = readWebSource('src/components/features/auth/LoginServiceButtons.tsx');
   assert.ok(buttons.includes('login-service-button--${service.kind}'), 'buttons are unbranded');
+  assert.ok(
+    buttons.includes("t('accessSetup.signInSso', { name: service.displayName })"),
+    'the button does not show the name as sent'
+  );
   assert.ok(!buttons.includes('style={'), 'inline styles are banned');
 });
 

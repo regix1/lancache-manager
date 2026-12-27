@@ -36,7 +36,7 @@ public sealed class ThemeCaseIdTests : IDisposable
 
         Directory.CreateDirectory(_root);
         Directory.CreateDirectory(_themes.ThemesDirectory);
-        await File.WriteAllTextAsync(PathOf("MyTheme.toml"), initial);
+        await File.WriteAllTextAsync(_themes.PathOf("MyTheme.toml"), initial);
 
         await using TestDatabase database = await TestDatabase.CreateAsync();
         StateService state = StateTestMethods.CreateStateService(_root);
@@ -93,7 +93,7 @@ public sealed class ThemeCaseIdTests : IDisposable
             {
                 wrong.Add($"UploadThemeAsync edit of 'MyTheme.toml' returned '{editBody.ThemeId}' instead of 'MyTheme'");
             }
-            if (await File.ReadAllTextAsync(PathOf("MyTheme.toml")) != edited)
+            if (await File.ReadAllTextAsync(_themes.PathOf("MyTheme.toml")) != edited)
             {
                 wrong.Add("UploadThemeAsync edit did not update MyTheme.toml");
             }
@@ -118,7 +118,7 @@ public sealed class ThemeCaseIdTests : IDisposable
             {
                 wrong.Add($"UploadThemeAsync replace of 'MyTheme.toml' returned '{replaceBody.ThemeId}' instead of 'MyTheme'");
             }
-            if (await File.ReadAllTextAsync(PathOf("MyTheme.toml")) != replaced)
+            if (await File.ReadAllTextAsync(_themes.PathOf("MyTheme.toml")) != replaced)
             {
                 wrong.Add("UploadThemeAsync replace did not overwrite MyTheme.toml");
             }
@@ -164,7 +164,7 @@ public sealed class ThemeCaseIdTests : IDisposable
         ThemeUploadResponse saved = ThemeConcurrentSaveTests.SavedOf(await EditAsync(controller, "MyTheme", Second, First, Copied));
         Assert.Equal("MyTheme", saved.ThemeId);
         Assert.Equal([Copied], StoredFiles());
-        Assert.Equal(Second, await File.ReadAllTextAsync(PathOf(Copied)));
+        Assert.Equal(Second, await File.ReadAllTextAsync(_themes.PathOf(Copied)));
 
         // The next save starts from the version of the answer, in the same file.
         ThemeConcurrentSaveTests.SavedOf(await EditAsync(controller, "MyTheme", First, Second, Copied));
@@ -203,7 +203,7 @@ public sealed class ThemeCaseIdTests : IDisposable
 
         Assert.Equal(First, await File.ReadAllTextAsync(outside));
         Assert.Equal(["深海.toml"], StoredFiles());
-        Assert.Equal(First, await File.ReadAllTextAsync(PathOf("深海.toml")));
+        Assert.Equal(First, await File.ReadAllTextAsync(_themes.PathOf("深海.toml")));
     }
 
     [Fact]
@@ -260,7 +260,7 @@ public sealed class ThemeCaseIdTests : IDisposable
         Assert.IsType<NotFoundObjectResult>(controller.DeleteTheme("MyTheme", "toml", Exact, StoredVersion.Of(First)).Result);
 
         Assert.Equal([Copied], StoredFiles());
-        Assert.Equal(otherText, await File.ReadAllTextAsync(PathOf(Copied)));
+        Assert.Equal(otherText, await File.ReadAllTextAsync(_themes.PathOf(Copied)));
     }
 
     [Theory]
@@ -283,7 +283,7 @@ public sealed class ThemeCaseIdTests : IDisposable
 
         Assert.Equal("errors.themes.changedMeanwhile", Assert.IsType<ErrorResponse>(refused.Value).StageKey);
         Assert.Equal([Exact], StoredFiles());
-        Assert.Equal(Second, await File.ReadAllTextAsync(PathOf(Exact)));
+        Assert.Equal(Second, await File.ReadAllTextAsync(_themes.PathOf(Exact)));
     }
 
     [Fact]
@@ -338,7 +338,7 @@ public sealed class ThemeCaseIdTests : IDisposable
         Assert.IsType<NotFoundObjectResult>(await EditAsync(controller, "MyTheme", "name = \"Third\"\n", First, null));
 
         Assert.Equal([Copied], StoredFiles());
-        Assert.Equal(Second, await File.ReadAllTextAsync(PathOf(Copied)));
+        Assert.Equal(Second, await File.ReadAllTextAsync(_themes.PathOf(Copied)));
     }
 
     [Fact]
@@ -352,7 +352,7 @@ public sealed class ThemeCaseIdTests : IDisposable
 
         Assert.Equal("errors.themes.nameTaken", Assert.IsType<ErrorResponse>(taken.Value).StageKey);
         Assert.Equal(["my theme.toml"], StoredFiles());
-        Assert.Equal(First, await File.ReadAllTextAsync(PathOf("my theme.toml")));
+        Assert.Equal(First, await File.ReadAllTextAsync(_themes.PathOf("my theme.toml")));
     }
 
     [Fact]
@@ -366,7 +366,7 @@ public sealed class ThemeCaseIdTests : IDisposable
 
         Assert.Equal(id, saved.ThemeId);
         Assert.Equal([file], StoredFiles());
-        Assert.Equal(Second, await File.ReadAllTextAsync(PathOf(file)));
+        Assert.Equal(Second, await File.ReadAllTextAsync(_themes.PathOf(file)));
     }
 
     [Fact]
@@ -378,7 +378,7 @@ public sealed class ThemeCaseIdTests : IDisposable
         Assert.IsType<NotFoundObjectResult>(await EditAsync(Controller(), "MyTheme", First, json, "MyTheme.json"));
 
         Assert.Equal(["MyTheme.json"], StoredFiles());
-        Assert.Equal(json, await File.ReadAllTextAsync(PathOf("MyTheme.json")));
+        Assert.Equal(json, await File.ReadAllTextAsync(_themes.PathOf("MyTheme.json")));
     }
 
     [Theory]
@@ -405,15 +405,13 @@ public sealed class ThemeCaseIdTests : IDisposable
         }
     }
 
-    private string PathOf(string file) => Path.Combine(_themes.ThemesDirectory, file);
-
     private string[] StoredFiles() =>
         Directory.GetFiles(_themes.ThemesDirectory).Select(file => Path.GetFileName(file)).Order().ToArray();
 
     private async Task StoreAsync(string file, string text)
     {
         Directory.CreateDirectory(_themes.ThemesDirectory);
-        await File.WriteAllTextAsync(PathOf(file), text);
+        await File.WriteAllTextAsync(_themes.PathOf(file), text);
     }
 
     private static ISignalRNotificationService Quiet() =>

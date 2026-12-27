@@ -1163,6 +1163,52 @@ public class RustLogProcessorService
         !foundStems.Any() || MissingSeriesPositions(savedPositions, foundStems).Count > 0;
 
     /// <summary>
+    /// Refuses a removal's log step when the import pass left readable logs unread or a saved log
+    /// series missing. A folder with no log files and no saved series has nothing to purge and proceeds.
+    /// </summary>
+    internal static async Task EnsureLogsReadableAsync(
+        LogReadOutcome outcome,
+        ResolvedDatasource datasource,
+        IStateService stateService,
+        CancellationToken cancellationToken)
+    {
+        if (outcome != LogReadOutcome.SomethingElseLeft)
+        {
+            return;
+        }
+        // A saved series that is missing now keeps lines the purge cannot reach, including
+        // one a reset left at 0 while another series remains. A folder with no log hides
+        // every saved series, so any saved series refuses it. A folder with no log and no
+        // saved series has nothing to purge, so the step goes on. The listing waits no longer
+        // than the log mount answers, so a stalled mount does not hold the log lock.
+        await LogMount.AskAsync(() =>
+        {
+            datasource.RefreshLogSources();
+            return true;
+        }, datasource.LogPath, cancellationToken);
+        Dictionary<string, long> savedPositions = stateService.GetLogSourcePositions(datasource.Name);
+        if (MissingSeriesPositions(savedPositions, datasource.LogSourceStems).Count > 0
+            || (datasource.LogSourceStems.Count == 0 && savedPositions.Count > 0))
+        {
+            throw new ConflictException(
+                $"A log series of datasource '{datasource.Name}' is missing; mount or restore its log folder.")
+            {
+                StageKey = "errors.unmappedRemoval.logsMissing"
+            };
+        }
+        if (datasource.LogSourceStems.Count > 0)
+        {
+            throw LogsBehind(datasource.Name);
+        }
+    }
+
+    internal static ConflictException LogsBehind(string datasourceName) =>
+        new($"Log ingestion is behind for datasource '{datasourceName}'; wait for it to catch up.")
+        {
+            StageKey = "errors.unmappedRemoval.logsBehind"
+        };
+
+    /// <summary>
     /// The saved positions of the log series not found now. A saved 0 still names a series, so a
     /// reset to the end keeps it and a removal still treats the series as missing until it is
     /// back or a log delete clears it.

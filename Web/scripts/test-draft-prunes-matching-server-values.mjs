@@ -8,7 +8,8 @@ import {
   DEFAULT_PREFERENCES,
   PREFILL_SERVICES,
   guestSession,
-  mountSessionPreferencesPane
+  mountSessionPreferencesPane,
+  rowFor
 } from './session-preferences-pane.mjs';
 import { reply } from './sign-out-auth-service.mjs';
 
@@ -59,9 +60,7 @@ test('SessionPreferences and GuestConfiguration prune draft entries when a serve
         (el) => el.type === sessionPane.SaveBar && el.props.label === 'common.save'
       )?.props;
     const rowControl = (tree, label, controlType) => {
-      const row = elementsIn(tree).find(
-        (el) => el.type === sessionPane.PaneSettingRow && el.props.label === label
-      );
+      const row = rowFor(sessionPane.PaneSettingRow, tree, label);
       assert.ok(row, `SessionPreferences missing row ${label}`);
       return elementsIn(row).find((el) => el.type === controlType)?.props;
     };
@@ -291,9 +290,7 @@ const mountGuestPane = (props, fetch) => {
     }
   };
   const row = (label, type) =>
-    elementsIn(
-      elementsIn(draw()).find((element) => element.type === Row && element.props.label === label)
-    ).find((element) => element.type === type)?.props;
+    elementsIn(rowFor(Row, draw(), label)).find((element) => element.type === type)?.props;
   return {
     settle,
     unmount: store.unmount,

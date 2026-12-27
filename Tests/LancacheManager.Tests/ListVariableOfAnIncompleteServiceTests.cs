@@ -10,9 +10,10 @@ using Microsoft.Extensions.DependencyInjection;
 namespace LancacheManager.Tests;
 
 /// <summary>
-/// The operator takes a person off the list in <c>Security__&lt;Service&gt;__AllowedSubjects</c> and restarts, and a
-/// secret file of that service cannot be read at the same start. The person was taken off all the same, so they are
-/// signed out. A service that only lacks a setting signs nobody out.
+/// The operator takes a person off the list in <c>Security__&lt;Service&gt;__AllowedSubjects</c> or on the page, or
+/// leaves the list empty, and restarts while a secret file of that service cannot be read at the same start. Those
+/// people are signed out, and the main administrator stays signed in. A service that only lacks a setting and still
+/// names somebody on its list while its issuer is unknown signs nobody out.
 /// </summary>
 // Ending sessions touches the process-wide shared session (SessionService._authDisabledAdminSession).
 [Collection(nameof(EndpointAuthorizationCollection))]
@@ -25,10 +26,14 @@ public sealed class ListVariableOfAnIncompleteServiceTests
     {
         /// <summary>The variable of the list is gone, so no list says who is allowed.</summary>
         ListVariableGone,
+        /// <summary>The stored list is empty.</summary>
+        StoredListEmpty,
+        /// <summary>The variable of the list is set, but names nobody.</summary>
+        VariableNamesNobody,
+        /// <summary>The list is empty and the custom service's authority variable is missing.</summary>
+        AuthorityMissing,
         /// <summary>The list names IDs, and nothing says which service they belong to.</summary>
-        IssuerUnknown,
-        /// <summary>The list is the stored one. A save on the page signs people out itself.</summary>
-        ListTypedOnThePage
+        IssuerUnknown
     }
 
     /// <summary>Every sign-in service, set up on the page or by variables.</summary>
@@ -116,14 +121,85 @@ public sealed class ListVariableOfAnIncompleteServiceTests
             + string.Join("; ", wrong));
     }
 
-    public static TheoryData<LoginKind, Start> EveryOtherStart()
+    /// <summary>Every sign-in service, set up on the page.</summary>
+    public static TheoryData<LoginKind> EveryKind()
+    {
+        var kinds = new TheoryData<LoginKind>();
+        foreach (LoginKind kind in Enum.GetValues<LoginKind>())
+        {
+            kinds.Add(kind);
+        }
+        return kinds;
+    }
+
+    [Theory]
+    [MemberData(nameof(EveryKind))]
+    public async Task APersonTakenOffTheStoredListIsSignedOutAsync(LoginKind kind)
+    {
+        Installation installed = await InstallAsync(kind, fromVariables: false);
+        await using SignInModeScene scene = installed.Scene;
+        scene.State.UpdateAccess(access => access.Logins.Single(login => login.Kind == kind).AllowedSubjects = [Staying]);
+
+        await using SignInModeScene restarted = await StartWithoutTheSecretAsync(installed, kind);
+
+        var wrong = new List<string>();
+        if (await restarted.Sessions.ValidateSessionAsync(installed.Removed.RawToken) is not null)
+            wrong.Add("the person taken off the stored list is still signed in");
+        if (await restarted.Sessions.ValidateSessionAsync(installed.Staying.RawToken) is null)
+            wrong.Add("the person still on the stored list is signed out");
+        if (await restarted.Sessions.ValidateSessionAsync(installed.OwnerToken) is null)
+            wrong.Add("the main administrator is signed out");
+        Assert.True(wrong.Count == 0, $"{kind}: {string.Join("; ", wrong)}");
+    }
+
+    public static TheoryData<LoginKind, Start> EveryEmptyList()
     {
         var starts = new TheoryData<LoginKind, Start>();
         foreach (LoginKind kind in Enum.GetValues<LoginKind>())
         {
             starts.Add(kind, Start.ListVariableGone);
-            starts.Add(kind, Start.ListTypedOnThePage);
+            starts.Add(kind, Start.StoredListEmpty);
         }
+        starts.Add(LoginKind.CustomOidc, Start.VariableNamesNobody);
+        starts.Add(LoginKind.CustomOidc, Start.AuthorityMissing);
+        return starts;
+    }
+
+    [Theory]
+    [MemberData(nameof(EveryEmptyList))]
+    public async Task AnEmptyListOfAnIncompleteServiceSignsBothPeopleOutAsync(LoginKind kind, Start start)
+    {
+        bool fromVariables = start != Start.StoredListEmpty;
+        Installation installed = await InstallAsync(kind, fromVariables);
+        await using SignInModeScene scene = installed.Scene;
+        switch (start)
+        {
+            case Start.StoredListEmpty:
+                scene.State.UpdateAccess(access => access.Logins.Single(login => login.Kind == kind).AllowedSubjects = []);
+                break;
+            case Start.VariableNamesNobody:
+                installed.Variables[$"{SectionOf(kind)}:AllowedSubjects"] = ",";
+                break;
+            case Start.AuthorityMissing:
+                installed.Variables.Remove($"{SectionOf(kind)}:Authority");
+                break;
+        }
+
+        await using SignInModeScene restarted = await StartWithoutTheSecretAsync(installed, kind);
+
+        var wrong = new List<string>();
+        if (await restarted.Sessions.ValidateSessionAsync(installed.Removed.RawToken) is not null)
+            wrong.Add($"{Removed} is still signed in");
+        if (await restarted.Sessions.ValidateSessionAsync(installed.Staying.RawToken) is not null)
+            wrong.Add($"{Staying} is still signed in");
+        if (await restarted.Sessions.ValidateSessionAsync(installed.OwnerToken) is null)
+            wrong.Add("the main administrator is signed out");
+        Assert.True(wrong.Count == 0, $"{kind}, {start}: {string.Join("; ", wrong)}");
+    }
+
+    public static TheoryData<LoginKind, Start> EveryOtherStart()
+    {
+        var starts = new TheoryData<LoginKind, Start>();
         // The other services have one issuer each.
         starts.Add(LoginKind.CustomOidc, Start.IssuerUnknown);
         return starts;
@@ -133,24 +209,19 @@ public sealed class ListVariableOfAnIncompleteServiceTests
     [MemberData(nameof(EveryOtherStart))]
     public async Task AnyOtherIncompleteServiceSignsNobodyOutAsync(LoginKind kind, Start start)
     {
-        Installation installed = await InstallAsync(kind, fromVariables: start != Start.ListTypedOnThePage);
+        Installation installed = await InstallAsync(kind, fromVariables: true);
         await using SignInModeScene scene = installed.Scene;
-        switch (start)
+        if (start == Start.IssuerUnknown)
         {
-            case Start.ListTypedOnThePage:
-                scene.State.UpdateAccess(access => access.Logins.Single(login => login.Kind == kind).AllowedSubjects = [Staying]);
-                break;
-            case Start.IssuerUnknown:
-                // An account link of 1.10.7, which stored no issuer without an owner, and an address that is missing now.
-                scene.State.UpdateAccess(access =>
-                {
-                    OidcSettings stored = access.Logins.Single(login => login.Kind == kind);
-                    stored.OwnerIssuer = null;
-                    stored.SavedAuthority = null;
-                });
-                installed.Variables.Remove($"{SectionOf(kind)}:Authority");
-                installed.Variables[$"{SectionOf(kind)}:AllowedSubjects"] = Staying;
-                break;
+            // An account link of 1.10.7, which stored no issuer without an owner, and an address that is missing now.
+            scene.State.UpdateAccess(access =>
+            {
+                OidcSettings stored = access.Logins.Single(login => login.Kind == kind);
+                stored.OwnerIssuer = null;
+                stored.SavedAuthority = null;
+            });
+            installed.Variables.Remove($"{SectionOf(kind)}:Authority");
+            installed.Variables[$"{SectionOf(kind)}:AllowedSubjects"] = Staying;
         }
 
         await using SignInModeScene restarted = await StartWithoutTheSecretAsync(installed, kind);

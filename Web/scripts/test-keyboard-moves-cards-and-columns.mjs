@@ -7,6 +7,7 @@ import {
   isFocused,
   openEpicLibrary,
   openTab,
+  readColumnHandle,
   showing,
   showTab,
   tabTo
@@ -56,13 +57,6 @@ const liveText = (page) =>
     () =>
       globalThis.document.querySelector('.sr-only[aria-live="polite"]')?.textContent?.trim() ?? ''
   );
-
-const handleWidth = (page, index) =>
-  page.evaluate((idx) => {
-    const handle = globalThis.document.querySelectorAll('.data-table-resize-handle')[idx];
-    const cell = handle?.parentElement;
-    return cell ? cell.getBoundingClientRect().width : null;
-  }, index);
 
 test(
   'Dashboard cards move with the arrow keys, keep focus, announce positions, and persist',
@@ -278,10 +272,10 @@ test(
 
           // Case 9: First ArrowRight on flexible GAME column (index 1) widens it on screen by 8 px
           await tabTo(page, page.locator('.data-table-resize-handle').nth(1));
-          const gameBefore = await handleWidth(page, 1);
+          const gameBefore = (await readColumnHandle(page, 1))?.drawnWidth ?? null;
           await page.keyboard.press('ArrowRight');
           await page.evaluate(settle);
-          const gameAfter = await handleWidth(page, 1);
+          const gameAfter = (await readColumnHandle(page, 1))?.drawnWidth ?? null;
           assert.equal(
             Math.round(gameAfter - gameBefore),
             8,
@@ -292,28 +286,38 @@ test(
 
           // Case 8 & 10: EPIC APP ID (index 2): +8, -8, min floor, Enter reset
           await tabTo(page, page.locator('.data-table-resize-handle').nth(2));
-          const idDefault = await handleWidth(page, 2);
+          const idDefault = (await readColumnHandle(page, 2))?.drawnWidth ?? null;
           const idMin = Number(
             await page.locator('.data-table-resize-handle').nth(2).getAttribute('aria-valuemin')
           );
           await page.keyboard.press('ArrowRight');
           await page.evaluate(settle);
-          assert.equal(Math.round((await handleWidth(page, 2)) - idDefault), 8);
+          assert.equal(
+            Math.round(((await readColumnHandle(page, 2))?.drawnWidth ?? null) - idDefault),
+            8
+          );
 
           await page.keyboard.press('ArrowLeft');
           await page.evaluate(settle);
-          assert.equal(Math.round(await handleWidth(page, 2)), Math.round(idDefault));
+          assert.equal(
+            Math.round((await readColumnHandle(page, 2))?.drawnWidth ?? null),
+            Math.round(idDefault)
+          );
 
           for (let i = 0; i < 30; i += 1) {
             await page.keyboard.press('ArrowLeft');
           }
           await page.evaluate(settle);
-          assert.equal(Math.round(await handleWidth(page, 2)), idMin, 'stops at aria-valuemin');
+          assert.equal(
+            Math.round((await readColumnHandle(page, 2))?.drawnWidth ?? null),
+            idMin,
+            'stops at aria-valuemin'
+          );
 
           await page.keyboard.press('Enter');
           await page.evaluate(settle);
           assert.equal(
-            Math.round(await handleWidth(page, 2)),
+            Math.round((await readColumnHandle(page, 2))?.drawnWidth ?? null),
             Math.round(idDefault),
             'Enter restores default width'
           );
@@ -338,7 +342,7 @@ test(
           assert.equal(showed, true, 'Management > Integrations reopened after reload');
           await expandEpicSections(page);
           assert.equal(
-            Math.round(await handleWidth(page, 2)),
+            Math.round((await readColumnHandle(page, 2))?.drawnWidth ?? null),
             expectedWidth,
             'saved column width survives reload'
           );
@@ -424,15 +428,21 @@ test(
 
           // Enter narrows a widened column by more than the table's width; its edge stays in view
           await tabTo(page, page.locator('.data-table-resize-handle').nth(2));
-          const standardWidth = await handleWidth(page, 2);
+          const standardWidth = (await readColumnHandle(page, 2))?.drawnWidth ?? null;
           for (let press = 0; press < 60; press += 1) {
             await page.keyboard.press('ArrowRight');
           }
           await checkEdgeInView('widened edge 2');
-          assert.equal(Math.round((await handleWidth(page, 2)) - standardWidth), 480);
+          assert.equal(
+            Math.round(((await readColumnHandle(page, 2))?.drawnWidth ?? null) - standardWidth),
+            480
+          );
           await page.keyboard.press('Enter');
           await checkEdgeInView('edge 2 after Enter');
-          assert.equal(Math.round(await handleWidth(page, 2)), Math.round(standardWidth));
+          assert.equal(
+            Math.round((await readColumnHandle(page, 2))?.drawnWidth ?? null),
+            Math.round(standardWidth)
+          );
         } finally {
           await context.close();
         }

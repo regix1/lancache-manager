@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import React from 'react';
 import { reactUrl } from './component-hooks.mjs';
-import { buttonLabeled, errorAlertsIn, ofType, withStubs } from './component-tree.mjs';
+import { buttonLabeled, errorAlertsIn, ofType, retryOn, withStubs } from './component-tree.mjs';
 import { failedAttempt } from './failure-attempt.mjs';
 import {
   ApiError,
@@ -57,6 +57,7 @@ export const openStep = async ({ platform, file, hookName, hook }) => {
       useTranslation: () => ({ t: (key) => key }),
       failedAttempt,
       accessReasonKey,
+      useRetry: retryOn(hooks),
       [hookName]: hook
     })
   );

@@ -443,6 +443,7 @@ const CorruptionScanHistory: React.FC<CorruptionScanHistoryProps> = ({
         message={listError}
         retryLabel={t('common.retry')}
         onRetry={() => startHistoryLoad()}
+        retrying={listLoading}
       />
     );
   const loadingRows = (

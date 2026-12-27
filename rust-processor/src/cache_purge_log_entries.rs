@@ -15,6 +15,7 @@
 // log step too, with the purge targets their removal binary reported.
 
 use anyhow::{Context, Result};
+use chrono::{DateTime, Utc};
 use clap::Parser;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -28,7 +29,6 @@ use lancache_processor::log_purge;
 use lancache_processor::log_resume;
 use lancache_processor::progress_events;
 use lancache_processor::progress_utils;
-use log_purge::remove_log_entries_for_game;
 use progress_events::ProgressReporter;
 
 /// Bulk purge log entries for a set of evicted games, given their URL + depot_id union.
@@ -79,6 +79,9 @@ struct PurgeRequest {
     /// Set by a service removal: only that service's lines with a listed URL go.
     #[serde(default)]
     service: Option<String>,
+    /// Set when redoing a stopped purge: lines later than this UTC RFC 3339 time stay untouched.
+    #[serde(default)]
+    max_timestamp_utc: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -309,7 +312,13 @@ fn run_purge(
         .as_deref()
         .and_then(log_purge::read_stem_positions);
     let resume_path = args.resume.as_deref().map(Path::new);
-    let resume = resume_path.map(log_resume::load);
+    let resume = match resume_path {
+        Some(path) => Some(
+            log_resume::read(path)
+                .with_context(|| format!("Failed to read resume file {}", path.display()))?,
+        ),
+        None => None,
+    };
     // A rotation since the importer's last pass can leave no log that shows where it stopped. The
     // purge then cannot tell the lines it read from the ones it has not, and keeping them all brings
     // back the rows a removal deletes, so it refuses; the repair imports again and redoes it.
@@ -342,6 +351,15 @@ fn run_purge(
             }
         }
     }
+    let max_timestamp_utc = request
+        .max_timestamp_utc
+        .as_deref()
+        .map(|value| {
+            DateTime::parse_from_rfc3339(value)
+                .map(|parsed| parsed.with_timezone(&Utc))
+                .with_context(|| format!("Invalid max_timestamp_utc '{value}'"))
+        })
+        .transpose()?;
     let purge_outcome = match &request.service {
         Some(service) => log_purge::remove_log_entries_for_service(
             log_dir_path,
@@ -352,7 +370,7 @@ fn run_purge(
             args.keep_unread_lines,
         )
         .context("remove_log_entries_for_service failed")?,
-        None => remove_log_entries_for_game(
+        None => log_purge::remove_log_entries_for_game_until(
             log_dir_path,
             &urls,
             &depot_ids,
@@ -360,6 +378,7 @@ fn run_purge(
             stem_positions.as_ref(),
             resume_path,
             args.keep_unread_lines,
+            max_timestamp_utc,
         )
         .context("remove_log_entries_for_game failed")?,
     };
@@ -846,5 +865,29 @@ mod tests {
 
         assert!(error.to_string().contains("depot IDs"));
         assert_eq!(fs::read_to_string(&log_path).unwrap(), contents);
+    }
+
+    #[test]
+    fn redo_purge_with_max_timestamp_keeps_newer_matching_lines() {
+        let temp = tempfile::tempdir().unwrap();
+        let log_path = temp.path().join("logs").join("access.log");
+        fs::create_dir_all(log_path.parent().unwrap()).unwrap();
+        let old_one = "[steam] 192.0.2.10 / - - - [01/Oct/2026:10:00:01 +0000] \"GET /depot/1/chunk/a HTTP/1.1\" 200 1024 \"-\" \"Test\" \"HIT\" \"cdn.test\" \"-\"\n";
+        let old_two = "[steam] 192.0.2.10 / - - - [01/Oct/2026:10:00:02 +0000] \"GET /depot/1/chunk/a HTTP/1.1\" 200 1024 \"-\" \"Test\" \"HIT\" \"cdn.test\" \"-\"\n";
+        let newer = "[steam] 192.0.2.10 / - - - [01/Oct/2026:10:00:10 +0000] \"GET /depot/1/chunk/a HTTP/1.1\" 200 1024 \"-\" \"Test\" \"HIT\" \"cdn.test\" \"-\"\n";
+        fs::write(&log_path, format!("{old_one}{old_two}{newer}")).unwrap();
+
+        let report = purge(
+            temp.path(),
+            json!({
+                "urls": ["/depot/1/chunk/a"],
+                "depot_ids": [1],
+                "max_timestamp_utc": "2026-10-01T10:00:02Z"
+            }),
+        )
+        .unwrap();
+
+        assert_eq!(report.lines_removed, 2);
+        assert_eq!(fs::read_to_string(&log_path).unwrap(), newer);
     }
 }

@@ -210,10 +210,23 @@ for (const [page, { mount, otherReads }] of Object.entries(PAGES)) {
             `on ${page}, after ${order} (${otherRead}), the Retry button is drawn with loading ${String(running.loading)} while the read that will replace the box is still out`
           );
 
-          view.reads.newest().fail(MESSAGE);
+          const replaced = view.reads.newest();
+          replaced.fail(MESSAGE);
           await turn();
           await turn();
           await turn();
+          if (view.reads.newest() !== replaced) {
+            const [queued] = view.retryButtons();
+            assert.equal(
+              queued?.loading,
+              true,
+              `Retry on ${page} stopped showing busy before the queued read settled`
+            );
+            view.reads.newest().fail(MESSAGE);
+            await turn();
+            await turn();
+            await turn();
+          }
           const [again] = view.retryButtons();
           assert.ok(again, `a read that failed again on ${page} draws no Retry button`);
           assert.ok(

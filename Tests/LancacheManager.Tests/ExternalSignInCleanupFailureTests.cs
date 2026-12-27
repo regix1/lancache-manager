@@ -110,7 +110,7 @@ public sealed class ExternalSignInCleanupFailureTests
         ExternalSignInResult? signedIn = await SignInAsync(installation, signIns, owner);
 
         Assert.NotNull(signedIn);
-        Assert.True(signedIn.AccountCreated);
+        Assert.True(signedIn.AccountMissing);
         Assert.Equal(fault.AccountId, signedIn.AccountId);
         Assert.Equal(signedIn.AccountId, Assert.Single(await SignedInAccountIdsAsync(installation)));
     }
@@ -146,6 +146,71 @@ public sealed class ExternalSignInCleanupFailureTests
 
         Assert.Same(fault.Thrown, thrown);
         Assert.Equal(fault.AccountId, Assert.Single(await SignedInAccountIdsAsync(installation)));
+    }
+
+    [Fact]
+    public async Task CancelingBothFirstSignInsOfOnePersonLeavesNoAccountAsync()
+    {
+        await using SignInModeScene installation = await SignInModeScene.GitHubInstallationAsync(AccountMode.Oidc, login =>
+        {
+            login.OwnerIssuer = GitHubEvents.Issuer;
+            login.OwnerSubject = "owner-subject";
+            login.AllowedSubjects = ["member-subject"];
+        });
+        await SeedAdministratorAsync(installation);
+        ExternalSignInService signIns = SignIns(installation);
+        (ExternalSignInResult inserter, ExternalSignInResult concurrent) = await TwoFirstSignInsAsync(installation, signIns);
+
+        await signIns.CancelAsync(inserter);
+        Assert.Equal(inserter.AccountId, Assert.Single(await SignedInAccountIdsAsync(installation)));
+
+        await signIns.CancelAsync(concurrent);
+        Assert.Empty(await SignedInAccountIdsAsync(installation));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CancelingOnlyOneFirstSignInOfOnePersonKeepsTheAccountAsync(bool cancelInserter)
+    {
+        await using SignInModeScene installation = await SignInModeScene.GitHubInstallationAsync(AccountMode.Oidc, login =>
+        {
+            login.OwnerIssuer = GitHubEvents.Issuer;
+            login.OwnerSubject = "owner-subject";
+            login.AllowedSubjects = ["member-subject"];
+        });
+        await SeedAdministratorAsync(installation);
+        ExternalSignInService signIns = SignIns(installation);
+        (ExternalSignInResult inserter, ExternalSignInResult concurrent) = await TwoFirstSignInsAsync(installation, signIns);
+
+        await signIns.CancelAsync(cancelInserter ? inserter : concurrent);
+
+        Assert.Equal(inserter.AccountId, Assert.Single(await SignedInAccountIdsAsync(installation)));
+    }
+
+    private static async Task<(ExternalSignInResult Inserter, ExternalSignInResult Concurrent)> TwoFirstSignInsAsync(
+        SignInModeScene installation, ExternalSignInService signIns)
+    {
+        ExternalSignInResult? inserter = null;
+        var interceptor = new InsertBeforeSave(async () =>
+        {
+            inserter = Assert.IsType<ExternalSignInResult>(await SignInAsync(installation, signIns, owner: false));
+        });
+        var contexts = new TestDbContextFactory(
+            new DbContextOptionsBuilder<AppDbContext>(installation.Database.Options).AddInterceptors(interceptor).Options);
+        ISignalRNotificationService notifications = installation.App.GetRequiredService<ISignalRNotificationService>();
+        ExternalSignInService concurrentSignIns = SocialLoginTests.NewSignIns(
+            installation.Access,
+            contexts,
+            new SessionService(contexts, installation.ApiKey, NullLogger<SessionService>.Instance, installation.State,
+                notifications, installation.App.GetRequiredService<IConfiguration>()),
+            notifications);
+
+        ExternalSignInResult concurrent = Assert.IsType<ExternalSignInResult>(
+            await SignInAsync(installation, concurrentSignIns, owner: false));
+        Assert.NotNull(inserter);
+        Assert.Equal(inserter.AccountId, concurrent.AccountId);
+        return (inserter, concurrent);
     }
 
     /// <summary>A member gets an account only while there is a main administrator.</summary>
@@ -225,5 +290,24 @@ public sealed class ExternalSignInCleanupFailureTests
 
         public Task<AppDbContext> CreateDbContextAsync(CancellationToken cancellationToken = default) =>
             Task.FromResult(CreateDbContext());
+    }
+
+    /// <summary>Runs the competing first insert right before this sign-in tries to insert the same new account.</summary>
+    private sealed class InsertBeforeSave(Func<Task> beforeInsert) : SaveChangesInterceptor
+    {
+        private int _ran;
+
+        public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData saving, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            bool addsAccount = saving.Context!.ChangeTracker.Entries<UserAccount>()
+                .Any(entry => entry.State == EntityState.Added);
+            if (addsAccount && Interlocked.Exchange(ref _ran, 1) == 0)
+            {
+                await beforeInsert();
+            }
+
+            return result;
+        }
     }
 }

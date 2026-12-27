@@ -14,6 +14,7 @@ import LoadingSpinner from '@components/common/LoadingSpinner';
 import { accessReasonKey } from '@components/modals/auth/accessReason';
 import { useEpicMappingAuth } from '@hooks/useEpicMappingAuth';
 import { describeEpicMappingRun } from '@hooks/useEpicMappingRun';
+import { useRetry } from '@hooks/useRetry';
 
 interface EpicAuthStepProps {
   onComplete: () => void;
@@ -37,6 +38,7 @@ export const EpicAuthStep: React.FC<EpicAuthStepProps> = ({
     useEpicMappingAuth({
       onError: handleError
     });
+  const statusRetry = useRetry(refreshStatus);
 
   // The step is done only when the mapping ended with its own done key. With no mapping operation known (after a
   // reload or a restart) a saved sign-in counts as done only when a mapping once finished: the server drops a null
@@ -79,7 +81,8 @@ export const EpicAuthStep: React.FC<EpicAuthStepProps> = ({
       color="secondary"
       size="sm"
       className={blocked ? 'pointer-target-44' : 'pointer-target-44 invisible'}
-      onClick={() => void refreshStatus()}
+      loading={statusRetry.running}
+      onClick={statusRetry.retry}
     >
       {t('common.retry')}
     </Button>
@@ -170,7 +173,7 @@ export const EpicAuthStep: React.FC<EpicAuthStepProps> = ({
         {reason && (
           <SignInReason
             reason={reason}
-            onRetry={state.canAuthenticate === false ? () => void refreshStatus() : undefined}
+            onRetry={state.canAuthenticate === false ? () => refreshStatus() : undefined}
           />
         )}
         {shownError && (
@@ -263,7 +266,7 @@ export const EpicAuthStep: React.FC<EpicAuthStepProps> = ({
         {reason && (
           <SignInReason
             reason={reason}
-            onRetry={state.canAuthenticate === false ? () => void refreshStatus() : undefined}
+            onRetry={state.canAuthenticate === false ? () => refreshStatus() : undefined}
           />
         )}
         {shownError && (
@@ -321,7 +324,7 @@ export const EpicAuthStep: React.FC<EpicAuthStepProps> = ({
       {reason && (
         <SignInReason
           reason={reason}
-          onRetry={state.canAuthenticate === false ? () => void refreshStatus() : undefined}
+          onRetry={state.canAuthenticate === false ? () => refreshStatus() : undefined}
         />
       )}
       {shownError && (

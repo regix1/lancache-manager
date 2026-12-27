@@ -47,6 +47,8 @@ public abstract class AuthFileStorageServiceBase<TAuthData, TPersistedAuthData>
     /// <summary>The version <see cref="GetIntegrationSnapshot"/> answers, without a read of the login file.</summary>
     public long IntegrationVersion { get { lock (_lock) return _version; } }
 
+    public bool HasPendingLogin { get { lock (_lock) return _pendingLogin is not null; } }
+
     /// <summary>Raised under this store's lock when a sign-out or an account delete removed the active login, so the
     /// service that holds it in memory drops it before another sign-in can be saved.</summary>
     internal event Action? ActiveLoginRemoved;
@@ -616,11 +618,34 @@ public abstract class AuthFileStorageServiceBase<TAuthData, TPersistedAuthData>
     {
         lock (_lock)
         {
+            ValidateIntegrationLease(lease);
             try
             {
-                ValidateIntegrationLease(lease);
                 if (clear is null) ClearAuthData();
                 else UpdateAuthData(clear, saveSavedLogin: false);
+            }
+            catch
+            {
+                // Forget the login in memory even when the write or delete failed, keeping the owner so other accounts
+                // stay refused until the file is removed.
+                TAuthData? active = _cachedData;
+                if (active is null)
+                {
+                    try { active = ReadAuth(repair: false); }
+                    catch (Exception readEx) when (readEx is IOException or ServiceUnavailableException)
+                    {
+                        _logger.LogWarning(readEx, "Failed to read {AuthDataLabel} auth data while clearing it in memory", AuthDataLabel);
+                    }
+                }
+                if (active is not null)
+                {
+                    TAuthData cleared = new TAuthData();
+                    MergeCredentials(cleared, active);
+                    if (GetOwnerAccountId(active) is { } owner) SetOwnerAccountId(cleared, owner);
+                    _cachedData = cleared;
+                    _version++;
+                }
+                throw;
             }
             finally
             {
@@ -863,7 +888,12 @@ public abstract class AuthFileStorageServiceBase<TAuthData, TPersistedAuthData>
                     // The main file holds the login, so the save is done. The older copy goes, or it could bring back an
                     // old login after a sign-out.
                     _logger.LogError(ex, "Active {AuthDataLabel} credentials were saved, but the account's saved copy could not be updated", AuthDataLabel);
-                    ClearSavedLogin(accountId);
+                    try { ClearSavedLogin(accountId); }
+                    catch (Exception clearEx) when (clearEx is IOException or UnauthorizedAccessException)
+                    {
+                        // The main file already holds the login, so a copy that cannot be removed or marked must not turn the save into a failure.
+                        _logger.LogError(clearEx, "The older saved {AuthDataLabel} login could not be cleared or marked as replaced", AuthDataLabel);
+                    }
                 }
             }
         }

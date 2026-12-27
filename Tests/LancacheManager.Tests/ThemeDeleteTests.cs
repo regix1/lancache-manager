@@ -85,7 +85,7 @@ public sealed class ThemeDeleteTests : IDisposable
             DispatchProxy.Create<ISignalRNotificationService, RecordingNotifications>();
         // UTF-16 with its byte order mark: a file written again from its text would not have the same bytes.
         byte[] mine = [0xFF, 0xFE, .. Encoding.Unicode.GetBytes("name = \"Mine\"")];
-        await File.WriteAllBytesAsync(PathOf("mine.toml"), mine);
+        await File.WriteAllBytesAsync(_themes.PathOf("mine.toml"), mine);
         if (cleanup) await StoreAsync("other.json");
         string[] stored = Directory.GetFiles(_themes.ThemesDirectory).Order().ToArray();
         ThemeController controller = _themes.Themes(state, notifications, database.Factory);
@@ -102,7 +102,7 @@ public sealed class ThemeDeleteTests : IDisposable
         Assert.Equal(StatusCodes.Status500InternalServerError, refused.StatusCode);
         Assert.Equal("errors.themes.deleteFailed", Assert.IsType<ErrorResponse>(refused.Value).StageKey);
         Assert.Equal(stored, Directory.GetFiles(_themes.ThemesDirectory).Order());
-        Assert.Equal(mine, await File.ReadAllBytesAsync(PathOf("mine.toml")));
+        Assert.Equal(mine, await File.ReadAllBytesAsync(_themes.PathOf("mine.toml")));
         Assert.Equal("mine", preferences.GetPreferences(chose)!.SelectedTheme);
         Assert.Equal("mine", state.GetDefaultGuestTheme());
         IReadOnlyList<CapturedEvent> sent = ((RecordingNotifications)(object)notifications).Events;
@@ -133,7 +133,7 @@ public sealed class ThemeDeleteTests : IDisposable
         await using TestDatabase database = await TestDatabase.CreateAsync();
         ThemeController controller = _themes.Themes(contexts: database.Factory);
         controller.ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() };
-        string left = PathOf(".deleted");
+        string left = _themes.PathOf(".deleted");
         Directory.CreateDirectory(left);
         await File.WriteAllTextAsync(Path.Combine(left, "mine.toml"), "name = \"Older\"");
 
@@ -183,13 +183,13 @@ public sealed class ThemeDeleteTests : IDisposable
         await StoreAsync("mine.json");
 
         Assert.IsType<OkObjectResult>(Delete("mine", format, contexts: database.Factory));
-        Assert.Equal([PathOf(kept)], Directory.GetFiles(_themes.ThemesDirectory));
+        Assert.Equal([_themes.PathOf(kept)], Directory.GetFiles(_themes.ThemesDirectory));
 
         // A repeat after a lost answer names the format again and finds nothing more to delete.
         if (format is not null)
         {
             Assert.IsType<NotFoundObjectResult>(Delete("mine", format, contexts: database.Factory));
-            Assert.Equal([PathOf(kept)], Directory.GetFiles(_themes.ThemesDirectory));
+            Assert.Equal([_themes.PathOf(kept)], Directory.GetFiles(_themes.ThemesDirectory));
         }
     }
 
@@ -199,9 +199,7 @@ public sealed class ThemeDeleteTests : IDisposable
         Directory.Delete(_root, recursive: true);
     }
 
-    private string PathOf(string file) => Path.Combine(_themes.ThemesDirectory, file);
-
-    private Task StoreAsync(string file) => File.WriteAllTextAsync(PathOf(file), "name = \"Mine\"");
+    private Task StoreAsync(string file) => File.WriteAllTextAsync(_themes.PathOf(file), "name = \"Mine\"");
 
     /// <summary>The database refuses every change of a stored choice until <see cref="AllowChoiceWritesAsync"/>; reads go on.</summary>
     internal static Task RefuseChoiceWritesAsync(TestDbContextFactory contexts)

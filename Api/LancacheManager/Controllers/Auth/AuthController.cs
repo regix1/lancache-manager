@@ -1747,7 +1747,7 @@ public class AuthController : ControllerBase
     /// neither can replace the stored hash between them. A hash that is no longer <paramref name="checkedHash"/> was replaced since the
     /// password was verified: nothing is written over it, and the sign-in goes on only when the password
     /// verifies against it too, as it does after another sign-in rewrote the same password. Returns false
-    /// when it does not.
+    /// when the account is disabled or the password does not verify against the replacement hash.
     /// </remarks>
     private async Task<bool> StampSignInAsync(Guid accountId, string checkedHash, string password, bool rewriteHash)
     {
@@ -1762,6 +1762,11 @@ public class AuthController : ControllerBase
                 // rejected on its next request by SessionService.ValidateSessionAsync, so there is nothing
                 // to stamp and nothing left to sign in as.
                 return true;
+            }
+
+            if (account.IsDisabled)
+            {
+                return false;
             }
 
             bool replaced = !string.Equals(account.PasswordHash, checkedHash, StringComparison.Ordinal);
@@ -1825,10 +1830,11 @@ public class AuthController : ControllerBase
         foreach ((PrefillPlatform service, int durationHours) in turnedOn)
         {
             var late = new HashSet<(PrefillPlatform Service, GuestPrefillGrantResult Guest)>();
+            HashSet<Guid> lateLoaded = [];
             bool lateCommitted = false;
             try
             {
-                await _sessionService.GrantDefaultPrefillToEligibleGuestSessionsAsync([(service, durationHours)], late);
+                lateLoaded = await _sessionService.GrantDefaultPrefillToEligibleGuestSessionsAsync([(service, durationHours)], late);
                 lateCommitted = true;
             }
             catch (Exception ex)
@@ -1837,9 +1843,13 @@ public class AuthController : ControllerBase
                     "The {Service} guest prefill default is stored, but not every signed-in guest could be granted it", service);
             }
 
-            // Once this grant is through, every guest of the first one holds the right, also when its commit was lost. A
-            // guest in both was granted again, so only the later end counts.
-            IEnumerable<GuestPrefillGrantResult> first = committed || lateCommitted ? GuestsOf(service, granted) : [];
+            // Once this grant is through, every guest of the first one holds the right, also when its commit was lost,
+            // as long as the second load still saw that guest. A guest in both was granted again, so only the later end counts.
+            IEnumerable<GuestPrefillGrantResult> first = committed
+                ? GuestsOf(service, granted)
+                : lateCommitted
+                    ? GuestsOf(service, granted).Where((GuestPrefillGrantResult guest) => lateLoaded.Contains(guest.SessionId))
+                    : [];
             IEnumerable<GuestPrefillGrantResult> second = lateCommitted ? GuestsOf(service, late) : [];
             await AnnounceGrantsAsync(service, [.. second.UnionBy(first, (GuestPrefillGrantResult guest) => guest.SessionId)]);
         }

@@ -5,7 +5,7 @@ interface SteamWebApiStatusContextType {
   status: SteamWebApiStatus | null;
   loading: boolean;
   error: string | null;
-  refresh: () => void;
+  refresh: () => Promise<void>;
 }
 
 export const SteamWebApiStatusContext = createContext<SteamWebApiStatusContextType | undefined>(

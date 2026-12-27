@@ -531,6 +531,9 @@ export const DepotInitStep: React.FC<DepotInitStepProps> = ({
             })}
             {picsData.steamKit2?.isReady ? ' ' + t('initialization.depotInit.steamKitReady') : ''}
           </p>
+          {picsData.jsonFile?.stageKey && (
+            <p className="mt-1 text-themed-warning">{t(picsData.jsonFile.stageKey)}</p>
+          )}
         </div>
       )}
 

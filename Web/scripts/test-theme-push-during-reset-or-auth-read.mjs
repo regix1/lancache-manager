@@ -92,3 +92,51 @@ test('a theme pushed while a reset or the sign-in read is out stays on screen', 
     delete globalThis.__preferencesRead;
   }
 });
+
+test('a theme pushed while a reset downloads the theme its row names stays on screen', async () => {
+  try {
+    await withBrowserGlobals(async () => {
+      globalThis.document = {
+        documentElement: { setAttribute: () => undefined },
+        getElementById: () => null
+      };
+      const wrong = [];
+      for (const pushed of [NEWER, 'dark-default']) {
+        const page = await themePage({
+          './preferences.service': PREFERENCES_SERVICE,
+          '@utils/constants': CONSTANTS
+        });
+        globalThis.__preferencesRead = deferred();
+        const browserWindow = new EventTarget();
+        globalThis.window = browserWindow;
+        page.themeService.setupPreferenceListeners();
+        page.themeService.currentTheme = customTheme('custom-saved');
+        await quietConsole(async () => {
+          browserWindow.dispatchEvent(new CustomEvent('preferences-reset', { detail: null }));
+          await turns(2);
+          globalThis.__preferencesRead.resolve({ selectedTheme: OLDER });
+          await turns(4);
+          browserWindow.dispatchEvent(
+            new CustomEvent('preference-changed', {
+              detail: { key: 'selectedTheme', value: pushed }
+            })
+          );
+          await turns(2);
+          page.answerFetch(NEWER, 200);
+          await turns(6);
+          page.answerFetch(OLDER, 200);
+          await turns(6);
+        });
+        const onScreen = page.themeService.getCurrentThemeId();
+        if (onScreen !== pushed) {
+          wrong.push(
+            `reset pushing ${pushed}: ${onScreen} is on screen while the pushed choice is ${pushed}`
+          );
+        }
+      }
+      assert.deepEqual(wrong, [], wrong.join('\n'));
+    });
+  } finally {
+    delete globalThis.__preferencesRead;
+  }
+});

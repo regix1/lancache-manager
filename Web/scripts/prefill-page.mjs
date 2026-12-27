@@ -127,6 +127,20 @@ export const runningRun = () => ({
   historyIncomplete: false
 });
 
+export const prefillRun = (
+  snapshotOverrides = {},
+  progressOverrides = undefined,
+  overrides = {}
+) => {
+  const base = runningRun();
+  return {
+    ...base,
+    ...overrides,
+    snapshot: { ...base.snapshot, ...snapshotOverrides },
+    ...(progressOverrides !== undefined ? { progress: progressOverrides } : {})
+  };
+};
+
 export const runningSession = () => ({
   ...sessionNamed(SESSION_ID, 'Active'),
   userId: 'admin',

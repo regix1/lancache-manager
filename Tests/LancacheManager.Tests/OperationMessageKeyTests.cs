@@ -80,9 +80,9 @@ public sealed class OperationMessageKeyTests
         Assert.Equal("Failed to start log processing for 'default'", operation.ErrorDetail);
     }
 
-    // A decline ends skipped on its own key, never on the exception's text.
+    // A cache-reading scan declined at promotion ends skipped on the waits key, never on the exception's text.
     [Fact]
-    public async Task ADeclineAtPromotionEndsSkippedOnItsKeyAsync()
+    public async Task AScanDeclineAtPromotionUsesWaitsKeyAsync()
     {
         var harness = new OperationWaitlistCancelDuringPromotionTests.PromotionHarness();
         var waitingRun = await harness.EnqueueBehindCacheClearAsync(
@@ -96,7 +96,7 @@ public sealed class OperationMessageKeyTests
 
         var operation = await ended.WaitAsync(TimeSpan.FromSeconds(2));
         Assert.Equal(OperationStatus.Skipped, operation.Status);
-        Assert.Equal("errors.unmappedRemoval.trackerNotReported", operation.Message);
+        Assert.Equal("management.sections.data.runEvictionScanWaitsForDownload", operation.Message);
     }
 
     private static UnifiedOperationTracker CreateTracker()

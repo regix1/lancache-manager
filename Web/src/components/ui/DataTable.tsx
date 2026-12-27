@@ -76,26 +76,44 @@ const ResizeHandle: React.FC<{
   onDoubleClick: (e: React.MouseEvent) => void;
   onKeyDown: (e: React.KeyboardEvent<HTMLDivElement>) => void;
   onFocus: (e: React.FocusEvent<HTMLDivElement>) => void;
-}> = ({ label, width, minWidth, onMouseDown, onDoubleClick, onKeyDown, onFocus }) => (
-  <div
-    className="data-table-resize-handle"
-    role="separator"
-    aria-orientation="vertical"
-    aria-label={label}
-    aria-valuenow={Math.round(width)}
-    aria-valuemin={minWidth}
-    tabIndex={0}
-    onMouseDown={onMouseDown}
-    onDoubleClick={onDoubleClick}
-    onKeyDown={onKeyDown}
-    onFocus={onFocus}
-  >
-    {/* Subtle divider - always visible */}
-    <div className="data-table-resize-line" />
-    {/* Brighter line on hover */}
-    <div className="data-table-resize-line-hover" />
-  </div>
-);
+}> = ({ label, width, minWidth, onMouseDown, onDoubleClick, onKeyDown, onFocus }) => {
+  const handleRef = useRef<HTMLDivElement>(null);
+  const [measuredWidth, setMeasuredWidth] = useState<number | null>(null);
+
+  useLayoutEffect(() => {
+    const cell = handleRef.current?.parentElement;
+    if (!cell) return;
+    const measure = () => {
+      setMeasuredWidth(Math.round(cell.getBoundingClientRect().width));
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(cell);
+    return () => observer.disconnect();
+  }, []);
+
+  return (
+    <div
+      ref={handleRef}
+      className="data-table-resize-handle"
+      role="separator"
+      aria-orientation="vertical"
+      aria-label={label}
+      aria-valuenow={measuredWidth ?? Math.round(width)}
+      aria-valuemin={minWidth}
+      tabIndex={0}
+      onMouseDown={onMouseDown}
+      onDoubleClick={onDoubleClick}
+      onKeyDown={onKeyDown}
+      onFocus={onFocus}
+    >
+      {/* Subtle divider - always visible */}
+      <div className="data-table-resize-line" />
+      {/* Brighter line on hover */}
+      <div className="data-table-resize-line-hover" />
+    </div>
+  );
+};
 
 // --- Helpers ---
 
@@ -324,7 +342,10 @@ function DataTableInner<T>(
       e.stopPropagation();
 
       const startX = e.clientX;
-      const startWidth = columnWidths[columnKey] || 150;
+      const cell = e.currentTarget.parentElement;
+      const startWidth = cell
+        ? Math.round(cell.getBoundingClientRect().width)
+        : columnWidths[columnKey] || 150;
       const col = columns.find((c: DataTableColumn<T>) => c.key === columnKey);
       const minWidth = col?.minWidth ?? RESIZE_MIN_WIDTH_DEFAULT;
 

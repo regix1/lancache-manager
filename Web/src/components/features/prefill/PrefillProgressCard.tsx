@@ -62,10 +62,14 @@ export function PrefillProgressCard({
   const appPercent = Math.min(100, Math.max(0, progress.percentComplete));
 
   const expectedAppCount = progress.totalApps ?? 0;
-  // PROCESSED (not "completed"): includes failed apps so the monotonic overall bar advances past
-  // every app the job has finished with — success OR failure.
+  // PROCESSED (not "completed"): includes failed, skipped, and canceled apps so the monotonic
+  // overall bar advances past every app the job has finished with.
   const processedApps =
-    (progress.updatedApps ?? 0) + (progress.alreadyUpToDate ?? 0) + (progress.failedApps ?? 0);
+    (progress.updatedApps ?? 0) +
+    (progress.alreadyUpToDate ?? 0) +
+    (progress.failedApps ?? 0) +
+    (progress.skippedApps ?? 0) +
+    (progress.canceledApps ?? 0);
   const showOverall = expectedAppCount > 1;
   const overallPercent =
     expectedAppCount > 0
@@ -181,7 +185,7 @@ export function PrefillProgressCard({
                 color="secondary"
                 disabled={disabled}
                 onClick={() => completionContext.dismissRunCompletion(run)}
-                aria-label={`${t('common.dismiss')}: ${name}`}
+                aria-label={t('prefill.runs.dismiss', { name })}
               >
                 {t('common.dismiss')}
               </Button>

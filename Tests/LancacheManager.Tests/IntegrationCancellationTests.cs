@@ -463,7 +463,7 @@ public sealed class IntegrationCancellationTests
         var ending = service.GetAuthStatus(fixture.Owner, start.AttemptId).LoginEnding;
         Assert.NotNull(ending);
         Assert.Equal(OperationStatus.Canceled, ending.Status);
-        Assert.Equal("errors.integration.attemptExpired", ending.StageKey);
+        Assert.Equal("errors.integration.signInCanceled", ending.StageKey);
     }
 
     [Fact]
@@ -488,7 +488,7 @@ public sealed class IntegrationCancellationTests
         var ending = service.GetAuthStatus(fixture.Owner, start.AttemptId).LoginEnding;
         Assert.NotNull(ending);
         Assert.Equal(OperationStatus.Canceled, ending.Status);
-        Assert.Equal("errors.integration.attemptExpired", ending.StageKey);
+        Assert.Equal("errors.integration.signInCanceled", ending.StageKey);
         Assert.Contains(((Notifications)(object)notifications).Sent, sent =>
             sent.EventName == SignalREvents.IntegrationLoginEnded
             && sent.Payload is SignalRNotifications.IntegrationLoginEnded ended && ended.AttemptId == start.AttemptId);

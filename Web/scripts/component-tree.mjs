@@ -71,6 +71,10 @@ export const inert = (name) => {
 /** Draws its children in a plain `div`, for a frame or box whose own markup a test does not read. */
 export const passThrough = ({ children }) => React.createElement('div', null, children);
 
+/** Draws its children in a fragment, leaving no wrapper element in the markup. */
+export const fragmentPassThrough = ({ children }) =>
+  React.createElement(React.Fragment, null, children);
+
 /** The shipped `ModalScrollLayout`, its scrollbar drawn by `passThrough`: the content, then the row. */
 export const ModalScrollLayout = make(
   'src/components/ui/ModalScrollLayout.tsx',
@@ -155,6 +159,9 @@ const ERROR_BLOCK = 'src/components/ui/ErrorBlock.tsx';
 /** The shipped `useRetry` on `hooks`. */
 export const retryOn = (hooks) => make('src/hooks/useRetry.ts', 'useRetry', hooks);
 
+/** The shipped `useNewestRead` on `hooks`. */
+export const newestReadOn = (hooks) => make('src/hooks/useNewestRead.ts', 'useNewestRead', hooks);
+
 /**
  * The shipped error block on `hooks`, with the connection never lost. `bindings` give the stand-ins
  * a test finds by identity (its `Button`) and any other import it runs for real.
@@ -180,6 +187,10 @@ export const modalTitled = (tree, titlePart) =>
   elementsIn(tree).find(
     (el) => el.type?.name === 'ConfirmationModal' && String(el.props.title).includes(titlePart)
   );
+
+/** The props of the drawn `SaveBar`, or undefined. */
+export const saveBar = (SaveBar, tree) =>
+  elementsIn(tree).find((element) => element.type === SaveBar)?.props;
 
 /** The app file an import names, relative to `Web/`, or null for a package. */
 export const appFile = (from, importer) => {

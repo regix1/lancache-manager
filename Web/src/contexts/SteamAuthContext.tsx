@@ -3,6 +3,7 @@ import ApiService from '@services/api.service';
 import { useSignalR } from '@contexts/SignalRContext/useSignalR';
 import { useAuth } from '@contexts/useAuth';
 import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
+import { useNewestRead } from '@hooks/useNewestRead';
 import { getErrorMessage } from '@utils/error';
 import type { SteamAutoLogoutEvent, SteamSessionErrorEvent } from '@contexts/SignalRContext/types';
 import { SteamAuthContext, type SteamAuthMode } from './SteamAuthContext.types';
@@ -42,7 +43,7 @@ export const SteamAuthProvider: React.FC<SteamAuthProviderProps> = ({ children }
   const [revision, setRevision] = useState(0);
   const [error, setError] = useState<string | null>(null);
 
-  const fetchSteamAuth = useCallback(async () => {
+  const readSteamAuth = useCallback(async () => {
     if (authLoading || !isAdmin || identityRef.current !== identity) return;
     const request = ++requestRef.current;
     const current = () => identityRef.current === identity && requestRef.current === request;
@@ -88,9 +89,7 @@ export const SteamAuthProvider: React.FC<SteamAuthProviderProps> = ({ children }
     }
   }, [identity, isAdmin, authLoading]);
 
-  const refreshSteamAuth = async () => {
-    await fetchSteamAuth();
-  };
+  const { read: fetchSteamAuth, forget: forgetSteamAuthRead } = useNewestRead(readSteamAuth);
 
   // Listen for SteamAutoLogout SignalR events (admin-only)
   useEffect(() => {
@@ -150,6 +149,7 @@ export const SteamAuthProvider: React.FC<SteamAuthProviderProps> = ({ children }
   // Initial fetch - only for admin users (guests don't need Steam auth status)
   useEffect(() => {
     requestRef.current += 1;
+    forgetSteamAuthRead();
     setAccess(null);
     setStatusIdentity(null);
     setSteamAuthMode('anonymous');
@@ -164,7 +164,7 @@ export const SteamAuthProvider: React.FC<SteamAuthProviderProps> = ({ children }
     return () => {
       requestRef.current += 1;
     };
-  }, [authLoading, isAdmin, fetchSteamAuth]);
+  }, [authLoading, isAdmin, fetchSteamAuth, forgetSteamAuthRead]);
 
   // SteamAutoLogout, SteamSessionError and IntegrationLoginEnded move this state, and none is
   // delivered while the socket is down, so a session dropped server-side would keep offering Steam
@@ -186,7 +186,7 @@ export const SteamAuthProvider: React.FC<SteamAuthProviderProps> = ({ children }
         isLoading: authLoading || (isAdmin && (statusIdentity !== identity || isLoading)),
         revision,
         error: statusIdentity === identity && isAdmin && !authLoading ? error : null,
-        refreshSteamAuth,
+        refreshSteamAuth: fetchSteamAuth,
         setSteamAuthMode,
         setUsername
       }}

@@ -3,7 +3,7 @@ import test from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
-import { hookStore, turns } from './component-hooks.mjs';
+import { heldReads, hookStore, turns } from './component-hooks.mjs';
 import { elementsIn, withStubs } from './component-tree.mjs';
 import { changeFailure, failedWith, isUnansweredError } from './failure-attempt.mjs';
 import {
@@ -291,19 +291,9 @@ test('a failed session list load fills the section box and raises no popup', asy
   assert.deepEqual(popups, [], 'the section box is the one place a failed load is shown');
 });
 
-// A read the test answers by hand, so an older request can be settled after a newer one.
-const heldReads = () => {
-  const reads = [];
-  const request = () =>
-    new Promise((resolve, reject) => {
-      reads.push({ resolve, reject });
-    });
-  return { reads, request };
-};
-
 test('an older session list read that lands last never replaces the newer page', async () => {
   const sessionErrors = [];
-  const { reads, request } = heldReads();
+  const { reads, start: request } = heldReads();
   const { load, state } = loadSessionsWith({
     sessionsRequest: request,
     historyRequest: async () => [],
@@ -324,7 +314,7 @@ test('an older session list read that lands last never replaces the newer page',
 
   const failing = heldReads();
   const second = loadSessionsWith({
-    sessionsRequest: failing.request,
+    sessionsRequest: failing.start,
     historyRequest: async () => [],
     history: {},
     popups: [],
@@ -348,7 +338,7 @@ test('live session events during a list read survive its answer', async () => {
   const active = heldReads();
   const { load, state, push } = loadSessionsWith({
     sessionsRequest: async () => ({ sessions: [], totalCount: 0 }),
-    activeRequest: active.request,
+    activeRequest: active.start,
     historyRequest: async () => [],
     history: {},
     popups: [],
@@ -390,9 +380,9 @@ const listsBeforeAGuestStarts = async () => {
   const { load, state, push } = loadSessionsWith({
     sessionsRequest: (...args) => {
       sent.push(args);
-      return listed.request();
+      return listed.start();
     },
-    activeRequest: active.request,
+    activeRequest: active.start,
     historyRequest: async () => [],
     history: {},
     popups: [],
@@ -439,7 +429,7 @@ test('an older load whose history prefetch lands last never replaces the newer h
   const history = heldReads();
   const { load, state } = loadSessionsWith({
     sessionsRequest: async () => ({ sessions: [{ sessionId: 'session-s' }], totalCount: 1 }),
-    historyRequest: history.request,
+    historyRequest: history.start,
     history: {},
     popups: [],
     sessionErrors: []
@@ -521,7 +511,7 @@ test('a section header shows no count until its list has been read once', () => 
 
 test('an older bans read that fails after a newer one succeeded shows no error', async () => {
   const state = { bans: [], errors: [], loading: [], loaded: [] };
-  const { reads, request } = heldReads();
+  const { reads, start: request } = heldReads();
   const loadBans = bindLifted(liftHookCallback(path, 'useCallback', 'getPrefillBans'), {
     mockMode: false,
     bansRequestRef: { current: 0 },
@@ -552,7 +542,7 @@ test('an older bans read that fails after a newer one succeeded shows no error',
 
 test('an older persistent containers read that fails after a newer one succeeded shows no error', async () => {
   const state = { containers: [], errors: [], loading: [] };
-  const { reads, request } = heldReads();
+  const { reads, start: request } = heldReads();
   const loadPersistentContainers = bindLifted(
     liftHookCallback(path, 'useCallback', 'getPersistentPrefillContainers'),
     {
@@ -636,7 +626,7 @@ test('a failed history expand raises one popup and closes the row so the next ex
 test('a failure after a full reload read the session is reported again', async () => {
   const world = historyWorld();
   const held = heldReads();
-  const events = eventReader(world, held.request);
+  const events = eventReader(world, held.start);
 
   events.emit('a');
   held.reads[0].reject(new Error('first event read failed'));
@@ -662,8 +652,8 @@ test('a failure after a full reload read the session is reported again', async (
 test('an expanded row keeps its loading mark until the newest read of the session answers', async () => {
   const world = historyWorld();
   const held = heldReads();
-  const expand = expandReader(world, held.request)('a');
-  const events = eventReader(world, held.request);
+  const expand = expandReader(world, held.start)('a');
+  const events = eventReader(world, held.start);
 
   events.emit('a');
   held.reads[0].reject(new Error('expand read failed'));
@@ -679,8 +669,8 @@ test('an expanded row keeps its loading mark until the newest read of the sessio
 test('an expand read that succeeded is kept when the newer event read fails', async () => {
   const world = historyWorld();
   const held = heldReads();
-  const expand = expandReader(world, held.request)('a');
-  const events = eventReader(world, held.request);
+  const expand = expandReader(world, held.start)('a');
+  const events = eventReader(world, held.start);
 
   events.emit('a');
   held.reads[0].resolve([{ appName: 'expand answer' }]);
@@ -696,8 +686,8 @@ test('an expand read that succeeded is kept when the newer event read fails', as
 test('an older read that lands after the newer answer never replaces it', async () => {
   const world = historyWorld();
   const held = heldReads();
-  const expand = expandReader(world, held.request)('a');
-  const events = eventReader(world, held.request);
+  const expand = expandReader(world, held.start)('a');
+  const events = eventReader(world, held.start);
 
   events.emit('a');
   held.reads[1].resolve([{ appName: 'newer answer' }]);
@@ -711,7 +701,7 @@ test('an older read that lands after the newer answer never replaces it', async 
 test('a history read still open when the section closes stores nothing', async () => {
   const world = historyWorld();
   const held = heldReads();
-  const expand = expandReader(world, held.request)('a');
+  const expand = expandReader(world, held.start)('a');
 
   world.bindings.newestHistoryReadRef.current.clear();
   held.reads[0].resolve([{ appName: 'late answer' }]);
@@ -735,7 +725,7 @@ const errorStaysUntilAnswered = async ({ reads, errors, read, answer }) => {
 
 test('the sessions list keeps its error until the next read answers', async () => {
   const errors = [];
-  const { reads, request } = heldReads();
+  const { reads, start: request } = heldReads();
   const { load } = loadSessionsWith({
     sessionsRequest: request,
     historyRequest: async () => [],
@@ -753,7 +743,7 @@ test('the sessions list keeps its error until the next read answers', async () =
 
 test('the bans list keeps its error until the next read answers', async () => {
   const errors = [];
-  const { reads, request } = heldReads();
+  const { reads, start: request } = heldReads();
   const loadBans = bindLifted(liftHookCallback(path, 'useCallback', 'getPrefillBans'), {
     mockMode: false,
     bansRequestRef: { current: 0 },
@@ -774,7 +764,7 @@ test('the bans list keeps its error until the next read answers', async () => {
 
 test('the persistent containers list keeps its error until the next read answers', async () => {
   const errors = [];
-  const { reads, request } = heldReads();
+  const { reads, start: request } = heldReads();
   const loadPersistentContainers = bindLifted(
     liftHookCallback(path, 'useCallback', 'getPersistentPrefillContainers'),
     {
@@ -1038,11 +1028,13 @@ const sectionBody = (titleKey, bindings) => {
 };
 
 // Every list failed and nothing was ever read. `ErrorBlock` is whatever the box renders.
-const failedWithNoRows = (ErrorBlock) => ({
+const failedWithNoRows = (ErrorBlock, connectionLost = false) => ({
   ErrorBlock,
+  EmptyState: ({ variant, title }) => React.createElement('div', { 'data-empty': variant }, title),
   HeldHeight: ({ children }) => React.createElement('div', { className: 'held' }, children),
   LoadingState: () => null,
   t: (key) => key,
+  connectionLost,
   loadingSessions: false,
   hasLoadedSessions: true,
   sessionsError: 'reason: server down',
@@ -1070,7 +1062,7 @@ test('under the connection banner a failed list with no rows keeps only its room
   // ErrorBlock renders nothing while the connection banner is up.
   const bodies = failedWithNoRows(function ErrorBlock() {
     return null;
-  });
+  }, true);
 
   const room = '<div class="held"></div>';
   assert.equal(sectionBody('management.prefillSessions.liveSessions', bodies), room);
@@ -1083,14 +1075,14 @@ test('under the connection banner a failed list with no rows keeps only its room
   );
 });
 
-test('while Live Sessions shows the failure, History keeps its room and draws no second box', () => {
+test('while Live Sessions shows the failure, History keeps its room and shows the muted sentence with no second box', () => {
   const bodies = failedWithNoRows(function ErrorBlock() {
     return React.createElement('div', { role: 'alert' });
   });
 
   assert.equal(
     sectionBody('management.prefillSessions.sessionHistory', bodies),
-    '<div class="prefill-history-filters"></div><div class="held"></div>'
+    '<div class="prefill-history-filters"></div><div class="held"><div data-empty="text">management.prefillSessions.errors.loadHistory</div></div>'
   );
   assert.equal(
     sectionBody('management.prefillSessions.liveSessions', bodies),

@@ -2,7 +2,14 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import React from 'react';
 import { eventHub, hookStore, quietConsole, turn, turns } from './component-hooks.mjs';
-import { elementsIn, inert, ofType, textsIn, withStubs } from './component-tree.mjs';
+import {
+  elementsIn,
+  inert,
+  ofType,
+  saveBar as readSaveBar,
+  textsIn,
+  withStubs
+} from './component-tree.mjs';
 import { createDialogHarness } from './count-dialog-harness.mjs';
 import { guestPane, guestProps } from './guest-pane.mjs';
 import { startWizard } from './log-processing-step.mjs';
@@ -11,6 +18,7 @@ import {
   PREFILL_SERVICES,
   guestSession,
   mountSessionPreferencesPane,
+  rowFor,
   storedRow
 } from './session-preferences-pane.mjs';
 import { cancelWithoutAnswer, flush, openPage } from './status-check-cancel.mjs';
@@ -396,16 +404,12 @@ test('session preferences do not call a save without an answer failed, and its t
 
     const controls = {
       dropdownFor: (label) => {
-        const row = elementsIn(pane.view()).find(
-          (element) => element.type === pane.PaneSettingRow && element.props.label === label
-        );
+        const row = rowFor(pane.PaneSettingRow, pane.view(), label);
         assert.ok(row, `${item.name}: missing row ${label}`);
         return elementsIn(row).find((element) => element.type === pane.EnhancedDropdown);
       },
       toggleFor: (label) => {
-        const row = elementsIn(pane.view()).find(
-          (element) => element.type === pane.PaneSettingRow && element.props.label === label
-        );
+        const row = rowFor(pane.PaneSettingRow, pane.view(), label);
         assert.ok(row, `${item.name}: missing row ${label}`);
         return elementsIn(row).find((element) => element.type === pane.ToggleSwitch);
       },
@@ -422,13 +426,13 @@ test('session preferences do not call a save without an answer failed, and its t
 
     item.edit(pane, controls);
     await pane.settle();
-    const saveBar = elementsIn(pane.view()).find((element) => element.type === pane.SaveBar);
+    const saveBar = readSaveBar(pane.SaveBar, pane.view());
     assert.ok(saveBar, `${item.name}: missing SaveBar`);
-    saveBar.props.onSave();
+    saveBar.onSave();
     await pane.settle();
 
-    const failedBar = elementsIn(pane.view()).find((element) => element.type === pane.SaveBar);
-    const failure = failedBar?.props.failure ?? null;
+    const failedBar = readSaveBar(pane.SaveBar, pane.view());
+    const failure = failedBar?.failure ?? null;
     const text = failure ? failureAlertText(failure) : null;
     if (failure?.props.title !== undefined || text !== NO_ANSWER) {
       problems.push(
@@ -437,8 +441,8 @@ test('session preferences do not call a save without an answer failed, and its t
     }
 
     await item.push(pane, server, pane.hub, session);
-    const settledBar = elementsIn(pane.view()).find((element) => element.type === pane.SaveBar);
-    if (settledBar?.props.failure !== null) {
+    const settledBar = readSaveBar(pane.SaveBar, pane.view());
+    if (settledBar?.failure !== null) {
       problems.push(`${item.name}: failure alert stayed visible after the stored value arrived`);
     }
   }
@@ -479,14 +483,11 @@ test('guest access settings name a refused setting, do not call one without an a
     });
     const draw = () => {
       const tree = store.draw(() => Pane(props));
-      const row = (label) =>
-        elementsIn(tree).find(
-          (element) => element.type === PaneSettingRow && element.props.label === label
-        );
-      const saveBar = elementsIn(tree).find((element) => element.type === SaveBar);
+      const row = (label) => rowFor(PaneSettingRow, tree, label);
+      const saveBar = readSaveBar(SaveBar, tree);
       const failure =
-        React.isValidElement(saveBar?.props.failure) && saveBar.props.failure.type === Alert
-          ? saveBar.props.failure
+        React.isValidElement(saveBar?.failure) && saveBar.failure.type === Alert
+          ? saveBar.failure
           : null;
       const serviceRow = (displayName) =>
         elementsIn(tree).find(
@@ -498,7 +499,7 @@ test('guest access settings name a refused setting, do not call one without an a
         tree,
         row,
         serviceRow,
-        save: saveBar?.props,
+        save: saveBar,
         failure: failure ? { title: failure.props.title, text: failureAlertText(failure) } : null
       };
     };

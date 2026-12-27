@@ -25,7 +25,7 @@ public sealed class ThemeConcurrentSaveTests : IDisposable
 
         Assert.Equal(Second, current.Content);
         Assert.Equal(await ReadVersionAsync("mine"), current.Version);
-        Assert.Equal(Second, await File.ReadAllTextAsync(PathOf("mine.toml")));
+        Assert.Equal(Second, await File.ReadAllTextAsync(_themes.PathOf("mine.toml")));
     }
 
     [Fact]
@@ -40,7 +40,7 @@ public sealed class ThemeConcurrentSaveTests : IDisposable
 
         (string Text, ActionResult Result) winner = Assert.Single(answers, item => item.Result is OkObjectResult);
         Assert.Single(answers, item => item.Result is ConflictObjectResult);
-        Assert.Equal(winner.Text, await File.ReadAllTextAsync(PathOf("mine.toml")));
+        Assert.Equal(winner.Text, await File.ReadAllTextAsync(_themes.PathOf("mine.toml")));
     }
 
     [Fact]
@@ -52,7 +52,7 @@ public sealed class ThemeConcurrentSaveTests : IDisposable
         ThemeUploadResponse response = Assert.IsType<ThemeUploadResponse>(saved.Value);
         Assert.IsType<OkObjectResult>(await UploadAsync("mine.toml", Third, response.Version));
 
-        Assert.Equal(Third, await File.ReadAllTextAsync(PathOf("mine.toml")));
+        Assert.Equal(Third, await File.ReadAllTextAsync(_themes.PathOf("mine.toml")));
     }
 
     [Theory]
@@ -65,8 +65,8 @@ public sealed class ThemeConcurrentSaveTests : IDisposable
 
         Assert.Equal(id, ThemeIdOf(await UploadAsync($"{id}.toml", Second, read)));
 
-        Assert.Equal([PathOf($"{id}.toml")], Directory.GetFiles(_themes.ThemesDirectory));
-        Assert.Equal(Second, await File.ReadAllTextAsync(PathOf($"{id}.toml")));
+        Assert.Equal([_themes.PathOf($"{id}.toml")], Directory.GetFiles(_themes.ThemesDirectory));
+        Assert.Equal(Second, await File.ReadAllTextAsync(_themes.PathOf($"{id}.toml")));
     }
 
     [Theory]
@@ -97,38 +97,38 @@ public sealed class ThemeConcurrentSaveTests : IDisposable
         ConflictObjectResult refused = Assert.IsType<ConflictObjectResult>(await UploadAsync("mine.toml", First + "\nauthor = \"B\"", createOnly: true));
 
         Assert.Equal("errors.themes.nameTaken", Assert.IsType<ErrorResponse>(refused.Value).StageKey);
-        Assert.Equal([PathOf("mine.toml")], Directory.GetFiles(_themes.ThemesDirectory));
-        Assert.Equal(First, await File.ReadAllTextAsync(PathOf("mine.toml")));
+        Assert.Equal([_themes.PathOf("mine.toml")], Directory.GetFiles(_themes.ThemesDirectory));
+        Assert.Equal(First, await File.ReadAllTextAsync(_themes.PathOf("mine.toml")));
     }
 
     [Fact]
     public async Task AFailedWriteLeavesTheStoredThemeAsItWasAsync()
     {
         string read = await StoredFirstAsync();
-        string blocked = PathOf("mine.toml.tmp");
+        string blocked = _themes.PathOf("mine.toml.tmp");
         Directory.CreateDirectory(blocked);
 
         await Record.ExceptionAsync(() => UploadAsync("mine.toml", Second, read));
 
-        Assert.Equal(First, await File.ReadAllTextAsync(PathOf("mine.toml")));
+        Assert.Equal(First, await File.ReadAllTextAsync(_themes.PathOf("mine.toml")));
 
         Directory.Delete(blocked);
         await File.WriteAllTextAsync(blocked, "half");
         OkObjectResult listed = Assert.IsType<OkObjectResult>((await Controller().GetThemesAsync()).Result);
         Assert.Equal("mine", Assert.Single(Assert.IsType<List<ThemeInfo>>(listed.Value)).Id);
         Assert.IsType<OkObjectResult>(await UploadAsync("mine.toml", Second, read));
-        Assert.Equal(Second, await File.ReadAllTextAsync(PathOf("mine.toml")));
+        Assert.Equal(Second, await File.ReadAllTextAsync(_themes.PathOf("mine.toml")));
         Assert.False(File.Exists(blocked));
     }
 
     [Fact]
     public async Task AFailedWriteOfAJsonThemeLeavesNoThemeAsync()
     {
-        Directory.CreateDirectory(PathOf("mine.json.tmp"));
+        Directory.CreateDirectory(_themes.PathOf("mine.json.tmp"));
 
         await Record.ExceptionAsync(() => UploadAsync("mine.json", """{"name":"Mine","colors":{}}"""));
 
-        Assert.False(File.Exists(PathOf("mine.json")));
+        Assert.False(File.Exists(_themes.PathOf("mine.json")));
     }
 
     [Fact]
@@ -140,12 +140,12 @@ public sealed class ThemeConcurrentSaveTests : IDisposable
 
         Assert.Equal("-----1", ThemeIdOf(await UploadAsync("----.toml", forest, createOnly: true)));
         Assert.Equal("-----1", ThemeIdOf(await UploadAsync("----.toml", forest, createOnly: true)));
-        Assert.Equal(blue, await File.ReadAllTextAsync(PathOf("----.toml")));
+        Assert.Equal(blue, await File.ReadAllTextAsync(_themes.PathOf("----.toml")));
 
         // The name stays taken when the theme that had the shared id first is gone.
-        File.Delete(PathOf("----.toml"));
+        File.Delete(_themes.PathOf("----.toml"));
         Assert.IsType<ConflictObjectResult>(await UploadAsync("----.toml", forest + "\nauthor = \"B\"", createOnly: true));
-        Assert.Equal([PathOf("-----1.toml")], Directory.GetFiles(_themes.ThemesDirectory));
+        Assert.Equal([_themes.PathOf("-----1.toml")], Directory.GetFiles(_themes.ThemesDirectory));
     }
 
     [Fact]
@@ -156,7 +156,7 @@ public sealed class ThemeConcurrentSaveTests : IDisposable
 
         Assert.Equal("mine", ThemeIdOf(await UploadAsync("mine.toml", First, createOnly: true)));
 
-        Assert.Equal(json, await File.ReadAllTextAsync(PathOf("mine.json")));
+        Assert.Equal(json, await File.ReadAllTextAsync(_themes.PathOf("mine.json")));
     }
 
     [Fact]
@@ -203,7 +203,7 @@ public sealed class ThemeConcurrentSaveTests : IDisposable
 
         Assert.IsType<ConflictObjectResult>(await UploadAsync("mine.toml", uploaded, createOnly: true, keepId: keepId));
 
-        Assert.Equal(stored, await File.ReadAllTextAsync(PathOf("mine.toml")));
+        Assert.Equal(stored, await File.ReadAllTextAsync(_themes.PathOf("mine.toml")));
     }
 
     [Fact]
@@ -227,7 +227,7 @@ public sealed class ThemeConcurrentSaveTests : IDisposable
         ThemeUploadResponse firstBody = Assert.IsType<ThemeUploadResponse>(first.Value);
         ThemeUploadResponse secondBody = Assert.IsType<ThemeUploadResponse>(second.Value);
         Assert.Equal(firstBody.Version, secondBody.Version);
-        Assert.Equal([PathOf("mine.toml")], Directory.GetFiles(_themes.ThemesDirectory));
+        Assert.Equal([_themes.PathOf("mine.toml")], Directory.GetFiles(_themes.ThemesDirectory));
     }
 
     [Theory]
@@ -254,7 +254,7 @@ public sealed class ThemeConcurrentSaveTests : IDisposable
         OkObjectResult listed = Assert.IsType<OkObjectResult>((await Controller().GetThemesAsync()).Result);
 
         Assert.Equal("high-contrast", Assert.Single(Assert.IsType<List<ThemeInfo>>(listed.Value)).Id);
-        Assert.Equal(First, await File.ReadAllTextAsync(PathOf("high-contrast.toml")));
+        Assert.Equal(First, await File.ReadAllTextAsync(_themes.PathOf("high-contrast.toml")));
     }
 
     [Fact]
@@ -264,12 +264,10 @@ public sealed class ThemeConcurrentSaveTests : IDisposable
 
         Assert.IsType<OkObjectResult>(await UploadAsync("mine.toml", Second));
 
-        Assert.Equal(Second, await File.ReadAllTextAsync(PathOf("mine.toml")));
+        Assert.Equal(Second, await File.ReadAllTextAsync(_themes.PathOf("mine.toml")));
     }
 
     public void Dispose() => _themes.Dispose();
-
-    private string PathOf(string file) => Path.Combine(_themes.ThemesDirectory, file);
 
     private ThemeController Controller(TestDbContextFactory? contexts = null)
     {
@@ -281,7 +279,7 @@ public sealed class ThemeConcurrentSaveTests : IDisposable
     private async Task StoreAsync(string file, string text)
     {
         Directory.CreateDirectory(_themes.ThemesDirectory);
-        await File.WriteAllTextAsync(PathOf(file), text);
+        await File.WriteAllTextAsync(_themes.PathOf(file), text);
     }
 
     private async Task<string> StoredFirstAsync()

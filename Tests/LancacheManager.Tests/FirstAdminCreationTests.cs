@@ -370,7 +370,7 @@ public sealed class FirstAdminCreationTests : IDisposable
     {
         await using SignInModeScene scene = await SignInModeScene.SignedInInstallationAsync();
         AccountClaimWindow window = scene.App.GetRequiredService<AccountClaimWindow>();
-        DateTime soon = DateTime.UtcNow.AddMinutes(5);
+        long soon = TimeProvider.System.GetTimestamp() + 5 * 60 * TimeProvider.System.TimestampFrequency;
         Deadline().SetValue(window, soon);
 
         ActionResult<AccessSetupResponse> saved = await scene.Controller<AccessController>(null).SetUpAsync(
@@ -379,6 +379,85 @@ public sealed class FirstAdminCreationTests : IDisposable
         Assert.IsType<OkObjectResult>(saved.Result);
         Assert.Equal(AccountMode.Password, scene.Access.GetMode());
         Assert.Equal(soon, Deadline().GetValue(window));
+    }
+
+    /// <summary>
+    /// A clock stepped back after the window was closed must not reopen account creation or recovery.
+    /// </summary>
+    [Fact]
+    public async Task ExpiredWindowDoesNotReopenWhenClockStepsBackAsync()
+    {
+        await using TestDatabase database = await TestDatabase.CreateAsync();
+        TestClock clock = new(DateTimeOffset.UtcNow);
+        AccountClaimWindow window = new(NullLogger<AccountClaimWindow>.Instance, pathResolver: null, clock);
+        window.Expire();
+        clock.UtcNow = clock.UtcNow.AddHours(-2);
+
+        Assert.False(window.IsOpen);
+        Assert.False(window.IsRecoveryOpen);
+        Assert.False(window.OpenRecovery());
+
+        AccountSetupController controller = NewController(database.Factory, _apiKeyService, window);
+        ActionResult<MessageResponse> result = await controller.CreateFirstAdminAsync(NewRequest("operator", _apiKeyService.GetApiKey()));
+
+        Assert.Equal(StatusCodes.Status403Forbidden, StatusOf(result));
+        Assert.Equal(AccountSetupRefusalResponse.ClaimWindowClosed, StageKeyOf(result));
+
+        await using AppDbContext context = database.Factory.CreateDbContext();
+        Assert.Empty(context.UserAccounts);
+    }
+
+    /// <summary>
+    /// A clock stepped back after the hour elapsed must not reopen account creation or recovery.
+    /// </summary>
+    [Fact]
+    public async Task ElapsedWindowDoesNotReopenWhenClockStepsBackAsync()
+    {
+        await using TestDatabase database = await TestDatabase.CreateAsync();
+        TestClock clock = new(DateTimeOffset.UtcNow);
+        AccountClaimWindow window = new(NullLogger<AccountClaimWindow>.Instance, pathResolver: null, clock);
+        Assert.True(window.OpenRecovery());
+        long initialDeadline = (long)Deadline().GetValue(window)!;
+        Deadline().SetValue(window, initialDeadline - (long)(TimeSpan.FromMinutes(61).TotalSeconds * clock.TimestampFrequency));
+        Assert.False(window.IsOpen);
+        Assert.False(window.IsRecoveryOpen);
+
+        clock.UtcNow = clock.UtcNow.AddHours(-2);
+
+        Assert.False(window.IsOpen);
+        Assert.False(window.IsRecoveryOpen);
+        Assert.False(window.OpenRecovery());
+
+        AccountSetupController controller = NewController(database.Factory, _apiKeyService, window);
+        ActionResult<MessageResponse> result = await controller.CreateFirstAdminAsync(NewRequest("operator", _apiKeyService.GetApiKey()));
+
+        Assert.Equal(StatusCodes.Status403Forbidden, StatusOf(result));
+        Assert.Equal(AccountSetupRefusalResponse.ClaimWindowClosed, StageKeyOf(result));
+
+        await using AppDbContext context = database.Factory.CreateDbContext();
+        Assert.Empty(context.UserAccounts);
+    }
+
+    /// <summary>
+    /// A clock stepped forward right after startup must not lock the owner out of creating the first account.
+    /// </summary>
+    [Fact]
+    public async Task OpenWindowDoesNotCloseWhenClockStepsForwardAsync()
+    {
+        await using TestDatabase database = await TestDatabase.CreateAsync();
+        TestClock clock = new(DateTimeOffset.UtcNow);
+        AccountClaimWindow window = new(NullLogger<AccountClaimWindow>.Instance, pathResolver: null, clock);
+        clock.UtcNow = clock.UtcNow.AddHours(3);
+
+        Assert.True(window.IsOpen);
+
+        AccountSetupController controller = NewController(database.Factory, _apiKeyService, window);
+        ActionResult<MessageResponse> result = await controller.CreateFirstAdminAsync(NewRequest("operator", _apiKeyService.GetApiKey()));
+
+        Assert.Equal(StatusCodes.Status200OK, StatusOf(result));
+
+        await using AppDbContext context = database.Factory.CreateDbContext();
+        Assert.Equal("operator", (await context.UserAccounts.SingleAsync()).Username);
     }
 
     public void Dispose() => Directory.Delete(_root, recursive: true);
@@ -398,11 +477,12 @@ public sealed class FirstAdminCreationTests : IDisposable
     /// Moves the deadline into the past, which is the one thing a test cannot do by waiting: the
     /// window is an hour long and is fixed when the instance is built.
     /// </summary>
-    private static void CloseWindow(AccountClaimWindow window) => Deadline().SetValue(window, DateTime.UtcNow.AddMinutes(-1));
+    private static void CloseWindow(AccountClaimWindow window)
+        => Deadline().SetValue(window, TimeProvider.System.GetTimestamp() - 60 * TimeProvider.System.TimestampFrequency);
 
     private static FieldInfo Deadline()
-        => typeof(AccountClaimWindow).GetField("_closesAtUtc", BindingFlags.NonPublic | BindingFlags.Instance)
-            ?? throw new InvalidOperationException("AccountClaimWindow no longer has a _closesAtUtc field.");
+        => typeof(AccountClaimWindow).GetField("_closesAt", BindingFlags.NonPublic | BindingFlags.Instance)
+            ?? throw new InvalidOperationException("AccountClaimWindow no longer has a _closesAt field.");
 
     private static AccountSetupController NewController(
         IDbContextFactory<AppDbContext> dbContextFactory,

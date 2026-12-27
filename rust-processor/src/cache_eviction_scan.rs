@@ -240,6 +240,9 @@ struct ScanResult {
     /// that could not be read); none of their downloads was marked evicted.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     unchecked_folders: Vec<String>,
+    /// Subset of `unchecked_folders` that existed, had no unreadable subfolder, and held no cache files.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    empty_folders: Vec<String>,
 }
 
 /// What to do after every probe missed but the key set cannot safely prove absence.
@@ -527,6 +530,7 @@ async fn run_scan_and_report(
                 files_on_disk: 0,
                 error: Some(error_detail),
                 unchecked_folders: Vec::new(),
+                empty_folders: Vec::new(),
             };
             let json = serde_json::to_string(&result)?;
             println!("{}", json);
@@ -607,6 +611,7 @@ async fn run_scan(
             files_on_disk: 0,
             error: None,
             unchecked_folders: Vec::new(),
+            empty_folders: Vec::new(),
         });
     }
 
@@ -701,14 +706,17 @@ async fn run_scan(
         .context("eviction scan datasource roots are unavailable")?;
     let normal_files;
     let unchecked_folders;
+    let empty_folders;
     let files_on_disk = if let Some(repair) = repair_index.as_ref() {
         unchecked_folders = Vec::new();
+        empty_folders = Vec::new();
         &repair.files
     } else {
-        let (files, unchecked) =
+        let collected =
             cache_eviction_paths::collect_files_on_disk(&datasources, &mut report_file_count);
-        normal_files = files;
-        unchecked_folders = unchecked;
+        normal_files = collected.files;
+        unchecked_folders = collected.unchecked_folders;
+        empty_folders = collected.empty_folders;
         &normal_files
     };
 
@@ -722,6 +730,7 @@ async fn run_scan(
             files_on_disk: 0,
             error: None,
             unchecked_folders,
+            empty_folders,
         });
     }
 
@@ -746,6 +755,7 @@ async fn run_scan(
             files_on_disk: 0,
             error: None,
             unchecked_folders,
+            empty_folders,
         });
     }
 
@@ -1216,6 +1226,7 @@ async fn run_scan(
         files_on_disk: total_files,
         error: None,
         unchecked_folders,
+        empty_folders,
     })
 }
 
@@ -2860,7 +2871,7 @@ mod tests {
             remove_mode: false,
             slice_sizes: Vec::new(),
         }];
-        let (files, _) = cache_eviction_paths::collect_files_on_disk(&datasources, |_| {});
+        let files = cache_eviction_paths::collect_files_on_disk(&datasources, |_| {}).files;
         let was_cached = cache_eviction_paths::probe_for(&keys, &files).was_cached(0, 500);
         assert!(!was_cached);
         assert_eq!(
@@ -2882,7 +2893,7 @@ mod tests {
             remove_mode: false,
             slice_sizes: Vec::new(),
         }];
-        let (files, _) = cache_eviction_paths::collect_files_on_disk(&datasources, |_| {});
+        let files = cache_eviction_paths::collect_files_on_disk(&datasources, |_| {}).files;
         assert!(cache_eviction_paths::probe_for(&keys, &files).was_cached(1, 0));
         assert!(cache_eviction_paths::probe_for(&keys, &files).was_cached(1, 500));
         assert_eq!(
@@ -2905,7 +2916,7 @@ mod tests {
             remove_mode: false,
             slice_sizes: Vec::new(),
         }];
-        let (files, _) = cache_eviction_paths::collect_files_on_disk(&datasources, |_| {});
+        let files = cache_eviction_paths::collect_files_on_disk(&datasources, |_| {}).files;
         let was_cached = cache_eviction_paths::probe_for(&keys, &files).was_cached(0, 500);
         assert!(was_cached);
         assert!(!cache_eviction_paths::probe_for(&keys, &files).was_cached(0, 0));
@@ -2929,7 +2940,7 @@ mod tests {
             remove_mode: false,
             slice_sizes: Vec::new(),
         }];
-        let (files, _) = cache_eviction_paths::collect_files_on_disk(&datasources, |_| {});
+        let files = cache_eviction_paths::collect_files_on_disk(&datasources, |_| {}).files;
         assert!(!cache_eviction_paths::probe_for(&keys, &files).was_cached(0, 500));
         assert!(cache_eviction_paths::probe_for(&keys, &files).was_cached(3, 500));
     }
@@ -2973,7 +2984,7 @@ mod tests {
         assert_eq!(datasources[0].slice_sizes, vec![ten_mib, cache_utils::DEFAULT_SLICE_SIZE]);
 
         let roots = cache_eviction_paths::DatasourceRoots::from_configs(&datasources);
-        let (files, _) = cache_eviction_paths::collect_files_on_disk(&datasources, |_| {});
+        let files = cache_eviction_paths::collect_files_on_disk(&datasources, |_| {}).files;
         let probe = |datasource: &str| {
             cache_eviction_paths::ProbeKey::new(
                 "steam",
@@ -3062,9 +3073,10 @@ mod tests {
                 slice_sizes: vec![one_mib],
             }];
             let roots = cache_eviction_paths::DatasourceRoots::from_configs(&datasources);
-            let (files, unchecked) =
+            let collected =
                 cache_eviction_paths::collect_files_on_disk(&datasources, |_| {});
-            assert!(unchecked.is_empty(), "scheme {scheme}");
+            let files = collected.files;
+            assert!(collected.unchecked_folders.is_empty(), "scheme {scheme}");
 
             // Same batch: download 1 (slice 0, evicted) and download 2 (slice 500, cached)
             // share one URL and must land in separate pending entries.

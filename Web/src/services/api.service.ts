@@ -418,12 +418,16 @@ async function withSaveLimit<T>(
   const controller = new AbortController();
   for (const source of [signal, AbortSignal.timeout(SAVE_TIMEOUT_MS)]) {
     if (source.aborted) controller.abort(source.reason);
-    source.addEventListener('abort', () => controller.abort(source.reason), { once: true });
+    source.addEventListener('abort', () => controller.abort(source.reason), {
+      signal: controller.signal
+    });
   }
   try {
     return await send(controller.signal);
   } catch (error: unknown) {
     throw controller.signal.aborted ? controller.signal.reason : error;
+  } finally {
+    controller.abort();
   }
 }
 

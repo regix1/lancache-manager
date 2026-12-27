@@ -123,7 +123,8 @@ public partial class XboxCatalogMappingService
         // The device code's limit bounds only the steps before the account is saved; the sign-in's own source (shutdown,
         // and the person's cancel through the reporter) bounds the rest.
         var window = new CancellationTokenSource();
-        window.CancelAfter(login.ExpiresAtUtc - DateTime.UtcNow);
+        TimeSpan remaining = login.ExpiresAtUtc - DateTime.UtcNow;
+        window.CancelAfter(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero);
         MappingOperationReporter? reporter = null;
         var startHeld = false;
         try
@@ -152,7 +153,8 @@ public partial class XboxCatalogMappingService
             }
             login = _authStorage.SetIntegrationLoginExpiry(login,
                 DateTime.UtcNow.AddSeconds(deviceCode.ExpiresIn));
-            window.CancelAfter(login.ExpiresAtUtc - DateTime.UtcNow);
+            remaining = login.ExpiresAtUtc - DateTime.UtcNow;
+            window.CancelAfter(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero);
             XblRequestSigner? signer = null;
             if (!_authStorage.RunIntegrationLogin(login, () =>
             {
@@ -667,7 +669,6 @@ public partial class XboxCatalogMappingService
         try
         {
             using IServiceScope scope = _scopeFactory.CreateScope();
-            long version = _authStorage.IntegrationVersion;
             try
             {
                 return await _authStorage.RenewIntegrationLoginAsync(
@@ -691,7 +692,20 @@ public partial class XboxCatalogMappingService
             catch (ValidationException ex)
             {
                 _logger.LogWarning(ex, "Xbox refresh token was rejected");
-                if (_authStorage.TryInvalidateAuth(version, DropSignIn, lease))
+                bool invalidated;
+                try
+                {
+                    invalidated = _authStorage.TryInvalidateAuth(_authStorage.IntegrationVersion, DropSignIn, lease);
+                }
+                catch (Exception storageEx) when (storageEx is IOException or UnauthorizedAccessException)
+                {
+                    // The login files stay until a later refusal or sign-out can write the folder again, so still drop
+                    // the in-memory sign-in, notify status listeners, and let the refusal reach the caller.
+                    _logger.LogError(storageEx, "Xbox refused the saved sign-in, but the login files could not be cleared");
+                    DropSignIn();
+                    invalidated = true;
+                }
+                if (invalidated)
                     PushOrder.Send(() => _notifications.NotifyAdminAsync(SignalREvents.XboxAuthStatusChanged));
                 throw;
             }

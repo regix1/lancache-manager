@@ -1925,6 +1925,28 @@ public class CorruptionDetectionService
                         CancellationToken.None);
                     if (!result.Success)
                     {
+                        // A child that failed after rewriting earlier logs still wrote those counts to its
+                        // progress file; pull the saved positions back so the retry writes from the lowered numbers.
+                        try
+                        {
+                            CorruptionRemovalProgressData? failedProgress =
+                                await _rustProcessHelper.ReadProgressFileAsync<CorruptionRemovalProgressData>(progressFilePath);
+                            if (failedProgress?.Context is not null)
+                            {
+                                _stateService.ReduceLogPositionsAfterPurge(
+                                    datasource.Name,
+                                    ReadContextStemCounts(failedProgress.Context, "logLinesBeforePositionBySource"),
+                                    ReadContextStemCounts(failedProgress.Context, "logLinesBySource"));
+                            }
+                        }
+                        catch (Exception failedProgressEx)
+                        {
+                            _logger.LogWarning(
+                                failedProgressEx,
+                                "[CorruptionDetection] No readable progress counts after failed log step for datasource '{Datasource}'; " +
+                                "any purged lines could not adjust the saved log positions",
+                                datasource.Name);
+                        }
                         // The repair card shows the silence stop in the reader's language. A child stopped before it
                         // published fails the reopen check too; the redone step reopens nginx again.
                         if (result.Error == RustProcessHelper.SilenceStopStageKey)

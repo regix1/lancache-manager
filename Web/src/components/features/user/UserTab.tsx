@@ -755,6 +755,7 @@ const UserTab: React.FC = () => {
         guestRefreshRateLocked={guestRefreshRateLocked}
         guestDefaultsLoaded={guestDefaultsLoaded}
         guestDefaultsError={guestDefaultsError}
+        loadingGuestDefaults={loadingGuestDefaults}
         onRetryGuestDefaults={() => loadGuestDefaults()}
         guestThreadDefaults={guestThreadDefaults}
         accountActions={accountActions}

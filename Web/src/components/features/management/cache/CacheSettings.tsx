@@ -39,6 +39,7 @@ const CacheSettings: React.FC<CacheSettingsProps> = ({ authMode, mockMode, onErr
   // yet, so the control never shows or saves a value the server did not send.
   const [sliceSize, setSliceSize] = useState<number | null | undefined>(undefined);
   const [sliceSizeLoadError, setSliceSizeLoadError] = useState<string | null>(null);
+  const [sliceSizeLoading, setSliceSizeLoading] = useState(false);
   const sliceSizeChangeInProgressRef = useRef(false);
   const [savingSliceSize, setSavingSliceSize] = useState(false);
   // The mount, reconnect, change-event and Retry reads can overlap; only the newest one writes.
@@ -48,6 +49,7 @@ const CacheSettings: React.FC<CacheSettingsProps> = ({ authMode, mockMode, onErr
   const sliceSizePushesRef = useRef(0);
   const [removalMode, setRemovalMode] = useState<'thorough' | 'fast' | undefined>(undefined);
   const [removalModeLoadError, setRemovalModeLoadError] = useState<string | null>(null);
+  const [removalModeLoading, setRemovalModeLoading] = useState(false);
   const [savingRemovalMode, setSavingRemovalMode] = useState(false);
   const [fastConfirmOpen, setFastConfirmOpen] = useState(false);
   const [fastConfirmError, setFastConfirmError] = useState<FailureAttempt | null>(null);
@@ -64,6 +66,7 @@ const CacheSettings: React.FC<CacheSettingsProps> = ({ authMode, mockMode, onErr
 
   const loadSliceSize = useCallback(() => {
     const request = ++sliceSizeRequestRef.current;
+    setSliceSizeLoading(true);
     return ApiService.getCacheSliceSize()
       .then((bytes: number | null) => {
         if (request !== sliceSizeRequestRef.current) return;
@@ -74,6 +77,9 @@ const CacheSettings: React.FC<CacheSettingsProps> = ({ authMode, mockMode, onErr
         console.error('Failed to load cache slice size:', err);
         if (request !== sliceSizeRequestRef.current) return;
         setSliceSizeLoadError(getErrorMessage(err));
+      })
+      .finally(() => {
+        if (request === sliceSizeRequestRef.current) setSliceSizeLoading(false);
       });
   }, []);
   useEffect(() => {
@@ -95,6 +101,7 @@ const CacheSettings: React.FC<CacheSettingsProps> = ({ authMode, mockMode, onErr
 
   const loadRemovalMode = useCallback(() => {
     const request = ++removalModeRequestRef.current;
+    setRemovalModeLoading(true);
     return ApiService.getCacheRemovalMode()
       .then((mode: 'thorough' | 'fast') => {
         if (request !== removalModeRequestRef.current) return;
@@ -105,6 +112,9 @@ const CacheSettings: React.FC<CacheSettingsProps> = ({ authMode, mockMode, onErr
         console.error('Failed to load cache removal mode:', err);
         if (request !== removalModeRequestRef.current) return;
         setRemovalModeLoadError(getErrorMessage(err));
+      })
+      .finally(() => {
+        if (request === removalModeRequestRef.current) setRemovalModeLoading(false);
       });
   }, []);
   useEffect(() => {
@@ -250,6 +260,7 @@ const CacheSettings: React.FC<CacheSettingsProps> = ({ authMode, mockMode, onErr
               message={sliceSizeLoadError}
               retryLabel={t('common.retry')}
               onRetry={loadSliceSize}
+              retrying={sliceSizeLoading}
             />
           ) : sliceSize === undefined ? (
             // Same height as the dropdown that replaces it, so the cards below do not move.
@@ -292,6 +303,7 @@ const CacheSettings: React.FC<CacheSettingsProps> = ({ authMode, mockMode, onErr
               message={removalModeLoadError}
               retryLabel={t('common.retry')}
               onRetry={loadRemovalMode}
+              retrying={removalModeLoading}
             />
           ) : removalMode === undefined ? (
             // Same height as the segmented control that replaces it, so the cards below do not move.

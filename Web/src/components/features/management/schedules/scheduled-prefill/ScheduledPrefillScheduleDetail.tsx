@@ -1146,6 +1146,7 @@ export function ScheduledPrefillScheduleDetail({
             message={containers.persistentError.text}
             retryLabel={t('common.retry')}
             onRetry={() => containers.loadPersistentContainers()}
+            retrying={containers.retryingPersistentContainers}
           />
         )}
         {/* After an earlier good read the rows keep their last known state, so the line applies

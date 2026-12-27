@@ -4,6 +4,7 @@ import { assertOk } from '@services/apiError';
 import { useAuth } from '@contexts/useAuth';
 import { useSignalR } from '@contexts/SignalRContext/useSignalR';
 import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
+import { useNewestRead } from './useNewestRead';
 import { getErrorMessage } from '@utils/error';
 import type { IntegrationAccess } from '../types';
 
@@ -39,7 +40,7 @@ export const useSteamWebApiStatusState = () => {
   const [statusIdentity, setStatusIdentity] = useState<string | null>(null);
   const hasFailedAuth = useRef(false);
 
-  const fetchStatus = useCallback(
+  const readStatus = useCallback(
     async (forceRefresh = false, skipLoading = false) => {
       if (authLoading || !hasAccess || identityRef.current !== identity) return;
       const request = ++requestRef.current;
@@ -105,10 +106,13 @@ export const useSteamWebApiStatusState = () => {
     [identity, authLoading, hasAccess]
   );
 
+  const { read: fetchStatus, forget: forgetStatusRead } = useNewestRead(readStatus);
+
   useEffect(() => {
     // Reset auth failure flag when auth state changes
     hasFailedAuth.current = false;
     requestRef.current += 1;
+    forgetStatusRead();
     setStatus(null);
     setStatusIdentity(null);
     setError(null);
@@ -126,7 +130,7 @@ export const useSteamWebApiStatusState = () => {
 
     // No automatic polling - rely on optimistic updates and manual refresh
     // This prevents flickering and unnecessary API calls
-  }, [fetchStatus, authLoading, hasAccess]);
+  }, [fetchStatus, forgetStatusRead, authLoading, hasAccess]);
 
   const refresh = useCallback(() => fetchStatus(true, true), [fetchStatus]);
 

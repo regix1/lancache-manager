@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import React from 'react';
 import { eventHub, hookStore, turns } from './component-hooks.mjs';
-import { withStubs } from './component-tree.mjs';
+import { newestReadOn, withStubs } from './component-tree.mjs';
 import { compileToUrl, compileTree, make } from './transpile-module.mjs';
 
 /**
@@ -163,6 +163,7 @@ test('EventProvider arms the expiry timer for guests whose full events list is e
         setTimeRange: () => undefined
       }),
       useReconnectRefetch: () => undefined,
+      useNewestRead: newestReadOn(hooks),
       useActiveExpiry,
       nextFutureTimestamp: eventUtils.nextFutureTimestamp,
       filterActiveEvents: eventUtils.filterActiveEvents,

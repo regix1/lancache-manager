@@ -11,6 +11,7 @@ import {
 import { useTimeFilter } from '@contexts/useTimeFilter';
 import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
 import { useActiveExpiry } from '@hooks/useActiveExpiry';
+import { useNewestRead } from '@hooks/useNewestRead';
 import { filterActiveEvents, nextFutureTimestamp } from '@utils/eventUtils';
 import { parseUtcDate } from '@utils/timezone';
 import type { Event, CreateEventRequest, UpdateEventRequest, SaveResult } from '../types';
@@ -48,7 +49,7 @@ export const EventProvider: React.FC<EventProviderProps> = ({ children, mockMode
   const hasLoadedRef = useRef(false);
 
   // Fetch all events
-  const refreshEvents = useCallback(async () => {
+  const runRefresh = useCallback(async () => {
     // Claim the latest request id up front. Several call sites can overlap (SignalR handlers
     // fire refreshEvents without awaiting, the mount effect re-runs whenever this callback's
     // identity changes), so an older call can resolve after a newer one already updated the
@@ -120,6 +121,10 @@ export const EventProvider: React.FC<EventProviderProps> = ({ children, mockMode
     }
   }, [mockMode]);
 
+  // A Retry stays busy while a later refresh replaces its own read; sign-out clears the slot so
+  // a retired call finishes instead of waiting behind an abandoned request.
+  const { read: refreshEvents, forget: forgetRefresh } = useNewestRead(runRefresh);
+
   // Initial load - fetch when authenticated or in guest mode
   const hasAccess = hasSession;
 
@@ -138,6 +143,7 @@ export const EventProvider: React.FC<EventProviderProps> = ({ children, mockMode
       // provider keeps serving whatever the last session loaded, and hasLoadedRef keeps the loader
       // suppressed for a session that has fetched nothing yet.
       refreshRequestIdRef.current++;
+      forgetRefresh();
       hasLoadedRef.current = false;
       setEvents([]);
       setListReadFailed(false);
@@ -151,7 +157,7 @@ export const EventProvider: React.FC<EventProviderProps> = ({ children, mockMode
     if (mockMode || (!authLoading && hasAccess)) {
       refreshEvents();
     }
-  }, [authLoading, hasAccess, mockMode, sessionIdentity, refreshEvents]);
+  }, [authLoading, hasAccess, mockMode, sessionIdentity, refreshEvents, forgetRefresh]);
 
   // The four Event* broadcasts are the only thing that moves this list, and none of them is
   // delivered while the socket is down, so the picker keeps offering a deleted event until
@@ -165,8 +171,9 @@ export const EventProvider: React.FC<EventProviderProps> = ({ children, mockMode
   useEffect(
     () => () => {
       refreshRequestIdRef.current += 1;
+      forgetRefresh();
     },
-    []
+    [forgetRefresh]
   );
 
   // Wake at the next event start or end so activeEvents updates without waiting for a broadcast.

@@ -285,6 +285,7 @@ const TopClientsTable: React.FC<TopClientsTableProps> = memo(
     // Comparing identity keeps a SignalR speed tick from serializing the whole list to compare it.
     return (
       prevProps.clientStats === nextProps.clientStats &&
+      prevProps.badge === nextProps.badge &&
       prevProps.timeRange === nextProps.timeRange &&
       prevProps.glassmorphism === nextProps.glassmorphism &&
       prevProps.customStartDate?.getTime() === nextProps.customStartDate?.getTime() &&

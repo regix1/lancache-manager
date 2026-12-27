@@ -3,7 +3,6 @@ using LancacheManager.Infrastructure.Data;
 using LancacheManager.Hubs;
 using LancacheManager.Infrastructure.Services;
 using LancacheManager.Infrastructure.Utilities;
-using LancacheManager.Middleware;
 using LancacheManager.Models;
 using Microsoft.EntityFrameworkCore;
 using static LancacheManager.Infrastructure.Utilities.SignalRNotifications;
@@ -571,33 +570,7 @@ public partial class CacheManagementService
         // does not stop it: the purge leaves that log as it is and the card names it. The pass takes no
         // token, so a cancel stops the wait and leaves the pass to finish on its own.
         LogReadOutcome logsRead = await _logProcessor.ReadToEndAsync(datasource, cancellationToken).WaitAsync(cancellationToken);
-        if (logsRead == LogReadOutcome.SomethingElseLeft)
-        {
-            // A saved series that is missing now keeps lines the purge cannot reach, including
-            // one a reset left at 0 while another series remains. A folder with no log hides
-            // every saved series, so any saved series refuses it. A folder with no log and no
-            // saved series has nothing to purge, so the step goes on. The listing waits no longer
-            // than the log mount answers, so a stalled mount does not hold the log lock.
-            await LogMount.AskAsync(() =>
-            {
-                datasource.RefreshLogSources();
-                return true;
-            }, datasource.LogPath, cancellationToken);
-            var savedPositions = _stateService.GetLogSourcePositions(datasource.Name);
-            if (RustLogProcessorService.MissingSeriesPositions(savedPositions, datasource.LogSourceStems).Count > 0
-                || (datasource.LogSourceStems.Count == 0 && savedPositions.Count > 0))
-            {
-                throw new ConflictException(
-                    $"A log series of datasource '{datasource.Name}' is missing; mount or restore its log folder.")
-                {
-                    StageKey = "errors.unmappedRemoval.logsMissing"
-                };
-            }
-            if (datasource.LogSourceStems.Count > 0)
-            {
-                throw LogsBehind(datasource.Name);
-            }
-        }
+        await RustLogProcessorService.EnsureLogsReadableAsync(logsRead, datasource, _stateService, cancellationToken);
         var repair = _operationStateService.GetPendingRepairs().Single(pending => pending.Id == operationId);
         await using var logLock = await _operationStateService.LockLogFilesAsync(
             operationId,
@@ -633,7 +606,11 @@ public partial class CacheManagementService
             rowUrls = await context.LogEntries
                 .Where(logEntry => logEntry.DownloadId != null && downloadIds.Contains(logEntry.DownloadId.Value))
                 .Where(logEntry => logEntry.Download!.DepotId == null || !depotIds.Contains(logEntry.Download.DepotId.Value))
-                .WhereUrlNoOtherDownloadHolds(context.LogEntries, downloadIds, datasourceName)
+                .WhereUrlNoOtherDownloadHolds(
+                    context.LogEntries,
+                    downloadIds,
+                    datasourceName,
+                    matchService: selection.Kind == RemovalKind.Service)
                 .Select(logEntry => logEntry.Url)
                 .Where(url => url != string.Empty)
                 .Distinct()

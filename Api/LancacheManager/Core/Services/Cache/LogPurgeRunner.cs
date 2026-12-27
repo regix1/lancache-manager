@@ -63,7 +63,7 @@ internal sealed class LogPurgeRunner
             await File.WriteAllTextAsync(
                 inputJsonPath,
                 JsonSerializer.Serialize(
-                    new { urls = targets.Urls, depot_ids = targets.DepotIds, service = targets.Service },
+                    new { urls = targets.Urls, depot_ids = targets.DepotIds, service = targets.Service, max_timestamp_utc = targets.MaxTimestampUtc },
                     new JsonSerializerOptions
                     {
                         WriteIndented = false,

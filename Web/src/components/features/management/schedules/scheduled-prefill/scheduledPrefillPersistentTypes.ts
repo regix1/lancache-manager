@@ -48,5 +48,5 @@ export interface ScheduledPrefillPersistentCardProps {
   onStart: () => void;
   onLogin: (reuseIntegration: boolean) => void;
   /** Reads again whether the manager's saved login can be used. */
-  onReadSavedLogin: () => void;
+  onReadSavedLogin: () => Promise<void>;
 }

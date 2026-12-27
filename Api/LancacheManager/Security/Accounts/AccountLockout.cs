@@ -42,10 +42,12 @@ public class AccountLockout
 
     private readonly ConcurrentDictionary<Guid, AccountAttempts> _attempts = new();
     private readonly ILogger<AccountLockout> _logger;
+    private readonly TimeProvider _clock;
 
-    public AccountLockout(ILogger<AccountLockout> logger)
+    public AccountLockout(ILogger<AccountLockout> logger, TimeProvider? clock = null)
     {
         _logger = logger;
+        _clock = clock ?? TimeProvider.System;
     }
 
     /// <summary>
@@ -64,7 +66,7 @@ public class AccountLockout
             // A window that has run out is the same as no record at all. Dropping the entry here is
             // also what keeps the dictionary from growing for accounts that failed once months ago,
             // since every account that is ever checked passes through this line.
-            if (DateTime.UtcNow >= attempts.WindowEndsAtUtc)
+            if (_clock.GetTimestamp() >= attempts.WindowEndsAt)
             {
                 _attempts.TryRemove(accountId, out _);
                 return false;
@@ -81,24 +83,24 @@ public class AccountLockout
     /// </summary>
     public void RecordFailure(Guid accountId)
     {
-        var now = DateTime.UtcNow;
+        long now = _clock.GetTimestamp();
         var attempts = _attempts.GetOrAdd(accountId, _ => new AccountAttempts());
 
         lock (attempts)
         {
-            if (now >= attempts.WindowEndsAtUtc)
+            if (now >= attempts.WindowEndsAt)
             {
                 attempts.Count = 0;
             }
 
             attempts.Count++;
-            attempts.WindowEndsAtUtc = now + _window;
+            attempts.WindowEndsAt = now + (long)(_window.TotalSeconds * _clock.TimestampFrequency);
 
             if (attempts.Count == MaxAttempts)
             {
                 _logger.LogWarning(
                     "Account {AccountId} locked after {Count} failed password attempts; it unlocks at {UnlocksAtUtc:u}",
-                    accountId, attempts.Count, attempts.WindowEndsAtUtc);
+                    accountId, attempts.Count, _clock.GetUtcNow() + _window);
             }
         }
     }
@@ -113,6 +115,6 @@ public class AccountLockout
     {
         public int Count { get; set; }
 
-        public DateTime WindowEndsAtUtc { get; set; }
+        public long WindowEndsAt { get; set; }
     }
 }

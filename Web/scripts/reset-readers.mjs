@@ -1,7 +1,7 @@
 import React from 'react';
 import typescript from 'typescript';
 import { eventHub, heldPage, hookStore, loadLifecycle, turn } from './component-hooks.mjs';
-import { withStubs } from './component-tree.mjs';
+import { newestReadOn, withStubs } from './component-tree.mjs';
 import { deferred } from './login-hook-drivers.mjs';
 import { calledName } from './source-contracts.mjs';
 import { bindLifted, collectNodes, compileTree, make, parseSource } from './transpile-module.mjs';
@@ -230,6 +230,7 @@ export const mountEvents = (bindings = () => ({})) => {
       useSignalR: () => socket,
       useTimeFilter: () => timeFilter,
       useReconnectRefetch: () => undefined,
+      useNewestRead: newestReadOn(hooks),
       parseUtcDate,
       filterActiveEvents,
       pruneMissingEventIds: make(

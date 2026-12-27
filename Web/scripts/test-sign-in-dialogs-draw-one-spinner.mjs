@@ -4,7 +4,7 @@ import { buttonLabeled, ofType } from './component-tree.mjs';
 import { FREE, openCodeStep, openIntegrations } from './integration-sign-in-page.mjs';
 import { drawSignInDialog } from './steam-auth-modal.mjs';
 import { waitFor } from './tab-page.mjs';
-import { settle, translator, withBrowser } from './transpile-module.mjs';
+import { browserTest, settle, translator } from './transpile-module.mjs';
 
 /**
  * While a sign-in request is out, the status strip draws the dialog's only spinner. The pressed button keeps its word
@@ -61,8 +61,9 @@ for (const [name, open, key] of [
   ['Xbox', openXbox, 'modals.xboxAuth.actions.continue'],
   ['Steam', openSteam, 'modals.steamAuth.actions.verify']
 ]) {
-  test(`the ${name} sign-in dialog draws one spinner and keeps the button's word while a request is out`, async () => {
-    await withBrowser(async (browser) => {
+  browserTest(
+    `the ${name} sign-in dialog draws one spinner and keeps the button's word while a request is out`,
+    async (browser) => {
       for (const width of [1440, 390]) {
         const { context, page, dialog, button, sent } = await open(browser, width);
         try {
@@ -82,8 +83,8 @@ for (const [name, open, key] of [
           await context.close();
         }
       }
-    });
-  });
+    }
+  );
 }
 
 for (const name of ['XboxAuthModal', 'SteamAuthModal', 'EpicAuthModal']) {

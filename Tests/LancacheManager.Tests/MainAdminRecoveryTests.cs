@@ -804,7 +804,7 @@ public sealed class MainAdminRecoveryTests : IDisposable
     private static PasswordVerificationResult Verify(UserAccount account, string password) =>
         new PasswordHasher<UserAccount>().VerifyHashedPassword(account, account.PasswordHash, password);
 
-    private static int StatusOf(ActionResult<MessageResponse> result) =>
+    internal static int StatusOf(ActionResult<MessageResponse> result) =>
         Assert.IsAssignableFrom<ObjectResult>(result.Result).StatusCode ?? 0;
 
     private static string StageKeyOf(ActionResult<MessageResponse> result) =>

@@ -6,7 +6,8 @@ import { elementsIn, featureTree, inert } from './component-tree.mjs';
 import {
   DEFAULT_PREFERENCES,
   guestSession,
-  mountSessionPreferencesPane
+  mountSessionPreferencesPane,
+  rowFor
 } from './session-preferences-pane.mjs';
 import { authModule, compileToUrl, compileTree, englishI18n } from './transpile-module.mjs';
 
@@ -83,9 +84,7 @@ const mountPane = async ({ session, row, viewer, failWrites = false }) => {
       .filter((element) => element.type === PaneSettingRow)
       .map((element) => element.props.label);
   const rowControl = (tree, label, type) => {
-    const [row] = elementsIn(tree).filter(
-      (element) => element.type === PaneSettingRow && element.props.label === label
-    );
+    const row = rowFor(PaneSettingRow, tree, label);
     assert.ok(row, `the pane draws no ${label} row`);
     return elementsIn(row).filter((element) => element.type === type)[0].props;
   };

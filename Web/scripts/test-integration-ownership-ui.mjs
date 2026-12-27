@@ -19,7 +19,7 @@ import {
   collectNodes
 } from './transpile-module.mjs';
 import { failedWith, isUnansweredError } from './failure-attempt.mjs';
-import { ModalScrollLayout } from './component-tree.mjs';
+import { ModalScrollLayout, retryOn } from './component-tree.mjs';
 import { containerListWait } from './scheduled-containers.mjs';
 import {
   ApiError,
@@ -76,7 +76,8 @@ const renderBindings = {
   useCopyFeedback: () => [false, noop],
   copyText: noop,
   cancelAuthModalLogin: noop,
-  useHeldValue: make('src/hooks/useHeldValue.ts', 'useHeldValue', { useState: React.useState })
+  useHeldValue: make('src/hooks/useHeldValue.ts', 'useHeldValue', { useState: React.useState }),
+  useRetry: retryOn({ useRef: React.useRef, useState: React.useState })
 };
 renderBindings.SignInReason = make(
   'src/components/initialization/SignInReason.tsx',
@@ -84,7 +85,8 @@ renderBindings.SignInReason = make(
   {
     React,
     useTranslation: renderBindings.useTranslation,
-    Button: renderBindings.Button
+    Button: renderBindings.Button,
+    useRetry: renderBindings.useRetry
   }
 );
 
@@ -278,7 +280,8 @@ const retryBindings = () => {
   const SignInReason = make('src/components/initialization/SignInReason.tsx', 'SignInReason', {
     React,
     useTranslation: renderBindings.useTranslation,
-    Button
+    Button,
+    useRetry: renderBindings.useRetry
   });
   return { retries, bindings: { ...renderBindings, Button, SignInReason } };
 };
@@ -1705,6 +1708,7 @@ test(
       useEffect: noop,
       useRef: (value) => ({ current: value }),
       useState: (value) => [typeof value === 'function' ? value() : value, noop],
+      useRetry: renderBindings.useRetry,
       User: icon,
       UserCheck: icon,
       Key: icon,
@@ -1814,7 +1818,12 @@ test(
                   SignInReason: make(
                     'src/components/initialization/SignInReason.tsx',
                     'SignInReason',
-                    { React, Button, useTranslation: () => ({ t }) }
+                    {
+                      React,
+                      Button,
+                      useTranslation: () => ({ t }),
+                      useRetry: renderBindings.useRetry
+                    }
                   ),
                   useAuth: () => ({
                     authenticationEnabled: state !== 'shared',

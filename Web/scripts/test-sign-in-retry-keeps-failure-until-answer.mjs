@@ -93,6 +93,9 @@ const aliases = {
 aliases['./useReconnectRefetch'] = await compileToUrl('../src/hooks/useReconnectRefetch.ts', {
   react: reactUrl
 });
+aliases['./useNewestRead'] = await compileToUrl('../src/hooks/useNewestRead.ts', {
+  react: reactUrl
+});
 aliases['./useTimeoutCallback'] = await compileToUrl('../src/hooks/useTimeoutCallback.ts', {
   react: reactUrl
 });

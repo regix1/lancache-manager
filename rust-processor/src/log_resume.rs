@@ -422,14 +422,17 @@ pub fn marks_of_logs(
         if proven[index].is_some() || listed[index].1.is_none() {
             continue;
         }
-        let found = missing.iter().position(|mark| {
-            let (offset, len, crc) = match entry.older_files.get(*mark) {
-                Some(older) => (older.offset, older.len, older.tail_crc),
-                None => (Some(entry.offset), entry.offset, Some(entry.tail_crc)),
-            };
-            offset.is_some_and(|offset| {
-                tail_crc(path, offset).ok() == crc && (len == offset || tail_crc(path, len).is_ok())
-            })
+        let found = missing.iter().rposition(|mark| {
+            fits(&proven, index, *mark) && {
+                let (offset, len, crc) = match entry.older_files.get(*mark) {
+                    Some(older) => (older.offset, older.len, older.tail_crc),
+                    None => (Some(entry.offset), entry.offset, Some(entry.tail_crc)),
+                };
+                offset.is_some_and(|offset| {
+                    tail_crc(path, offset).ok() == crc
+                        && (len == offset || tail_crc(path, len).is_ok())
+                })
+            }
         });
         if let Some(found) = found {
             proven[index] = Some(missing.remove(found));

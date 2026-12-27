@@ -143,6 +143,7 @@ const GrafanaEndpoints: React.FC = () => {
   const [topGames, setTopGames] = useState<string>('50');
   const [loadError, setLoadError] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
+  const [statusLoading, setStatusLoading] = useState(false);
   // Mount, reconnect and Retry can overlap; only the newest read writes the card.
   const statusRequestRef = useRef(0);
   // A save, its answer and a pushed update each set the access state after a read already out
@@ -176,6 +177,7 @@ const GrafanaEndpoints: React.FC = () => {
     const securityChange = securityChangeRef.current;
     const refreshRateChange = refreshRateChangeRef.current;
     const topGamesChange = topGamesChangeRef.current;
+    setStatusLoading(true);
     try {
       const [security, intervalRes, gameLimitRes] = await Promise.all([
         ApiService.getMetricsSecurity(signal),
@@ -203,6 +205,8 @@ const GrafanaEndpoints: React.FC = () => {
       if (isAbortError(error)) return;
       if (request !== statusRequestRef.current) return;
       setLoadError(getErrorMessage(error));
+    } finally {
+      if (request === statusRequestRef.current) setStatusLoading(false);
     }
   }, []);
 
@@ -723,6 +727,7 @@ const GrafanaEndpoints: React.FC = () => {
           message={loadError}
           retryLabel={t('common.retry')}
           onRetry={() => loadStatus()}
+          retrying={statusLoading}
           className={loaded ? 'mb-4' : undefined}
         />
       )}

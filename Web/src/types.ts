@@ -1148,7 +1148,7 @@ export interface PicsStatus {
   totalDepots?: number;
   lastScanTime?: string;
   nextScanIn?: number | string | { totalSeconds?: number; totalHours?: number };
-  jsonFile?: { exists: boolean; totalMappings?: number };
+  jsonFile?: { exists: boolean; totalMappings?: number; stageKey?: string | null };
   database?: { totalMappings?: number };
   steamKit2?: { isReady: boolean; isRebuildRunning?: boolean };
   rebuildInProgress?: boolean;

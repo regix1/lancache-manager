@@ -136,10 +136,14 @@ public class PrefillSessionService
         await using var context = await _contextFactory.CreateDbContextAsync();
 
         Guid? accountId = await CreatedByAccountIdAsync(context, userId);
-        // An earlier ban of the main administrator's prefill must not lock the owner out of the installation.
-        List<Guid> accountSignInIds = accountId is { } id && !await MainAdminVisibility.OwnsInstallationAsync(context, id)
-            ? await AccountSignInIdsAsync(context, id)
-            : [];
+        List<Guid> accountSignInIds = [];
+        if (accountId is { } id)
+        {
+            // An earlier ban of the main administrator's prefill must not lock the owner out of the installation.
+            if (await MainAdminVisibility.OwnsInstallationAsync(context, id))
+                return false;
+            accountSignInIds = await AccountSignInIdsAsync(context, id);
+        }
         return await ActiveBans(context)
             .AnyAsync(b => b.BannedUserId == userId || (accountId != null && b.BannedUserId == accountId)
                 || (b.BannedUserId != null && (earlierGuestSessionIds.Contains(b.BannedUserId.Value)

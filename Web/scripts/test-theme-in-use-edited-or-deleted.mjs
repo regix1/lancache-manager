@@ -514,6 +514,16 @@ test('a replaced file is painted only for the theme on screen, keeps saved stora
       [],
       { previewSavedTheme: 'dark-default' }
     ],
+    [
+      'upload while another window previews the replaced theme',
+      upload,
+      'mine',
+      200,
+      null,
+      ['mine'],
+      [],
+      { previewSavedTheme: 'dark-default', previewElsewhere: true }
+    ],
     ['upload of another theme', upload, 'dark-default', 200, null, [], [], {}],
     ['refresh on a built-in theme', refresh, 'dark-default', 200, null, [], [], {}],
     ['another theme painted meanwhile', upload, 'mine', 200, 'newer', [], [], {}],
@@ -535,7 +545,21 @@ test('a replaced file is painted only for the theme on screen, keeps saved stora
         page.store.setItem(SELECTED_THEME, options.previewSavedTheme);
         page.store.setItem('lancache_theme_css', '/* saved */');
         page.themeService.setOriginalThemeBeforePreview(options.previewSavedTheme);
-        page.themeService.setPreviewTheme(onScreen);
+        page.themeService.setPreviewTheme(onScreen, !options.previewElsewhere);
+        globalThis.document = {
+          head: { appendChild: () => undefined },
+          createElement: () => ({ id: '', textContent: '', remove: () => undefined }),
+          getElementById: () => null,
+          documentElement: {
+            setAttribute: () => undefined,
+            style: { backgroundColor: '' }
+          }
+        };
+        const shippedApplyTheme = Object.getPrototypeOf(page.themeService).applyTheme;
+        page.themeService.applyTheme = (theme, applyOptions) => {
+          shippedApplyTheme.call(page.themeService, theme, applyOptions);
+          page.painted.push(theme.meta.id);
+        };
       }
       const manager = mountManager({
         page,
@@ -568,8 +592,13 @@ test('a replaced file is painted only for the theme on screen, keeps saved stora
         assert.deepEqual(page.painted, painted, label);
         assert.deepEqual([...manager.notified, ...messages], notified, label);
         if (options.previewSavedTheme) {
-          assert.equal(page.store.getItem(SELECTED_THEME), options.previewSavedTheme, label);
-          assert.equal(page.store.getItem('lancache_theme_css'), '/* saved */', label);
+          if (options.previewElsewhere) {
+            assert.equal(page.store.getItem(SELECTED_THEME), onScreen, label);
+            assert.notEqual(page.store.getItem('lancache_theme_css'), '/* saved */', label);
+          } else {
+            assert.equal(page.store.getItem(SELECTED_THEME), options.previewSavedTheme, label);
+            assert.equal(page.store.getItem('lancache_theme_css'), '/* saved */', label);
+          }
         }
       } finally {
         manager.unmount();

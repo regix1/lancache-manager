@@ -520,14 +520,22 @@ test('square corners switched elsewhere store neither an open draft nor a stand-
 });
 
 /** The page of `store` loaded again: its first paint, then the read after the sign-in. */
-const reopen = async (store, { row, status = 200, duringRead, aliases }) => {
+const reopen = async (store, { row, status = 200, unreadable = false, duringRead, aliases }) => {
   globalThis.window = new EventTarget();
   const answer = deferred();
   globalThis.__preferencesRow = () => answer.promise;
   const again = await openWindow({ store, onScreen: null, aliases });
   const atFirstDrawing = again.page.themeService.getPreviewShownHere();
   again.page.answerFetch(GUEST_DEFAULT, 200);
-  again.page.answerFetch(FIRST_PREVIEW, status);
+  if (unreadable) {
+    const baseFetch = globalThis.fetch;
+    globalThis.fetch = (url) =>
+      String(url).split('/themes/').at(-1).split('?')[0] === FIRST_PREVIEW
+        ? Promise.resolve(reply(200, {}))
+        : baseFetch(url);
+  } else {
+    again.page.answerFetch(FIRST_PREVIEW, status);
+  }
   await quietConsole(async () => {
     await again.page.themeService.loadSavedTheme().catch(() => undefined);
     const read = again.page.themeService.reloadThemeAfterAuth(true).catch(() => undefined);
@@ -577,14 +585,21 @@ test('a page opened again during a preview returns to the theme its preferences 
 
 test('a page opened again on a preview that is gone shows the chosen theme, and one it cannot read keeps the badge', async () => {
   await inBrowser(async () => {
-    for (const { status, duringRead, expected } of [
-      { status: 404, expected: [PICKED, null] },
+    for (const { status, unreadable, duringRead, expected, keys } of [
+      { status: 404, expected: [PICKED, null], keys: [null, null] },
       {
         status: 404,
         duringRead: () => push('selectedTheme', CHOSEN),
-        expected: [CHOSEN, null]
+        expected: [CHOSEN, null],
+        keys: [null, null]
       },
-      { status: 503, expected: ['dark-default', FIRST_PREVIEW] }
+      { status: 503, expected: ['dark-default', FIRST_PREVIEW], keys: [FIRST_PREVIEW, PICKED] },
+      {
+        status: 200,
+        unreadable: true,
+        expected: ['dark-default', FIRST_PREVIEW],
+        keys: [FIRST_PREVIEW, PICKED]
+      }
     ]) {
       globalThis.window = new EventTarget();
       const own = await openWindow();
@@ -594,9 +609,19 @@ test('a page opened again on a preview that is gone shows the chosen theme, and 
       const again = await reopen(own.page.store, {
         row: { selectedTheme: PICKED },
         status,
+        unreadable,
         duringRead
       });
-      assert.deepEqual(again.seen(), expected, `the previewed theme answers ${status}`);
+      const label = unreadable ? 'an unreadable file' : `status ${status}`;
+      assert.deepEqual(again.seen(), expected, `the previewed theme answers ${label}`);
+      assert.deepEqual(
+        [
+          again.page.themeService.getPreviewTheme(),
+          again.page.themeService.getOriginalThemeBeforePreview()
+        ],
+        keys,
+        `the preview storage keys after ${label}`
+      );
       again.manager.unmount();
     }
   });
@@ -605,11 +630,14 @@ test('a page opened again on a preview that is gone shows the chosen theme, and 
 test('a preferences reset during a preview takes the badge away, and a theme picked elsewhere shows at once', async () => {
   await inBrowser(async () => {
     for (const pushedDuringRead of [false, true]) {
-      globalThis.window = new EventTarget();
+      const ownWindow = new EventTarget();
+      globalThis.window = ownWindow;
       const own = await openWindow();
       own.page.answerFetch(FIRST_PREVIEW, 200);
       own.page.answerFetch(GUEST_DEFAULT, 200);
       await own.preview(FIRST_PREVIEW);
+      own.page.store.setItem('lancache_theme_css', '/* preview */');
+      own.page.store.setItem('lancache_theme_dark', 'true');
       const row = deferred();
       globalThis.__preferencesRow = () => row.promise;
       await quietConsole(async () => {
@@ -619,7 +647,18 @@ test('a preferences reset during a preview takes the badge away, and a theme pic
         row.resolve({ selectedTheme: null });
         await turns(8);
       });
-      assert.deepEqual(own.seen(), [pushedDuringRead ? PICKED : 'dark-default', null]);
+      const expected = pushedDuringRead ? PICKED : 'dark-default';
+      assert.deepEqual(own.seen(), [expected, null]);
+      assert.equal(own.page.themeService.getPreviewTheme(), null);
+      assert.equal(own.page.themeService.getOriginalThemeBeforePreview(), null);
+      assert.equal(own.page.store.getItem(SELECTED_THEME), expected);
+      assert.equal(own.page.store.getItem('lancache_theme_css'), null);
+      assert.equal(own.page.store.getItem('lancache_theme_dark'), null);
+      const again = await reopen(own.page.store, { row: { selectedTheme: null } });
+      assert.equal(again.atFirstDrawing, null);
+      assert.deepEqual(again.seen(), [expected, null]);
+      again.manager.unmount();
+      globalThis.window = ownWindow;
       await push('selectedTheme', CHOSEN);
       assert.deepEqual(own.seen(), [CHOSEN, null]);
       own.manager.unmount();

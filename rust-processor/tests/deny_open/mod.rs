@@ -3,8 +3,11 @@
 //! time the file named by `LANCACHE_TEST_RENAME_AFTER_READ` was read to its end, it does the renames in
 //! `LANCACHE_TEST_RENAMES`, a list of old and new paths with one path on each line. It does the same renames
 //! the first time a file was renamed onto the path in `LANCACHE_TEST_RENAME_AFTER_REPLACE`. The status of the file
-//! named by `LANCACHE_TEST_STATUS_ERROR_PATH` cannot be read (EIO), as on a network share that fails for one
-//! file, while its folder still lists it.
+//! named by `LANCACHE_TEST_STATUS_ERROR_PATH` cannot be read (EIO) and the status of the file named by
+//! `LANCACHE_TEST_STATUS_REFUSED_PATH` is refused (EACCES), as on a network share that fails for one
+//! file, while its folder still lists it. After `LANCACHE_TEST_TARGET_PATH` reaches EOF on read, the next
+//! `statx` on that path fails with EIO when `LANCACHE_TEST_FAIL_STATUS` is set or renames
+//! `LANCACHE_TEST_REPLACE_WITH` onto it right after the real `statx` succeeds.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -33,15 +36,18 @@ static int should_deny(const char *path) {
     return deny != NULL && path != NULL && strcmp(path, deny) == 0;
 }
 
-static int status_fails(int dirfd, const char *path) {
-    const char *failing = getenv("LANCACHE_TEST_STATUS_ERROR_PATH");
+static int read_eof;
+static int triggered;
+
+static int matches_path(int dirfd, const char *path, const char *env_name) {
+    const char *target = getenv(env_name);
     char folder_link[64];
     char full[PATH_MAX];
-    if (failing == NULL || path == NULL || *path == '\0') {
+    if (target == NULL || path == NULL || *path == '\0') {
         return 0;
     }
     if (*path == '/' || dirfd == AT_FDCWD) {
-        return strcmp(path, failing) == 0;
+        return strcmp(path, target) == 0;
     }
     snprintf(folder_link, sizeof(folder_link), "/proc/self/fd/%d", dirfd);
     ssize_t length = readlink(folder_link, full, sizeof(full) - 1);
@@ -49,18 +55,39 @@ static int status_fails(int dirfd, const char *path) {
         return 0;
     }
     snprintf(full + length, sizeof(full) - length, "/%s", path);
-    return strcmp(full, failing) == 0;
+    return strcmp(full, target) == 0;
 }
 
 int statx(int dirfd, const char *pathname, int flags, unsigned int mask, struct statx *buf) {
     // The Rust library calls this with a null path to learn whether statx exists, and the header lets the
     // compiler drop a null check on the parameter itself.
     const char *volatile path = pathname;
-    if (status_fails(dirfd, path)) {
+    if (matches_path(dirfd, path, "LANCACHE_TEST_STATUS_ERROR_PATH")) {
         errno = EIO;
         return -1;
     }
+    if (matches_path(dirfd, path, "LANCACHE_TEST_STATUS_REFUSED_PATH")) {
+        errno = EACCES;
+        return -1;
+    }
     int (*next)(int, const char *, int, unsigned int, struct statx *) = dlsym(RTLD_NEXT, "statx");
+    if (read_eof && matches_path(dirfd, path, "LANCACHE_TEST_TARGET_PATH") &&
+        !__sync_lock_test_and_set(&triggered, 1)) {
+        if (getenv("LANCACHE_TEST_FAIL_STATUS") != NULL) {
+            errno = EIO;
+            return -1;
+        }
+        int result = next(dirfd, pathname, flags, mask, buf);
+        const char *replacement = getenv("LANCACHE_TEST_REPLACE_WITH");
+        const char *target = getenv("LANCACHE_TEST_TARGET_PATH");
+        if (result == 0 && replacement != NULL && target != NULL) {
+            if (rename(replacement, target) != 0) {
+                perror("rename replacement");
+                abort();
+            }
+        }
+        return result;
+    }
     return next(dirfd, pathname, flags, mask, buf);
 }
 
@@ -101,11 +128,21 @@ int rename(const char *from, const char *to) {
     return result;
 }
 
+static void mark_target_eof(int fd) {
+    const char *target = getenv("LANCACHE_TEST_TARGET_PATH");
+    struct stat named, opened;
+    if (!read_eof && target != NULL && stat(target, &named) == 0 && fstat(fd, &opened) == 0 &&
+        named.st_dev == opened.st_dev && named.st_ino == opened.st_ino) {
+        read_eof = 1;
+    }
+}
+
 ssize_t read(int fd, void *buf, size_t count) {
     ssize_t (*next)(int, void *, size_t) = dlsym(RTLD_NEXT, "read");
     ssize_t bytes = next(fd, buf, count);
     if (bytes == 0 && count > 0) {
         rename_after_read(fd);
+        mark_target_eof(fd);
     }
     return bytes;
 }

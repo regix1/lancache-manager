@@ -86,6 +86,26 @@ public sealed partial class PrefillContainerOrchestrationTests
         AssertKept(test);
     }
 
+    // A container list that fails for a non-database reason leaves the owed re-adopt armed for the next check.
+    [Fact]
+    public async Task ReconcilePersistentImage_ListFailsAfterRefusedReadopt_KeepsTheContainerForTheNextCheckAsync()
+    {
+        await using ReadoptRefusal test = await ReadoptRefusal.CreateAsync(this, PersistenceMode.KeepAcrossRestart);
+        await test.Daemon.StartAsync(CancellationToken.None).WaitAsync(TestTimeout);
+
+        test.Refusal.Armed = false;
+        test.Gateway.ListRefusal = new IOException("Docker cannot list containers right now.");
+        await test.Daemon.ReconcilePersistentImageAsync(CancellationToken.None).WaitAsync(TestTimeout);
+        Assert.Null(test.Daemon.GetActivePersistentSession());
+        Assert.True(test.Daemon.RecreateAwaitsFirstImageCheck);
+
+        test.Gateway.ListRefusal = null;
+        await test.Daemon.ReconcilePersistentImageAsync(CancellationToken.None).WaitAsync(TestTimeout);
+        Assert.Equal(test.SessionId, test.Daemon.GetActivePersistentSession()?.Id);
+        Assert.False(test.Daemon.RecreateAwaitsFirstImageCheck);
+        AssertKept(test);
+    }
+
     [Theory]
     [InlineData(PersistenceMode.KillOnRestart)]
     [InlineData(PersistenceMode.KeepAcrossRestart)]
@@ -112,8 +132,8 @@ public sealed partial class PrefillContainerOrchestrationTests
         AssertKept(test);
     }
 
-    // No startup ran here, so the Start first runs the startup's take-back, which meets the refused write and keeps the
-    // container; the Start's own adopt then meets it again and names it.
+    // No startup ran here, so the Start runs the adopt directly, which meets the refused write, unlists the session
+    // and keeps the container; a second Start then adopts that container and reads its signed-in state.
     [Theory]
     [InlineData(PersistenceMode.KillOnRestart)]
     [InlineData(PersistenceMode.KeepAcrossRestart)]
@@ -121,11 +141,24 @@ public sealed partial class PrefillContainerOrchestrationTests
     public async Task StartPersistentSession_AdoptWriteRefused_FailsAndRemovesNothingAsync(PersistenceMode mode)
     {
         await using ReadoptRefusal test = await ReadoptRefusal.CreateAsync(this, mode);
+        test.LiveStatus = IdleStatus(Guid.NewGuid().ToString());
         await test.Sessions.MarkOrphansAsync(PrefillPlatform.Steam, new HashSet<string>());
 
         await Assert.ThrowsAsync<DbUpdateException>(() => test.Daemon.StartPersistentSessionAsync(
             PrefillPlatform.Steam, ScheduledPrefillConstants.DeriveSystemUserId()).WaitAsync(TestTimeout));
 
+        AssertKept(test);
+        Assert.Null(test.Daemon.GetActivePersistentSession());
+        Assert.True(Assert.Single(test.Clients).Disposed);
+
+        test.Refusal.Armed = false;
+        DaemonSession adopted = await test.Daemon.StartPersistentSessionAsync(
+            PrefillPlatform.Steam, ScheduledPrefillConstants.DeriveSystemUserId()).WaitAsync(TestTimeout);
+
+        Assert.Equal(test.SessionId, adopted.Id);
+        Assert.Equal(DaemonAuthState.Authenticated, adopted.AuthState);
+        Assert.Equal(PrefillSessionStatus.Active, (await GetRowAsync(test.Options, test.SessionId))!.Status);
+        Assert.Equal(2, test.Clients.Count);
         AssertKept(test);
     }
 
@@ -243,6 +276,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         public required DaemonDeps Deps { get; init; }
         public required TestSteamDaemon Daemon { get; init; }
         public required List<FakeReconnectDaemonClient> Clients { get; init; }
+        public DaemonStatus? LiveStatus { get; set; }
 
         public static async Task<ReadoptRefusal> CreateAsync(PrefillContainerOrchestrationTests tests, PersistenceMode mode)
         {
@@ -255,14 +289,18 @@ public sealed partial class PrefillContainerOrchestrationTests
             FakeContainer container = gateway.AddContainer(RunningPersistentContainer(sessionId));
             DaemonDeps deps = tests.MakeDeps(database, sessions, Config(mode, steamEnabled: true));
             var clients = new List<FakeReconnectDaemonClient>();
+            ReadoptRefusal? result = null;
             var daemon = new TestSteamDaemon(deps, gateway, () =>
             {
-                var client = new FakeReconnectDaemonClient();
+                var client = new FakeReconnectDaemonClient
+                {
+                    StatusHandler = _ => Task.FromResult(result?.LiveStatus)
+                };
                 clients.Add(client);
                 return client;
             });
             refusal.Armed = true;
-            return new ReadoptRefusal
+            result = new ReadoptRefusal
             {
                 Options = options,
                 Sessions = sessions,
@@ -274,6 +312,7 @@ public sealed partial class PrefillContainerOrchestrationTests
                 Daemon = daemon,
                 Clients = clients
             };
+            return result;
         }
 
         public ValueTask DisposeAsync()

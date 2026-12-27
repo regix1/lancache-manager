@@ -1602,9 +1602,10 @@ public class ScheduleRunGateTests
             await PromoteWithStartFailureAsync(new DownloadInProgressException(DownloadReason, DownloadKey));
 
         Assert.Equal(OperationStatus.Skipped, status.Status);
-        // The operation record ends on the refusal's own key, which the card translates. A null
-        // startError would send this decline into the transient retry path instead.
-        Assert.Equal(DownloadKey, status.Message);
+        // The schedule holds a refused cache-reading run and starts it again, so the operation
+        // record ends on the waits-for-download key. A null startError would send this decline into
+        // the transient retry path instead.
+        Assert.Equal("management.sections.data.runEvictionScanWaitsForDownload", status.Message);
 
         // The waiting row ends declined, not handed to something that took it over.
         Assert.Equal("skipped", row.Status);

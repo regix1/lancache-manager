@@ -871,18 +871,18 @@ public sealed class AccessService
             return usesOidc || active.Any(settings => settings.OwnerSubject is not null);
         }
 
-        // A service that only lacks a setting keeps its people, except those a variable's list no longer names while
-        // the issuer is known. One that had every setting in the environment has no client ID left once the variables
-        // are gone, so it counts as removed.
+        // A service that only lacks a setting keeps its people when its list names somebody and the issuer is
+        // unknown; otherwise only those still on the list stay signed in (an empty list signs them all out). One
+        // that had every setting in the environment has no client ID left once the variables are gone, so it
+        // counts as removed.
         return usesOidc
             && (active.Any(settings => IsLinked(settings, settings.AllowedSubjects, account.Id))
                 || StoredSettings(access).Any(settings =>
                     settings.AccountIds.ContainsValue(account.Id)
                     && active.All(complete => !string.Equals(complete.Id, settings.Id, StringComparison.Ordinal))
                     && (_environment.Logins.ContainsKey(settings.Id) || !string.IsNullOrWhiteSpace(settings.ClientId))
-                    && (!_environment.Fields.TryGetValue(settings.Id, out IReadOnlySet<EnvironmentField>? fields)
-                        || !fields.Contains(EnvironmentField.AllowedSubjects)
-                        || KnownIssuer(settings) is null
+                    && settings.AllowedSubjects.Count > 0
+                    && (KnownIssuer(settings) is null
                         || IsLinked(settings, settings.AllowedSubjects, account.Id))));
     }
 

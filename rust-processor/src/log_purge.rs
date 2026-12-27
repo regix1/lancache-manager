@@ -707,6 +707,43 @@ where
     }
 }
 
+/// Reads one line into `line`, clearing it first. When a plain log ends without `\n`, nginx may
+/// still be writing that record, so wait briefly for the rest of the same line before returning it.
+fn read_log_line(
+    reader: &mut LogFileReader,
+    line: &mut Vec<u8>,
+    wait_for_newline: bool,
+) -> Result<usize> {
+    read_log_line_with(
+        line,
+        wait_for_newline,
+        std::time::Duration::from_secs(1),
+        std::time::Duration::from_millis(10),
+        |buf| reader.read_until_newline(buf),
+    )
+}
+
+fn read_log_line_with(
+    line: &mut Vec<u8>,
+    wait_for_newline: bool,
+    timeout: std::time::Duration,
+    poll_interval: std::time::Duration,
+    mut read_more: impl FnMut(&mut Vec<u8>) -> Result<usize>,
+) -> Result<usize> {
+    line.clear();
+    let mut total = read_more(line)?;
+    if !wait_for_newline || total == 0 || line.ends_with(b"\n") {
+        return Ok(total);
+    }
+    let deadline = std::time::Instant::now() + timeout;
+    while !line.ends_with(b"\n") && std::time::Instant::now() < deadline {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        std::thread::sleep(poll_interval.min(remaining));
+        total += read_more(line)?;
+    }
+    Ok(total)
+}
+
 /// Read-only scan pass: counts total lines, confirmed-match lines and bytes read without
 /// creating a temp file or recompressing anything.
 fn scan_file_for_matches<F>(
@@ -719,6 +756,7 @@ fn scan_file_for_matches<F>(
     should_remove_line: Option<&LogLinePredicate<'_>>,
     series_offset: u64,
     read_limit: Option<u64>,
+    wait_for_newline: bool,
 ) -> Result<(u64, u64, u64)>
 where
     F: Fn(&LogEntry) -> bool,
@@ -730,8 +768,7 @@ where
     let mut bytes_total: u64 = 0;
 
     loop {
-        line.clear();
-        let bytes_read = reader.read_until_newline(&mut line)?;
+        let bytes_read = read_log_line(&mut reader, &mut line, wait_for_newline)?;
         if bytes_read == 0 {
             break;
         }
@@ -787,7 +824,11 @@ where
     let detailed = HttpDetailedParser::new(chrono_tz::UTC);
     let source_set = discover_log_sources(log_dir)?;
     let refused = refused_logs(&source_set);
-    let mut record = resume.map(log_resume::load).unwrap_or_default();
+    let mut record = match resume {
+        Some(path) => log_resume::read(path)
+            .with_context(|| format!("Failed to read resume file {}", path.display()))?,
+        None => log_resume::ResumeFile::default(),
+    };
     let changed_entries: std::sync::Mutex<Vec<(String, StemResume)>> =
         std::sync::Mutex::new(Vec::new());
     // Each stem's rotation series is processed OLDEST -> NEWEST sequentially, so a removed
@@ -887,6 +928,7 @@ where
                     should_remove_line,
                     file_offset,
                     file_read_limit,
+                    !log_file.is_compressed,
                 )?;
 
                 if lines_matched == 0 {
@@ -992,8 +1034,8 @@ where
                     let mut line: Vec<u8> = Vec::with_capacity(1024);
 
                     loop {
-                        line.clear();
-                        let bytes_read = log_reader.read_until_newline(&mut line)?;
+                        let bytes_read =
+                            read_log_line(&mut log_reader, &mut line, !log_file.is_compressed)?;
                         if bytes_read == 0 {
                             break;
                         }
@@ -1356,6 +1398,30 @@ pub fn remove_log_entries_for_game(
     resume: Option<&Path>,
     keep_unread_lines: bool,
 ) -> Result<LogRewriteOutcome> {
+    remove_log_entries_for_game_until(
+        log_dir,
+        urls_to_remove,
+        valid_depot_ids,
+        on_file_processed,
+        stem_positions,
+        resume,
+        keep_unread_lines,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn remove_log_entries_for_game_until(
+    log_dir: &Path,
+    urls_to_remove: &HashSet<String>,
+    valid_depot_ids: &HashSet<u32>,
+    on_file_processed: Option<&(dyn Fn(usize, usize) + Send + Sync)>,
+    stem_positions: Option<&HashMap<String, u64>>,
+    resume: Option<&Path>,
+    keep_unread_lines: bool,
+    max_timestamp_utc: Option<DateTime<Utc>>,
+) -> Result<LogRewriteOutcome> {
+    let max_timestamp = max_timestamp_utc.map(|limit| limit.naive_utc());
     let patterns = urls_to_remove
         .iter()
         .map(|url| Cow::<[u8]>::Borrowed(url.as_bytes()))
@@ -1370,6 +1436,9 @@ pub fn remove_log_entries_for_game(
         "game",
         &prefilter,
         |entry| {
+            if max_timestamp.is_some_and(|limit| entry.timestamp > limit) {
+                return false;
+            }
             if urls_to_remove.contains(clamp_chars(&entry.url, LOG_ENTRY_URL_MAX_CHARS)) {
                 return true;
             }
@@ -1405,7 +1474,6 @@ pub(crate) fn remove_log_entries_for_urls(
     )
 }
 
-#[allow(dead_code)]
 pub fn remove_log_entries_for_service(
     log_dir: &Path,
     service: &str,
@@ -2367,5 +2435,81 @@ mod tests {
         let remaining = fs::read_to_string(&log_path).unwrap();
         assert!(remaining.contains("/depot/555555/"));
         assert!(!remaining.contains("/depot/424242/"));
+    }
+
+    #[test]
+    fn plain_log_rewrite_waits_for_the_rest_of_a_partial_final_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let log_path = dir.path().join("access.log");
+        let deleted = log_line("/depot/424242/chunk/drop", "HIT");
+        let first_half =
+            "[steam] 192.0.2.10 / - - - [01/Oct/2026:10:00:00 +0000] \"GET /depot/555555/chunk/keep";
+        let second_half = " HTTP/1.1\" 200 1024 \"-\" \"Test\" \"HIT\" \"cdn.test\" \"-\"\n";
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let writer_path = log_path.clone();
+        let writer = std::thread::spawn(move || {
+            let mut file = fs::File::create(&writer_path).unwrap();
+            file.write_all(format!("{deleted}\n{first_half}").as_bytes())
+                .unwrap();
+            file.flush().unwrap();
+            ready_tx.send(()).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(80));
+            file.write_all(second_half.as_bytes()).unwrap();
+            file.flush().unwrap();
+        });
+        ready_rx.recv().unwrap();
+
+        let urls: HashSet<String> = ["/depot/424242/chunk/drop".to_string()]
+            .into_iter()
+            .collect();
+        let outcome = remove_log_entries_for_urls(dir.path(), &urls, None).unwrap();
+        writer.join().unwrap();
+
+        assert_eq!(outcome.lines_removed, 1);
+        assert_eq!(
+            fs::read_to_string(&log_path).unwrap(),
+            format!("{first_half}{second_half}")
+        );
+    }
+
+    #[test]
+    fn read_log_line_with_joins_a_split_line_and_counts_to_its_newline() {
+        let mut chunks = std::collections::VecDeque::from([
+            b"half-".to_vec(),
+            Vec::new(),
+            b"rest\n".to_vec(),
+        ]);
+        let mut line = Vec::new();
+        let bytes = read_log_line_with(
+            &mut line,
+            true,
+            std::time::Duration::from_millis(200),
+            std::time::Duration::from_millis(1),
+            |buf| {
+                let next = chunks.pop_front().unwrap_or_default();
+                buf.extend_from_slice(&next);
+                Ok(next.len())
+            },
+        )
+        .unwrap();
+
+        assert_eq!(line, b"half-rest\n");
+        assert_eq!(bytes, 10);
+
+        let mut immediate = Vec::new();
+        let partial_bytes = read_log_line_with(
+            &mut immediate,
+            false,
+            std::time::Duration::from_millis(200),
+            std::time::Duration::from_millis(1),
+            |buf| {
+                buf.extend_from_slice(b"half-");
+                Ok(5)
+            },
+        )
+        .unwrap();
+
+        assert_eq!(immediate, b"half-");
+        assert_eq!(partial_bytes, 5);
     }
 }

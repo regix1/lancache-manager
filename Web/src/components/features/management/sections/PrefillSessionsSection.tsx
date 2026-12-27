@@ -48,6 +48,7 @@ import { translateStageKeyMessage } from '@utils/stageKeyMessage';
 import { formatBytes } from '@utils/formatters';
 import { shownGameName } from '@utils/shownGameName';
 import { FormattedTimestamp } from '@components/common/FormattedDateTime';
+import { useConnectionLost } from '@hooks/useConnectionLost';
 import { useHeldValue } from '@hooks/useHeldValue';
 import { usePaginatedList } from '@hooks/usePaginatedList';
 import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
@@ -820,6 +821,7 @@ const PrefillSessionsSection: React.FC<PrefillSessionsSectionProps> = ({
   const { t } = useTranslation();
   const { mockMode } = useMockMode();
   const { on, off, isConnected } = useSignalR();
+  const connectionLost = useConnectionLost();
 
   // Accordion states
   const [liveSessionsExpanded, setLiveSessionsExpanded] = useState(true);
@@ -1737,7 +1739,13 @@ const PrefillSessionsSection: React.FC<PrefillSessionsSectionProps> = ({
             ) : sessions.length === 0 ? (
               <HeldHeight loading={historyLoading}>
                 {sessionsError ? (
-                  historyErrorBlock
+                  historyErrorBlock ||
+                  (!connectionLost && (
+                    <EmptyState
+                      variant="text"
+                      title={t('management.prefillSessions.errors.loadHistory')}
+                    />
+                  ))
                 ) : (
                   <EmptyState
                     icon={Clock}

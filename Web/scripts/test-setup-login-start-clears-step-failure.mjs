@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import React from 'react';
 import { heldPage, hookStore } from './component-hooks.mjs';
-import { elementsIn, textsIn, withStubs } from './component-tree.mjs';
+import { elementsIn, retryOn, textsIn, withStubs } from './component-tree.mjs';
 import { failedAttempt } from './failure-attempt.mjs';
 import { make } from './transpile-module.mjs';
 
@@ -38,6 +38,7 @@ const mountStep = (file, name, hookName, state) => {
       ...hooks,
       useTranslation: () => ({ t: (key) => key }),
       failedAttempt,
+      useRetry: retryOn(hooks),
       [hookName]: ({ onError }) => {
         reportError = onError;
         return {

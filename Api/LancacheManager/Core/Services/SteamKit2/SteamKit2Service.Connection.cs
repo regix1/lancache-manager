@@ -155,6 +155,11 @@ public partial class SteamKit2Service
                 _logger.LogInformation("Connecting to Steam...");
                 _steamClient!.Connect();
             }
+            else if (_steamClient!.IsConnected)
+            {
+                _connectedTcs.TrySetResult();
+                return;
+            }
             try
             {
                 TimeSpan wait = lastTry ? timeout - Stopwatch.GetElapsedTime(started) : timeout / 2;

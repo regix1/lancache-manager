@@ -30,7 +30,7 @@ public class ServiceScheduleRegistry : IServiceScheduleRegistry
     // pull the ground out from under. Every schedule asks the same question through the same code;
     // this is what makes the ANSWER differ, and it is reached through the key-to-OperationType map
     // (ScheduleOperationTypes) rather than by naming schedule keys.
-    private static readonly HashSet<OperationType> _cacheReadingOperations =
+    internal static readonly HashSet<OperationType> CacheReadingOperations =
     [
         OperationType.EvictionScan,
         OperationType.CacheSizeScan,
@@ -337,7 +337,7 @@ public class ServiceScheduleRegistry : IServiceScheduleRegistry
         if (operation.Status == OperationStatus.Skipped
             && _cacheScanGate is { } downloadGate
             && (operation.SkippedForDownload || downloadGate.CheckDownloadInProgress() is not null)
-            && _cacheReadingOperations.Contains(operation.Type)
+            && CacheReadingOperations.Contains(operation.Type)
             && TryFindScheduleKey(operation.Type, out var heldKey))
         {
             // A service with no loop would hold the run on a card nothing ever takes, so the run ends
@@ -1040,7 +1040,7 @@ public class ServiceScheduleRegistry : IServiceScheduleRegistry
 
         // A job that never walks the cache tree has no reason to wait for a download to finish, so it
         // gets the same question and a different answer.
-        if (!_cacheReadingOperations.Contains(operationType))
+        if (!CacheReadingOperations.Contains(operationType))
         {
             return new ScheduleRunCheck(null, notice);
         }
@@ -1077,7 +1077,7 @@ public class ServiceScheduleRegistry : IServiceScheduleRegistry
 
         if (_cacheScanGate is null
             || !ScheduleOperationTypes.ByServiceKey.TryGetValue(serviceKey, out var operationType)
-            || !_cacheReadingOperations.Contains(operationType))
+            || !CacheReadingOperations.Contains(operationType))
         {
             return Task.CompletedTask;
         }
@@ -1353,7 +1353,7 @@ public class ServiceScheduleRegistry : IServiceScheduleRegistry
         if (status is not { IsRunning: true }) return null;
         var operationType = ScheduleOperationTypes.ByServiceKey[serviceKey];
         var canceledScan = status.Status == OperationStatus.Canceling.ToWireString()
-            && _cacheReadingOperations.Contains(operationType);
+            && CacheReadingOperations.Contains(operationType);
         if (canceledScan) return null;
         // A detection of the other scan type does the other scan's work: the request waits and runs its own
         // scan after it, as the queue does. The request's type is the one a person asked for on the Games
@@ -1400,7 +1400,7 @@ public class ServiceScheduleRegistry : IServiceScheduleRegistry
                 || loop is ScheduledBackgroundService { DisabledInConfiguration: true }) continue;
             var status = await loop.ReadRunStatusAsync();
             var operationType = ScheduleOperationTypes.ByServiceKey[key];
-            var canceledScan = status.Run is { Canceled: true } && _cacheReadingOperations.Contains(operationType);
+            var canceledScan = status.Run is { Canceled: true } && CacheReadingOperations.Contains(operationType);
             var waiting = _tracker is not null
                 && _tracker.GetWaitingOperations().Any(operation => operation.Type == operationType
                     && operation.Status == OperationStatus.Queued

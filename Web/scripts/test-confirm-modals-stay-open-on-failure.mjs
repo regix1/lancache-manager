@@ -201,7 +201,8 @@ const runCorruptionFlow = async (mode, verify = verifyDialogLifecycle) => {
       projectCorruptionCounts,
       rowToggleHandlers: () => ({}),
       getNginxReopenGate: () => ({ available: true, reason: '' }),
-      sessionStore: { getItem: () => 'true', setItem: () => undefined },
+      useAuth: () => ({ sessionId: 'session-1' }),
+      sessionStore: { getItem: () => 'session-1', setItem: () => undefined },
       useNotifications: () => ({
         runs: [],
         addNotification: () => undefined,

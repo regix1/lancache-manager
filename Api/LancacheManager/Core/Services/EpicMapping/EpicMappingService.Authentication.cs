@@ -108,7 +108,20 @@ public partial class EpicMappingService
         }
         catch (ValidationException)
         {
-            if (_authStorage.TryInvalidateAuth(version, DropSignIn, lease))
+            bool invalidated;
+            try
+            {
+                invalidated = _authStorage.TryInvalidateAuth(version, DropSignIn, lease);
+            }
+            catch (Exception storageEx) when (storageEx is IOException or UnauthorizedAccessException)
+            {
+                // The login files stay until a later refusal or sign-out can write the folder again, so still drop
+                // the in-memory sign-in, notify status listeners, and let the refusal reach the caller.
+                _logger.LogError(storageEx, "Epic refused the saved sign-in, but the login files could not be cleared");
+                DropSignIn();
+                invalidated = true;
+            }
+            if (invalidated)
                 PushOrder.Send(() => _notifications.NotifyAdminAsync(SignalREvents.EpicAuthStatusChanged));
             throw;
         }
@@ -235,7 +248,7 @@ public partial class EpicMappingService
             _authStorage.RecordIntegrationLoginEnding(login, new IntegrationLoginEnding(
                 login.AttemptId,
                 windowEnded ? OperationStatus.Failed : OperationStatus.Canceled,
-                "errors.integration.attemptExpired"));
+                windowEnded ? "errors.integration.attemptExpired" : "errors.integration.signInCanceled"));
             await NotifyLoginEndedAsync(login);
             if (windowEnded) IntegrationLease.Refuse("attempt-expired");
             throw new OperationCanceledException();
@@ -326,7 +339,7 @@ public partial class EpicMappingService
             }
             // The request this cancel ends answers 499, so a browser reads how its sign-in ended by its attempt id.
             _authStorage.RecordIntegrationLoginEnding(login, new IntegrationLoginEnding(
-                login.AttemptId, OperationStatus.Canceled, "errors.integration.attemptExpired"));
+                login.AttemptId, OperationStatus.Canceled, "errors.integration.signInCanceled"));
             throw;
         }
         catch (OperationCanceledException ex) when (ex.InnerException is not TimeoutException)

@@ -9,22 +9,24 @@ namespace LancacheManager.Tests;
 
 /// <summary>
 /// A scan parked behind another job asks the download gate again when it is promoted. When the gate
-/// refuses, the waiting row ends skipped on the refusal's own key, so the card says why in the reader's
-/// language: a client download writing to the cache, or a download tracker that has not reported yet.
+/// refuses (a client download writing to the cache, or a download tracker that has not reported yet),
+/// a cache-reading scan that the schedule holds ends skipped on the waits key, while corruption
+/// detection ends skipped on the refusal's own key.
 /// </summary>
 public sealed class ScanDeclineReasonKeyTests
 {
     private const string DownloadInProgressKey = "errors.unmappedRemoval.downloadInProgress";
     private const string TrackerNotReportedKey = "errors.unmappedRemoval.trackerNotReported";
+    private const string WaitsForDownloadKey = "management.sections.data.runEvictionScanWaitsForDownload";
 
     [Theory]
-    [InlineData(OperationType.CacheSizeScan, false, DownloadInProgressKey)]
-    [InlineData(OperationType.GameDetection, false, DownloadInProgressKey)]
+    [InlineData(OperationType.CacheSizeScan, false, WaitsForDownloadKey)]
+    [InlineData(OperationType.GameDetection, false, WaitsForDownloadKey)]
     [InlineData(OperationType.CorruptionDetection, false, DownloadInProgressKey)]
-    [InlineData(OperationType.CacheSizeScan, true, TrackerNotReportedKey)]
-    [InlineData(OperationType.GameDetection, true, TrackerNotReportedKey)]
+    [InlineData(OperationType.CacheSizeScan, true, WaitsForDownloadKey)]
+    [InlineData(OperationType.GameDetection, true, WaitsForDownloadKey)]
     [InlineData(OperationType.CorruptionDetection, true, TrackerNotReportedKey)]
-    public async Task APromotedScanTheGateRefusesEndsSkippedOnTheRefusalKeyAsync(
+    public async Task APromotedScanTheGateRefusesEndsSkippedOnItsKeyAsync(
         OperationType type, bool trackerUnreported, string expectedKey)
     {
         var snapshot = new DownloadSpeedSnapshot();
@@ -39,7 +41,8 @@ public sealed class ScanDeclineReasonKeyTests
             tracker,
             OperationConflictTestServices.Create(tracker, NullLogger<OperationConflictChecker>.Instance),
             NullLogger<OperationWaitlistService>.Instance);
-        var blockerId = tracker.RegisterOperation(OperationType.LogProcessing, "Blocker", new CancellationTokenSource());
+        using var blockerCts = new CancellationTokenSource();
+        var blockerId = tracker.RegisterOperation(OperationType.LogProcessing, "Blocker", blockerCts);
 
         OperationStartResponse waiting = await queue.EnqueueAsync(type, ConflictScope.Bulk(), name, start,
             OperationConflictTestServices.RequestKeyFor(type));

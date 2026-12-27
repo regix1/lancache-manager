@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import React from 'react';
 import { hookStore } from './component-hooks.mjs';
-import { buttonLabeled, elementsIn, withStubs } from './component-tree.mjs';
+import { buttonLabeled, elementsIn, retryOn, withStubs } from './component-tree.mjs';
 import { mount, setup, steamContext, useSteamAuthentication } from './integration-sign-in.mjs';
 import { settle } from './sign-in-ending.mjs';
 import {
@@ -59,6 +59,7 @@ const drawSignInDialog = (name, props) => {
       useTranslation: () => ({ t: (key) => key }),
       useSignalR: () => ({ on: noop, off: noop }),
       useHeldValue: (value) => value,
+      useRetry: retryOn(store.hooks),
       accessReasonKey,
       useCopyFeedback: () => [false, noop]
     })

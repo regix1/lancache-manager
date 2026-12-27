@@ -11,12 +11,7 @@ import { ApiError } from '@services/apiError';
 import { type AuthMode } from '@services/auth.service';
 import { formatServiceLabel } from '@utils/serviceDisplayName';
 import { changeFailure, getErrorMessage, isUnansweredError } from '@utils/error';
-import {
-  failedAttempt,
-  failedWith,
-  type ChangeFailure,
-  type FailureAttempt
-} from '@utils/failureAttempt';
+import { failedWith, type ChangeFailure } from '@utils/failureAttempt';
 import { useNotifications } from '@contexts/notifications';
 import { NOTIFICATION_TITLE_KEYS } from '@contexts/notifications/notificationTitleKeys';
 import { REMOVAL_TYPES } from '@contexts/notifications/constants';
@@ -197,7 +192,7 @@ const LogRemovalManager: React.FC<LogRemovalManagerProps> = ({ authMode, mockMod
   // Read when a delete answers, to learn whether the person closed the dialog while it waited.
   const pendingLogFileDeletionRef = useRef(pendingLogFileDeletion);
   pendingLogFileDeletionRef.current = pendingLogFileDeletion;
-  const [logFileDeleteError, setLogFileDeleteError] = useState<FailureAttempt | null>(null);
+  const [logFileDeleteError, setLogFileDeleteError] = useState<ChangeFailure | null>(null);
   const [showMoreServices, setShowMoreServices] = useState<Record<string, boolean>>({});
   const [showBatchConfirm, setShowBatchConfirm] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -539,7 +534,14 @@ const LogRemovalManager: React.FC<LogRemovalManagerProps> = ({ authMode, mockMod
       // confirmed; once closed, or replaced by another datasource's dialog, it is reported as a
       // notification.
       if (pendingLogFileDeletionRef.current === datasourceName) {
-        setLogFileDeleteError(failedAttempt(getErrorMessage(err)));
+        setLogFileDeleteError(
+          failedWith(changeFailure(t('management.logRemoval.errors.deleteFailed'), err))
+        );
+      } else if (isUnansweredError(err)) {
+        onError?.(
+          t('management.logRemoval.modal.deleteEntireLogFile'),
+          t('common.errors.changeNoAnswer')
+        );
       } else {
         onError?.(t('management.logRemoval.errors.deleteFailed'), err);
       }
@@ -1134,7 +1136,7 @@ const LogRemovalManager: React.FC<LogRemovalManagerProps> = ({ authMode, mockMod
             key={logFileDeleteError.attempt}
             color="error"
             icon={null}
-            title={t('management.logRemoval.errors.deleteFailed')}
+            title={logFileDeleteError.title}
           >
             {logFileDeleteError.text}
           </Alert>

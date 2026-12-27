@@ -150,8 +150,7 @@ public class AccountSetupController : ControllerBase
         // above read sign-in on but whose save landed after that delete is taken back here.
         if (_accessService?.AllowsKeyRecovery() == true)
         {
-            context.UserAccounts.Remove(account);
-            await context.SaveChangesAsync();
+            await context.UserAccounts.Where(candidate => candidate.Id == account.Id).ExecuteDeleteAsync();
             return Conflict(new AccountSetupRefusalResponse
             {
                 StageKey = AccountSetupRefusalResponse.SignInOff,
@@ -314,8 +313,15 @@ public class AccountSetupController : ControllerBase
         // A normal restart opens the first-account claim deadline, but it must not advertise
         // password recovery by itself. The host script calls this route immediately after its
         // deliberate restart, joining proof of the key with the short post-start window.
-        if (!_claimWindow.OpenRecovery())
+        if (!_claimWindow.OpenRecovery(() => _apiKeyService.ValidateApiKey(request.ApiKey)))
         {
+            // A key change replaces the key before it closes recovery, so an old key is refused here
+            // without touching a recovery opened afterwards with the new key.
+            if (!_apiKeyService.ValidateApiKey(request.ApiKey))
+            {
+                return KeyRefusal();
+            }
+
             return StatusCode(
                 StatusCodes.Status403Forbidden,
                 new AccountSetupRefusalResponse
@@ -323,14 +329,6 @@ public class AccountSetupController : ControllerBase
                     StageKey = AccountSetupRefusalResponse.RecoveryWindowClosed,
                     Error = "The window for recovering the main administrator password has closed. Restart the application and run the recovery script again."
                 });
-        }
-
-        // A key change replaces the key first and closes the recovery after it, so one that ran since the check
-        // above is seen here.
-        if (!_apiKeyService.ValidateApiKey(request.ApiKey))
-        {
-            _claimWindow.CloseRecovery();
-            return KeyRefusal();
         }
 
         return Ok(MessageResponse.Ok("Password recovery opened"));
@@ -344,6 +342,14 @@ public class AccountSetupController : ControllerBase
         {
             StageKey = AccountSetupRefusalResponse.ApiKeyRequired,
             Error = "A valid API key is required"
+        });
+
+    private ObjectResult RecoveryClosedRefusal() => StatusCode(
+        StatusCodes.Status403Forbidden,
+        new AccountSetupRefusalResponse
+        {
+            StageKey = AccountSetupRefusalResponse.RecoveryWindowClosed,
+            Error = "The window for recovering the main administrator password has closed. Run the recovery script to reopen it."
         });
 
     /// <summary>
@@ -385,13 +391,7 @@ public class AccountSetupController : ControllerBase
         // latter, while only the host script can open the former after proving the API key.
         if (!_claimWindow.IsRecoveryOpen)
         {
-            return StatusCode(
-                StatusCodes.Status403Forbidden,
-                new AccountSetupRefusalResponse
-                {
-                    StageKey = AccountSetupRefusalResponse.RecoveryWindowClosed,
-                    Error = "The window for recovering the main administrator password has closed. Run the recovery script to reopen it."
-                });
+            return RecoveryClosedRefusal();
         }
 
         await using var context = await _dbContextFactory.CreateDbContextAsync();
@@ -438,6 +438,11 @@ public class AccountSetupController : ControllerBase
         await AccountsController._accountWriteLock.WaitAsync();
         try
         {
+            if (!_claimWindow.IsRecoveryOpen)
+            {
+                return RecoveryClosedRefusal();
+            }
+
             string passwordHash = _passwordHasher.HashPassword(account, request.Password);
             // A new key ends what the old one was allowed, also a recovery that is under way.
             if (!_apiKeyService.ValidateApiKey(request.ApiKey))
@@ -473,6 +478,13 @@ public class AccountSetupController : ControllerBase
             {
                 return KeyRefusal();
             }
+
+            // Close the window before releasing the lock so a concurrent recovery that also passed the
+            // initial check cannot overwrite the password that just landed. A failure after the store
+            // leaves recovery closed as well, matching that the new password is already in place.
+            // GetSetupStatus also treats an open window plus an existing account as recovery, which
+            // would otherwise reopen the wizard and invite another reset.
+            _claimWindow.Expire();
         }
         catch (Exception ex) when (!_apiKeyService.ValidateApiKey(request.ApiKey))
         {
@@ -507,11 +519,6 @@ public class AccountSetupController : ControllerBase
             targetAccountId: account.Id);
 
         _logger.LogInformation("Password recovered for main administrator {Username}", account.Username);
-
-        // Same reason as first-admin: GetSetupStatus reports recovery while the window is open and
-        // an account exists. A local client clear is overwritten by the next status fetch, which
-        // re-opens the wizard and invites another reset of a password that already landed.
-        _claimWindow.Expire();
 
         return Ok(MessageResponse.Ok("Password reset"));
     }

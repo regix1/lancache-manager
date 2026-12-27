@@ -37,6 +37,7 @@ const MemoryDiagnostics: React.FC = () => {
   const { isConnected } = useSignalR();
   const [stats, setStats] = useState<MemoryStats | null>(null);
   const [loading, setLoading] = useState(true);
+  const [retrying, setRetrying] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const refreshedAt = useFormattedDateTime(stats?.timestamp);
   // Mount, reconnect and Retry can overlap, so only the newest read may write the page.
@@ -44,6 +45,7 @@ const MemoryDiagnostics: React.FC = () => {
 
   const fetchMemoryStats = async () => {
     const request = ++statsRequestRef.current;
+    setRetrying(true);
     try {
       // The error stays drawn until this read answers, so a Retry keeps its box and busy state.
       const data = await ApiService.getMemoryStats<MemoryStats>();
@@ -55,6 +57,8 @@ const MemoryDiagnostics: React.FC = () => {
       const detail = getErrorMessage(err);
       console.error('Failed to fetch memory stats:', detail);
       setError(detail);
+    } finally {
+      if (request === statsRequestRef.current) setRetrying(false);
     }
     setLoading(false);
   };
@@ -112,6 +116,7 @@ const MemoryDiagnostics: React.FC = () => {
           message={error}
           retryLabel={t('common.retry')}
           onRetry={() => fetchMemoryStats()}
+          retrying={retrying}
         />
       </div>
     );
@@ -135,6 +140,7 @@ const MemoryDiagnostics: React.FC = () => {
           message={error}
           retryLabel={t('common.retry')}
           onRetry={() => fetchMemoryStats()}
+          retrying={retrying}
         />
       )}
 

@@ -171,6 +171,9 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
   const [loadingDefaultPrefs, setLoadingDefaultPrefs] = useState(true);
   const [defaultPrefsError, setDefaultPrefsError] = useState<string | null>(null);
   const [prefillConfigError, setPrefillConfigError] = useState<string | null>(null);
+  // The services with no row when the running batch began; null while no batch runs. Beside the error
+  // box their rows wait for the end of the batch, so the card does not move row by row.
+  const [unreadPrefill, setUnreadPrefill] = useState<GameServiceId[] | null>(null);
   const defaultPrefsRequestRef = useRef(0);
   const defaultPrefsLoadedRef = useRef(false);
   // Fields written or pushed since the newest reload started keep their screen value when it answers.
@@ -191,6 +194,7 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
   const [prefillConfigs, setPrefillConfigs] = useState<
     Record<GameServiceId, GuestPrefillConfig | null>
   >(() => prefillServiceRecord<GuestPrefillConfig | null>(() => null));
+  const prefillConfigsRef = useRef(prefillConfigs);
   const [loadingPrefillConfigs, setLoadingPrefillConfigs] = useState<
     Record<GameServiceId, boolean>
   >(() => prefillServiceRecord<boolean>(() => false));
@@ -425,15 +429,17 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
     (service: PrefillServiceConfig, data: GuestPrefillConfigChangedPayload) => {
       prefillPushesRef.current.set(service.id, (prefillPushesRef.current.get(service.id) ?? 0) + 1);
       prefillChangedRef.current.add(service.id);
+      const nextConfig: GuestPrefillConfig = {
+        enabledByDefault: data.enabledByDefault,
+        durationHours: data.durationHours,
+        maxThreadCount: service.supportsMaxThreads
+          ? (data[service.configEventThreadField] ?? null)
+          : null
+      };
+      prefillConfigsRef.current = { ...prefillConfigsRef.current, [service.id]: nextConfig };
       setPrefillConfigs((prev: Record<GameServiceId, GuestPrefillConfig | null>) => ({
         ...prev,
-        [service.id]: {
-          enabledByDefault: data.enabledByDefault,
-          durationHours: data.durationHours,
-          maxThreadCount: service.supportsMaxThreads
-            ? (data[service.configEventThreadField] ?? null)
-            : null
-        }
+        [service.id]: nextConfig
       }));
     },
     []
@@ -498,49 +504,68 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
   // Guest prefill config load/update, driven by PREFILL_SERVICES. Only services that
   // support a thread cap send or read maxThreadCount; the anonymous ones never carry the
   // field on the wire, so it is omitted from their request body and pinned to null locally.
-  // Resolves true only when this service's read answered and was applied.
-  const loadPrefillConfig = useCallback(async (service: PrefillServiceConfig, request: number) => {
-    try {
-      setLoadingPrefillConfigs((prev: Record<GameServiceId, boolean>) => ({
-        ...prev,
-        [service.id]: true
-      }));
-      const configResponse = await fetch(service.guestConfigPath, ApiService.getFetchOptions());
-      await assertOk(configResponse);
-      const config = (await configResponse.json()) as GuestPrefillConfigResponse;
-      if (request !== prefillConfigRequestRef.current) return false;
-      if (!prefillChangedRef.current.has(service.id)) {
-        setPrefillConfigs((prev: Record<GameServiceId, GuestPrefillConfig | null>) => ({
-          ...prev,
-          [service.id]: toGuestPrefillConfig(service, config)
-        }));
-      }
-      return true;
-    } catch (err) {
-      if (request !== prefillConfigRequestRef.current) return false;
-      setPrefillConfigError(getErrorMessage(err));
-      return false;
-    } finally {
-      if (request === prefillConfigRequestRef.current) {
+  // Resolves with the reason only when the first read of this service failed.
+  const loadPrefillConfig = useCallback(
+    async (service: PrefillServiceConfig, request: number): Promise<string | null> => {
+      try {
         setLoadingPrefillConfigs((prev: Record<GameServiceId, boolean>) => ({
           ...prev,
-          [service.id]: false
+          [service.id]: true
         }));
+        const configResponse = await fetch(service.guestConfigPath, ApiService.getFetchOptions());
+        await assertOk(configResponse);
+        const config = (await configResponse.json()) as GuestPrefillConfigResponse;
+        if (request !== prefillConfigRequestRef.current) return null;
+        if (!prefillChangedRef.current.has(service.id)) {
+          const loaded = toGuestPrefillConfig(service, config);
+          prefillConfigsRef.current = { ...prefillConfigsRef.current, [service.id]: loaded };
+          setPrefillConfigs((prev: Record<GameServiceId, GuestPrefillConfig | null>) => ({
+            ...prev,
+            [service.id]: loaded
+          }));
+        }
+        return null;
+      } catch (err) {
+        if (request !== prefillConfigRequestRef.current) return null;
+        if (prefillConfigsRef.current[service.id] !== null) {
+          // The row keeps the values it loaded or received by push; the next reconnect asks again.
+          console.error(
+            `[GuestConfiguration] Failed to reload ${service.id} guest prefill config:`,
+            getErrorMessage(err)
+          );
+          return null;
+        }
+        return getErrorMessage(err);
+      } finally {
+        if (request === prefillConfigRequestRef.current) {
+          setLoadingPrefillConfigs((prev: Record<GameServiceId, boolean>) => ({
+            ...prev,
+            [service.id]: false
+          }));
+        }
       }
-    }
-  }, []);
+    },
+    []
+  );
 
   // Mount, reconnect and Retry each reload every service as one batch, and batches can overlap;
   // only the newest batch writes values, the error or the loading flags. The error box stays up
-  // while a Retry runs and clears once every read of the newest batch succeeded.
+  // while a Retry runs. It comes, or clears, once every read of the newest batch has ended, so the
+  // rows still being read keep their room.
   const loadPrefillConfigs = useCallback(() => {
     const request = ++prefillConfigRequestRef.current;
     prefillChangedRef.current.clear();
+    const missing = PREFILL_SERVICES.map((service: PrefillServiceConfig) => service.id).filter(
+      (id: GameServiceId) => prefillConfigsRef.current[id] === null
+    );
+    // A batch that replaces a running one keeps that one's list.
+    setUnreadPrefill((previous: GameServiceId[] | null) => previous ?? missing);
     void Promise.all(
       PREFILL_SERVICES.map((service: PrefillServiceConfig) => loadPrefillConfig(service, request))
-    ).then((applied: boolean[]) => {
-      if (request === prefillConfigRequestRef.current && !applied.includes(false)) {
-        setPrefillConfigError(null);
+    ).then((failures: (string | null)[]) => {
+      if (request === prefillConfigRequestRef.current) {
+        setPrefillConfigError(failures.find((failure) => failure !== null) ?? null);
+        setUnreadPrefill(null);
       }
     });
   }, [loadPrefillConfig]);
@@ -1066,6 +1091,25 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
     );
   });
 
+  const prefillRowShown = (service: PrefillServiceConfig): boolean =>
+    prefillConfigs[service.id] !== null && unreadPrefill?.includes(service.id) !== true;
+  const anyPrefillLoaded = PREFILL_SERVICES.some(prefillRowShown);
+  const allPrefillLoaded = PREFILL_SERVICES.every(prefillRowShown);
+  const readPrefillServiceRows = prefillServiceRows.filter(
+    (_row: React.ReactElement, index: number) => prefillRowShown(PREFILL_SERVICES[index])
+  );
+  const prefillErrorBlock = prefillConfigError !== null && !allPrefillLoaded && (
+    <ErrorBlock
+      title={t('user.guest.prefill.errors.loadConfig')}
+      message={prefillConfigError}
+      retryLabel={t('common.retry')}
+      onRetry={loadPrefillConfigs}
+      retrying={PREFILL_SERVICES.some(
+        (service: PrefillServiceConfig) => loadingPrefillConfigs[service.id]
+      )}
+    />
+  );
+
   const guestPrefillRows = (
     <>
       <div className="users-svc-head users-svc--two" aria-hidden="true">
@@ -1314,18 +1358,21 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
           }
         >
           {/* An unread row holds only bars, which would never end after a failed read */}
-          {prefillConfigError !== null ? (
-            <HeldHeight loading={<div className="user-settings-group">{guestPrefillRows}</div>}>
-              <ErrorBlock
-                title={t('user.guest.prefill.errors.loadConfig')}
-                message={prefillConfigError}
-                retryLabel={t('common.retry')}
-                onRetry={loadPrefillConfigs}
-                retrying={PREFILL_SERVICES.some(
-                  (service: PrefillServiceConfig) => loadingPrefillConfigs[service.id]
-                )}
-              />
-            </HeldHeight>
+          {prefillErrorBlock ? (
+            anyPrefillLoaded ? (
+              <>
+                {prefillErrorBlock}
+                <div className="users-svc-head users-svc--two" aria-hidden="true">
+                  <span>{t('user.panes.prefs.accessLasts')}</span>
+                  <span>{t('user.panes.prefs.threads')}</span>
+                </div>
+                {readPrefillServiceRows}
+              </>
+            ) : (
+              <HeldHeight loading={<div className="user-settings-group">{guestPrefillRows}</div>}>
+                {prefillErrorBlock}
+              </HeldHeight>
+            )
           ) : (
             guestPrefillRows
           )}
@@ -1340,6 +1387,7 @@ const GuestConfiguration: React.FC<GuestConfigurationProps> = ({
                 message={defaultPrefsError}
                 retryLabel={t('common.retry')}
                 onRetry={() => loadDefaultGuestPreferences()}
+                retrying={loadingDefaultPrefs}
               />
             </HeldHeight>
           ) : (

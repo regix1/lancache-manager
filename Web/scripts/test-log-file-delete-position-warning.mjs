@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { ApiError, failedAttempt } from './failure-attempt.mjs';
+import { ApiError, changeFailure, failedWith, isUnansweredError } from './failure-attempt.mjs';
 import { bindLifted, liftConstArrow } from './transpile-module.mjs';
 
 const LOG_REMOVAL_PATH = 'src/components/features/management/log-processing/LogRemovalManager.tsx';
@@ -24,7 +24,9 @@ test('a log file delete that could not save updated positions shows an amber war
     deletingLogFileRef: { current: new Set() },
     setPendingLogFileDeletion: () => undefined,
     setLogFileDeleteError: () => undefined,
-    failedAttempt,
+    failedWith,
+    changeFailure,
+    isUnansweredError,
     addNotification: (entry) => notifications.push(entry),
     loadData: () => Promise.resolve(),
     t: (key) => key,
@@ -65,7 +67,9 @@ test('a log file delete refused after its files were gone still shows the positi
     deletingLogFileRef: { current: new Set() },
     setPendingLogFileDeletion: () => undefined,
     setLogFileDeleteError: (attempt) => shownErrors.push(attempt),
-    failedAttempt,
+    failedWith,
+    changeFailure,
+    isUnansweredError,
     addNotification: (entry) => notifications.push(entry),
     loadData: () => Promise.resolve(),
     t: (key) => key,

@@ -280,9 +280,18 @@ public sealed class ExternalSignInService
         if (!_sessionService.IsCurrentKey(shownKeyHash))
         {
             await _sessionService.RevokeSessionAsync(session.Session.Id);
-            if (accountCreated)
+            if (accountMissing)
             {
-                await RemoveUnusedAccountAsync(account.Id);
+                if (owner)
+                {
+                    await RemoveUnusedAccountAsync(account.Id);
+                }
+                else
+                {
+                    // It goes also while a second sign-in of the same person uses it, so a callback that read
+                    // the row after this insert cannot leave the account behind after the key change.
+                    await context.UserAccounts.Where(candidate => candidate.Id == account.Id).ExecuteDeleteAsync();
+                }
             }
             await _notifications.NotifyAllAsync(SignalREvents.AccountsChanged);
             throw new ValidationException("The API key was replaced during the sign-in");
@@ -305,7 +314,7 @@ public sealed class ExternalSignInService
             session.Session.Id,
             session.RawToken,
             session.Session.ExpiresAtUtc,
-            accountCreated);
+            accountMissing);
     }
 
     /// <summary>
@@ -372,7 +381,7 @@ public sealed class ExternalSignInService
     public async Task CancelAsync(ExternalSignInResult signIn)
     {
         await _sessionService.RevokeSessionAsync(signIn.SessionId);
-        if (signIn.AccountCreated && !_accessService.HasOwnerAccount(signIn.AccountId))
+        if (signIn.AccountMissing && !_accessService.HasOwnerAccount(signIn.AccountId))
         {
             await RemoveUnusedAccountAsync(signIn.AccountId);
         }
@@ -395,12 +404,7 @@ public sealed class ExternalSignInService
             return;
         }
 
-        UserAccount? account = await context.UserAccounts.SingleOrDefaultAsync(candidate => candidate.Id == accountId);
-        if (account is not null)
-        {
-            context.UserAccounts.Remove(account);
-            await context.SaveChangesAsync();
-        }
+        await context.UserAccounts.Where(candidate => candidate.Id == accountId).ExecuteDeleteAsync();
     }
 
     /// <summary>
@@ -419,7 +423,7 @@ public sealed class ExternalSignInService
         }
     }
 
-    public async Task<IDisposable> EnterSetupAsync(CancellationToken cancellationToken)
+    public static async Task<IDisposable> EnterSetupAsync(CancellationToken cancellationToken = default)
     {
         await _setupLock.WaitAsync(cancellationToken);
         return new SetupLease();

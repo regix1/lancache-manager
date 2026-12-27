@@ -250,7 +250,7 @@ public class LinuxPathResolver : PathResolverBase
 
             string mountPoint = DecodeMountPath(parts[1]);
             if (CacheManagementService.IsSameOrNestedCachePath(fullPath, mountPoint)
-                && (nearest is null || mountPoint.Length > nearest.Value.MountPoint.Length))
+                && (nearest is null || mountPoint.Length >= nearest.Value.MountPoint.Length))
             {
                 nearest = (mountPoint, parts[3]);
             }

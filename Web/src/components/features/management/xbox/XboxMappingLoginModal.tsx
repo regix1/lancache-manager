@@ -9,7 +9,7 @@ interface XboxMappingLoginModalProps {
   actions: XboxAuthActions;
   onCancelLogin?: () => void;
   loginDeadline?: number | null;
-  onRetry?: () => void;
+  onRetry?: () => void | Promise<unknown>;
 }
 
 // Thin adapter: gives XboxAuthModal the manager's own Xbox sign-in (useXboxMappingAuth), where a Prefill

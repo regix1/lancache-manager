@@ -171,6 +171,7 @@ const mountPreferences = ({
     pushedPreferences: { current: new Map() },
     pushedThemes: { current: new Map() },
     rereadIds: { current: new Set() },
+    rereadPromises: { current: new Map() },
     loadGenerations: { current: new Map() },
     preferencesRef: { current: {} }
   };
@@ -380,7 +381,7 @@ test('the markers the load reads are the markers the resync clears', () => {
   assert.ok(resync.includes('loadedIds.current.delete(sessionId)'));
   assert.ok(resync.includes('failedIds.current.delete(sessionId)'));
   assert.ok(
-    !resync.includes('loadingIds'),
+    !resync.includes('loadingIds.current.delete'),
     'a load already on the wire owns the session and this one folds into it'
   );
 });

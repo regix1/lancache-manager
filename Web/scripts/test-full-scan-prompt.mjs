@@ -20,6 +20,16 @@ import {
 
 const path = 'src/App.tsx';
 const cancelSource = liftHookCallback(path, 'useCallback', 'fullScanRequestRef.current?.abort()');
+const wasDismissedSource = liftHookCallback(
+  path,
+  'useCallback',
+  "sessionStore.getItem('fullScanModalDismissed')"
+);
+const markDismissedSource = liftHookCallback(
+  path,
+  'useCallback',
+  "sessionStore.setItem('fullScanModalDismissed'"
+);
 const openSource = liftHookCallback(path, 'useCallback', 'setFullScanFailure(null)');
 const refreshSource = liftHookCallback(path, 'useCallback', 'ApiService.getSchedules');
 const failureSource = liftConstArrow(path, 'showFullScanFailure');
@@ -45,7 +55,12 @@ const required = (isRunning = false) => [
 ];
 const current = [{ key: 'depotMapping', isRunning: false, pendingFullScan: null }];
 
-const mount = (authMode = 'authenticated', getSchedules = undefined) => {
+const mount = (
+  authMode = 'authenticated',
+  getSchedules = undefined,
+  sessionId = 'session-a',
+  sessionStore = new MemoryStorage()
+) => {
   const state = { visible: false, gap: undefined, apps: undefined };
   // Every value the prompt's visibility was set to, the button that is busy and the failure drawn.
   const shown = [];
@@ -58,11 +73,11 @@ const mount = (authMode = 'authenticated', getSchedules = undefined) => {
   const windowHandlers = new Map();
   const requests = [];
   const errors = [];
-  const sessionStore = new MemoryStorage();
   const fullScanActionRunningRef = { current: false };
   const fullScanRequestRef = { current: null };
   const bindings = {
     authMode,
+    sessionId,
     fullScanActionRunningRef,
     fullScanRequestRef,
     fullScanPromptOwedRef: { current: false },
@@ -79,8 +94,6 @@ const mount = (authMode = 'authenticated', getSchedules = undefined) => {
     isTimeoutError,
     isUnansweredError,
     sessionStore,
-    wasModalDismissed: () => sessionStore.getItem('fullScanModalDismissed') === 'true',
-    markModalDismissed: () => sessionStore.setItem('fullScanModalDismissed', 'true'),
     setShowFullScanRequiredModal: (value) => {
       state.visible = value;
       shown.push(value);
@@ -118,6 +131,8 @@ const mount = (authMode = 'authenticated', getSchedules = undefined) => {
     APP_EVENTS: { SHOW_FULL_SCAN_MODAL: 'show-full-scan-modal' }
   };
   bindings.cancelFullScanCheck = bindLifted(cancelSource, bindings);
+  bindings.wasModalDismissed = bindLifted(wasDismissedSource, bindings);
+  bindings.markModalDismissed = bindLifted(markDismissedSource, bindings);
   bindings.openFullScanPrompt = bindLifted(openSource, bindings);
   bindings.refreshFullScanPrompt = bindLifted(refreshSource, bindings);
   bindings.showFullScanFailure = bindLifted(failureSource, bindings);
@@ -126,6 +141,7 @@ const mount = (authMode = 'authenticated', getSchedules = undefined) => {
     cleanup?.();
     cleanup = bindLifted(eventsSource, { ...bindings, showFullScanRequiredModal: state.visible })();
   };
+  const resetSession = bindLifted(sessionSource, bindings);
   render();
   return {
     state,
@@ -144,7 +160,15 @@ const mount = (authMode = 'authenticated', getSchedules = undefined) => {
     download: bindLifted(downloadSource, bindings),
     scan: bindLifted(scanSource, bindings),
     dismiss: bindLifted(dismissSource, bindings),
-    resetSession: bindLifted(sessionSource, bindings),
+    resetSession,
+    setSession: (nextSessionId) => {
+      bindings.sessionId = nextSessionId;
+      bindings.wasModalDismissed = bindLifted(wasDismissedSource, bindings);
+      bindings.markModalDismissed = bindLifted(markDismissedSource, bindings);
+      bindings.refreshFullScanPrompt = bindLifted(refreshSource, bindings);
+      resetSession();
+      render();
+    },
     unmount: () => cleanup?.()
   };
 };
@@ -534,18 +558,55 @@ test('a new action, a started run, a succeeded run and a new session each end th
   }
 });
 
-test('an owed read that fails shows its popup, opens nothing and stays owed', async () => {
-  const app = await afterFailedAction('download');
-  app.requests[0].reject(new Error('Server unavailable'));
-  await settled();
+test('an owed read that fails opens the prompt and shows no popup', async () => {
+  for (const error of [
+    new Error('Server unavailable'),
+    new ApiError({ status: 502, kind: 'http', body: null, message: 'HTTP 502' })
+  ]) {
+    const app = await afterFailedAction('download');
+    app.requests[0].reject(error);
+    await settled();
+    assert.equal(app.state.visible, true);
+    assert.deepEqual(app.errors, []);
+    app.unmount();
+  }
+});
+
+test('a failed import completion event clears the download busy state while the request stays open', async () => {
+  const app = await duringAction('download');
+  app.emit('DepotMappingStarted');
   assert.equal(app.state.visible, false);
-  assert.equal(app.errors.length, 1);
-  assert.equal(app.errors[0][2].silent, false);
-  app.render();
-  assert.equal(app.requests.length, 2, 'the owed read is not sent again');
-  app.requests[1].reject(LOST_ANSWERS['the answer took too long']());
+  app.emit('DepotMappingComplete', { success: false, status: 'failed' });
+  app.requests.at(-1).resolve(required());
   await settled();
   assert.equal(app.state.visible, true);
+  assert.equal(app.busy.action, null, 'download stayed busy after DepotMappingComplete failed');
+  app.unmount();
+});
+
+test('dismissing the prompt stays dismissed after reload in the same session and opens in another session', async () => {
+  const sessionStore = new MemoryStorage();
+  const app = mount('authenticated', undefined, 'a', sessionStore);
+  app.emit('AutomaticScanSkipped');
+  app.requests[0].resolve(required());
+  await settled();
+  assert.equal(app.state.visible, true);
+  app.dismiss();
+  assert.equal(app.state.visible, false);
+
+  app.setSession('b');
+  app.emit('AutomaticScanSkipped');
+  assert.equal(app.requests.length, 2, 'switching to session b did not check the full scan prompt');
+  app.requests[1].resolve(required());
+  await settled();
+  assert.equal(app.state.visible, true, 'switching to session b left the prompt dismissed');
+  app.unmount();
+
+  const reloaded = mount('authenticated', undefined, 'a', sessionStore);
+  reloaded.emit('AutomaticScanSkipped');
+  assert.equal(reloaded.requests.length, 0, 'reloading session a lost the dismissal');
+  assert.equal(reloaded.state.visible, false);
+  reloaded.unmount();
 });
 
 test('a skipped scan whose schedule read runs out opens nothing', async () => {

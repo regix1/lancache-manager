@@ -24,6 +24,7 @@ test('an older memory read that fails after a newer one answered leaves the figu
       setStats: (value) => state.stats.push(value),
       setError: (value) => state.errors.push(value),
       setLoading: (value) => state.loading.push(value),
+      setRetrying: () => undefined,
       getErrorMessage: (error) => error.message,
       console: { error: () => undefined }
     }

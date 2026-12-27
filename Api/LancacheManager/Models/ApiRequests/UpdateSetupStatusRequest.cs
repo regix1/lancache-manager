@@ -72,8 +72,8 @@ public class UpdateSetupStatusRequest
 
     /// <summary>
     /// Opaque JSON string describing per-platform completion state. The frontend
-    /// serializes a <c>{ steam, epic }</c> object and this server persists it
-    /// verbatim - no server-side interpretation beyond pass-through. Null clears it.
+    /// serializes a <c>{ steam, epic }</c> object. The server merges it with the
+    /// stored object, so a platform that is already finished stays finished. Null clears it.
     /// </summary>
     [JsonPropertyName("completedPlatforms")]
     public string? CompletedPlatforms

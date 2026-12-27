@@ -236,7 +236,7 @@ public partial class CacheManagementService
                                     {
                                         StageKey = "errors.unmappedRemoval.logsMissing"
                                     }
-                                    : LogsBehind(datasource.Name);
+                                    : RustLogProcessorService.LogsBehind(datasource.Name);
                             }
                         }
                     }
@@ -356,12 +356,6 @@ public partial class CacheManagementService
 
         return Task.FromResult<Guid?>(operationId);
     }
-
-    private static ConflictException LogsBehind(string datasourceName) =>
-        new($"Log ingestion is behind for datasource '{datasourceName}'; wait for it to catch up.")
-        {
-            StageKey = "errors.unmappedRemoval.logsBehind"
-        };
 
     internal static ServiceUnavailableException LogCountFailed(string datasourceName) =>
         new($"The log count for datasource '{datasourceName}' could not be read.")

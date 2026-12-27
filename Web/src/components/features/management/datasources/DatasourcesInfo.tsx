@@ -25,8 +25,18 @@ import { useConfig } from '@contexts/useConfig';
 import { useDirectoryPermissionsContext } from '@contexts/useDirectoryPermissionsContext';
 import { useSelectionSet } from '@hooks/useSelectionSet';
 import { useHeldValue } from '@hooks/useHeldValue';
-import { getChangeErrorMessage, getErrorMessage, isUnansweredError } from '@utils/error';
-import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
+import {
+  changeFailure,
+  getChangeErrorMessage,
+  getErrorMessage,
+  isUnansweredError
+} from '@utils/error';
+import {
+  failedAttempt,
+  failedWith,
+  type ChangeFailure,
+  type FailureAttempt
+} from '@utils/failureAttempt';
 import { useOperationBusy } from '@/hooks/useOperationBusy';
 import { useReconnectRefetch } from '@/hooks/useReconnectRefetch';
 import { EmptyState } from '@components/ui/ManagerCard';
@@ -95,7 +105,7 @@ const DatasourcesManager: React.FC<DatasourcesManagerProps> = ({
   const isResetRunning = (target: string): boolean =>
     runningResets.isSelected(`${target}:top`) || runningResets.isSelected(`${target}:bottom`);
   const shownResetTarget = shownResetModal?.datasource || 'all';
-  const [resetError, setResetError] = useState<FailureAttempt | null>(null);
+  const [resetError, setResetError] = useState<ChangeFailure | null>(null);
   // The server refuses a log action for the whole time an unmapped removal runs or is being stopped.
   const isUnmappedRemovalRunning = useOperationBusy({
     types: ['unmapped_file_removal'],
@@ -500,7 +510,11 @@ const DatasourcesManager: React.FC<DatasourcesManagerProps> = ({
       // This reset's dialog, still open, shows the refusal beside the choice the person made; once
       // closed, or replaced by another target's dialog, it is reported the way the success is.
       if (resetModalRef.current?.datasource === datasourceName) {
-        setResetError(failedAttempt(getErrorMessage(err)));
+        setResetError(
+          failedWith(changeFailure(t('management.datasources.errors.resetFailed'), err))
+        );
+      } else if (isUnansweredError(err)) {
+        onError?.(t('common.errors.changeNoAnswer'));
       } else {
         onError?.(t('management.datasources.errors.resetFailed'), err);
       }
@@ -649,6 +663,7 @@ const DatasourcesManager: React.FC<DatasourcesManagerProps> = ({
       message={loadError}
       retryLabel={t('common.retry')}
       onRetry={() => loadData()}
+      retrying={loading}
     />
   );
   const loadingRows = (
@@ -986,11 +1001,7 @@ const DatasourcesManager: React.FC<DatasourcesManagerProps> = ({
           </div>
 
           {resetError !== null && (
-            <Alert
-              key={resetError.attempt}
-              color="error"
-              title={t('management.datasources.errors.resetFailed')}
-            >
+            <Alert key={resetError.attempt} color="error" title={resetError.title}>
               {resetError.text}
             </Alert>
           )}

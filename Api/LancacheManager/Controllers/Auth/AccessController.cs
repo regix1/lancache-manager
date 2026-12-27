@@ -59,6 +59,7 @@ public sealed class AccessController : ControllerBase
         {
             return Unauthorized(ApiResponse.Error("A valid API key is required"));
         }
+        using IDisposable setupLease = await ExternalSignInService.EnterSetupAsync();
         if (await ClaimWindowRefusalAsync() is { } refused)
         {
             return refused;

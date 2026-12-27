@@ -3,11 +3,13 @@ import { useTranslation } from 'react-i18next';
 import ApiService from '@services/api.service';
 import { useSetupStatus } from '@contexts/useSetupStatus';
 import { useAuth } from '@contexts/useAuth';
+import { useSignalR } from '@contexts/SignalRContext/useSignalR';
 import { isAdminAccountRequired } from '@utils/adminAccountSetup';
 import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
 import { storage } from '@utils/storage';
 import { isUnansweredError } from '@utils/error';
 import { useErrorHandler } from './useErrorHandler';
+import { useReconnectRefetch } from './useReconnectRefetch';
 import type { SetupStatus, WizardStateUpdate } from '@contexts/SetupStatusContext.types';
 import type { PicsStatus } from '@/types';
 
@@ -306,6 +308,7 @@ export function useInitializationFlow({
     updateWizardState
   } = useSetupStatus();
   const { authenticationEnabled, accountMode } = useAuth();
+  const { isConnected } = useSignalR();
 
   const adminAccountRequired = isAdminAccountRequired({
     accountMode,
@@ -420,9 +423,9 @@ export function useInitializationFlow({
 
   const markSetupCompleted = useCallback(async (): Promise<boolean> => {
     try {
+      await ApiService.markSetupComplete();
       // Clear all localStorage on setup completion so default values take effect fresh
       storage.clear();
-      await ApiService.markSetupComplete();
       markSetupCompletedLocally();
       await refreshSetupStatus();
       return true;
@@ -442,26 +445,9 @@ export function useInitializationFlow({
     setSyncError(failedAttempt(t('initialization.errors.syncProgressFailed')));
   }, [t]);
 
-  const clearServerWizardState = useCallback(async (): Promise<boolean> => {
-    const cleared = await updateWizardState({
-      currentSetupStep: null,
-      dataSourceChoice: null,
-      completedPlatforms: null
-    });
-    if (cleared) {
-      unsavedRef.current.clear();
-      setSyncError(null);
-    } else showSyncFailure();
-    return cleared;
-  }, [updateWizardState, showSyncFailure]);
-
-  const handleInitializationComplete = useCallback(async (): Promise<void> => {
-    const cleared = await clearServerWizardState();
-    if (!cleared) {
-      return;
-    }
+  const handleInitializationComplete = useCallback((): void => {
     onInitialized();
-  }, [onInitialized, clearServerWizardState]);
+  }, [onInitialized]);
 
   // --- Persist state changes to server ---
   // Sends what the page holds in `field`. A save that got no answer may land after a newer one, so the
@@ -510,7 +496,7 @@ export function useInitializationFlow({
         try {
           stored = await ApiService.getSetupStatus();
         } catch {
-          // The server is away. The next change is sent as always.
+          // The server is away. The next change or reconnect sends it.
           markUnsaved();
           return;
         }
@@ -601,6 +587,12 @@ export function useInitializationFlow({
     if (hydrated) saveSetupField('completedPlatforms');
   }, [hydrated, completedPlatforms, saveSetupField]);
 
+  useReconnectRefetch(isConnected, () => {
+    for (const [field, sending] of unsavedRef.current) {
+      if (!sending) void sendSetupField(field, true);
+    }
+  });
+
   // --- Initial setup status check ---
   useEffect(() => {
     const checkSetupStatus = async (): Promise<void> => {
@@ -626,10 +618,7 @@ export function useInitializationFlow({
         const setupData = await ApiService.getSetupStatus();
 
         if (setupData.isCompleted) {
-          const cleared = await clearServerWizardState();
-          if (cleared) {
-            onInitialized();
-          }
+          onInitialized();
           return;
         }
 
@@ -691,7 +680,7 @@ export function useInitializationFlow({
     // If setup was already completed (e.g. migrated from SQLite) and the wizard
     // was only shown for missing credentials, go straight to the dashboard.
     if (setupStatus?.isCompleted) {
-      void handleInitializationComplete();
+      handleInitializationComplete();
       return;
     }
     goToStep('permissions-check');
@@ -711,7 +700,7 @@ export function useInitializationFlow({
   // of the wizard.
   const handleExternalDbConfirmContinue = useCallback((): void => {
     if (setupStatus?.isCompleted) {
-      void handleInitializationComplete();
+      handleInitializationComplete();
       return;
     }
     goToStep('permissions-check');
@@ -832,13 +821,13 @@ export function useInitializationFlow({
     // and inline by the Rust processor during log processing - no separate step needed
     const completed = await markSetupCompleted();
     if (!completed) return;
-    await handleInitializationComplete();
+    handleInitializationComplete();
   }, [markSetupCompleted, handleInitializationComplete]);
 
   const handleLogProcessingSkip = useCallback(async (): Promise<void> => {
     const completed = await markSetupCompleted();
     if (!completed) return;
-    await handleInitializationComplete();
+    handleInitializationComplete();
   }, [markSetupCompleted, handleInitializationComplete]);
 
   const handleBackToSteamAuth = useCallback((): void => {

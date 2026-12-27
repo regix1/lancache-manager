@@ -92,13 +92,30 @@ public class ClientGroupsService : IClientGroupsService
 
     public async Task DeleteAsync(long id, CancellationToken cancellationToken = default)
     {
-        var group = await _context.ClientGroups.FindAsync(new object[] { id }, cancellationToken);
-        if (group != null)
+        ClientGroup? group = await _context.ClientGroups.FindAsync(new object[] { id }, cancellationToken);
+        if (group == null)
         {
-            _context.ClientGroups.Remove(group);
-            await _context.SaveChangesAsync(cancellationToken);
-            _logger.LogInformation("Deleted client group: {Nickname} (ID: {Id})", group.Nickname, group.Id);
+            throw new NotFoundException("Client group")
+            {
+                StageKey = "errors.clientGroups.notFound"
+            };
         }
+
+        _context.ClientGroups.Remove(group);
+        try
+        {
+            await _context.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            // Another request deleted the row between FindAsync and SaveChangesAsync.
+            throw new NotFoundException("Client group")
+            {
+                StageKey = "errors.clientGroups.notFound"
+            };
+        }
+
+        _logger.LogInformation("Deleted client group: {Nickname} (ID: {Id})", group.Nickname, group.Id);
     }
 
     /// <summary>

@@ -783,6 +783,8 @@ public abstract partial class PrefillDaemonServiceBase
                 return;
 
             DateTime endsAtUtc = GuestEnd(limitAtUtc, await _sessionService.GetGuestSessionAsync(guestId));
+            if (!IsSessionLive(session))
+                return;
             if (endsAtUtc == session.ExpiresAt)
                 return;
 
@@ -1940,9 +1942,9 @@ public abstract partial class PrefillDaemonServiceBase
                     session.ExpiresAt,
                     ServiceName);
             }
-            catch (Exception ex) when (startupReadopt && IsDatabaseError(ex))
+            catch (Exception ex) when (IsDatabaseError(ex))
             {
-                // The container keeps running, and the next image check re-adopts it with a new session.
+                // The container keeps running, and the next Start or image check re-adopts it with a new session.
                 await UnlistSessionAsync(session);
                 throw;
             }

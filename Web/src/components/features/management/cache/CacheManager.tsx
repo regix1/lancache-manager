@@ -71,10 +71,12 @@ const CacheManager: React.FC<CacheManagerProps> = ({
   // Part of the card's load, so a failure shows in the card like the size read's, not as a page
   // notice that pushes the page on every visit.
   const [rsyncCheckError, setRsyncCheckError] = useState<string | null>(null);
+  const [rsyncProbing, setRsyncProbing] = useState(false);
   // The mount, reconnect and Retry checks can overlap; only the newest one's answer is drawn.
   const rsyncProbeSeqRef = useRef(0);
   const probeRsync = useCallback(() => {
     const seq = ++rsyncProbeSeqRef.current;
+    setRsyncProbing(true);
     return ApiService.isRsyncAvailable()
       .then(({ available }: { available: boolean }) => {
         if (seq !== rsyncProbeSeqRef.current) return;
@@ -84,6 +86,9 @@ const CacheManager: React.FC<CacheManagerProps> = ({
       .catch((err: unknown) => {
         if (seq !== rsyncProbeSeqRef.current) return;
         setRsyncCheckError(getErrorMessage(err));
+      })
+      .finally(() => {
+        if (seq === rsyncProbeSeqRef.current) setRsyncProbing(false);
       });
   }, []);
   useEffect(() => {
@@ -464,6 +469,7 @@ const CacheManager: React.FC<CacheManagerProps> = ({
                   message={rsyncCheckError}
                   retryLabel={t('common.retry')}
                   onRetry={probeRsync}
+                  retrying={rsyncProbing}
                 />
               )}
               <div className="mgmt-segment-row">

@@ -53,6 +53,7 @@ interface SessionDetailProps {
   // The guest-default reads failed: the Theme and Refresh rate rows compare against those defaults
   // and stay hidden until they load, so the error and its Retry sit above the preference rows.
   guestDefaultsError: string | null;
+  loadingGuestDefaults: boolean;
   onRetryGuestDefaults: () => Promise<void>;
   guestThreadDefaults: GuestThreadDefaults;
   accountActions: AccountActions;
@@ -73,6 +74,7 @@ const SessionDetail: React.FC<SessionDetailProps> = ({
   guestRefreshRateLocked,
   guestDefaultsLoaded,
   guestDefaultsError,
+  loadingGuestDefaults,
   onRetryGuestDefaults,
   guestThreadDefaults,
   accountActions,
@@ -431,6 +433,7 @@ const SessionDetail: React.FC<SessionDetailProps> = ({
             message={guestDefaultsError}
             retryLabel={t('common.retry')}
             onRetry={onRetryGuestDefaults}
+            retrying={loadingGuestDefaults}
           />
         )}
 

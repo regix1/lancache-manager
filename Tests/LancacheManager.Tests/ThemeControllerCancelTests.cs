@@ -4,6 +4,8 @@ using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
 using LancacheManager.Infrastructure.Data;
 using LancacheManager.Security;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -63,6 +65,15 @@ public sealed class ThemeControllerCancelTests : IDisposable
 
     // PathResolverProxy answers each directory with Root joined to the method name.
     internal string ThemesDirectory => Path.Combine(_root, nameof(IPathResolver.GetThemesDirectory));
+
+    internal string PathOf(string file) => Path.Combine(ThemesDirectory, file);
+
+    internal ThemeController Controller()
+    {
+        ThemeController controller = Themes();
+        controller.ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() };
+        return controller;
+    }
 
     internal ThemeController Themes(
         IStateService? state = null,

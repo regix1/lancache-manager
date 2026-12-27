@@ -51,6 +51,7 @@ const liftSearch = ({ searchMappings, loadMappings, loadStats = async () => null
     setStats: (value) => state.stats.push(value),
     setError: (value) => state.errors.push(value),
     setReading: () => undefined,
+    setCatalogLoading: () => undefined,
     getErrorMessage: (error) => `reason: ${error.message}`,
     loadStats
   };
@@ -292,6 +293,7 @@ test('an older metrics read that fails after a newer one answered shows no error
     setTopGames: () => undefined,
     setLoadError: (value) => state.errors.push(value),
     setLoaded: () => undefined,
+    setStatusLoading: () => undefined,
     isAbortError: () => false,
     getErrorMessage: (error) => `reason: ${error.message}`
   });

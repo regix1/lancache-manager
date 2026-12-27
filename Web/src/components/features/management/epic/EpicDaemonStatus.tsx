@@ -187,7 +187,7 @@ const EpicDaemonStatus: React.FC<EpicDaemonStatusProps> = ({ mockMode, onError, 
         onClose={() => setShowAuthModal(false)}
         state={loginState}
         actions={loginActions}
-        onRetry={loginState.canAuthenticate === false ? () => void loadStatus() : undefined}
+        onRetry={loginState.canAuthenticate === false ? () => loadStatus() : undefined}
       />
     </>
   );

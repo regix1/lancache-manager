@@ -47,6 +47,11 @@ fn a_resume_file_that_cannot_be_read_is_still_reported() {
 
     let (success, stderr) = purge_with_resume(temp.path(), &resume);
 
-    assert!(success, "{stderr}");
-    assert!(stderr.contains("unreadable"), "{stderr}");
+    assert!(!success, "{stderr}");
+    assert!(stderr.contains("Failed to read resume file"), "{stderr}");
+    let log_content = fs::read_to_string(temp.path().join("logs").join("access.log")).unwrap();
+    assert_eq!(
+        log_content,
+        "[steam] 192.0.2.10 / - - - [01/Oct/2026:10:00:00 +0000] \"GET /depot/1/chunk/a HTTP/1.1\" 200 1024 \"-\" \"Test\" \"HIT\" \"cdn.test\" \"-\"\n"
+    );
 }

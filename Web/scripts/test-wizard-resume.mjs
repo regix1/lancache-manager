@@ -154,6 +154,8 @@ const setupServer = (t, stored = {}) => {
   const server = {
     stored: { currentSetupStep: null, dataSourceChoice: null, completedPlatforms: null, ...stored },
     isCompleted: false,
+    needsPostgresCredentials: false,
+    refuseSave: () => false,
     saves: [],
     requests: 0,
     away: false,
@@ -181,12 +183,21 @@ const setupServer = (t, stored = {}) => {
     assert.equal(String(url), '/api/system/setup');
     if (method === 'GET') {
       const answer = Response.json(
-        stripNulls({ ...install({ isCompleted: server.isCompleted }), ...server.stored })
+        stripNulls({
+          ...install({
+            isCompleted: server.isCompleted,
+            needsPostgresCredentials: server.needsPostgresCredentials
+          }),
+          ...server.stored
+        })
       );
       return server.holdReads ? hold(server.heldReads, answer) : answer;
     }
     const save = JSON.parse(body);
     server.saves.push(save);
+    if (server.refuseSave(save)) {
+      return Response.json({ error: 'Refused' }, { status: 401 });
+    }
     const land = () => Object.assign(server.stored, save);
     if (!server.loses(save)) {
       land();
@@ -212,6 +223,10 @@ const openWizard = async (t) => {
   t.mock.method(console, 'warn', () => undefined);
   const api = await loadApi(`wizard-resume-${(opened += 1)}`);
   const waits = [];
+  const browserStorage = new Map();
+  const fakeStorage = { clear: () => browserStorage.clear() };
+  const signalR = { isConnected: true };
+  let initialized = 0;
   const setupStatus = mount('src/contexts/SetupStatusContext.tsx', 'SetupStatusProvider', {
     i18n: { t: (key) => key },
     useAuth: () => ({ isLoading: false, authMode: 'authenticated' }),
@@ -237,6 +252,8 @@ const openWizard = async (t) => {
     useErrorHandler: () => handler,
     useSetupStatus: () => setup,
     useAuth: () => ({ authenticationEnabled: true, accountMode: 'password' }),
+    useSignalR: () => signalR,
+    storage: fakeStorage,
     isAdminAccountRequired: () => false,
     ApiService: api,
     isUnansweredError,
@@ -246,7 +263,11 @@ const openWizard = async (t) => {
   const page = heldPage(
     () => {
       drawSetup();
-      wizard = flow.draw({ onInitialized: () => undefined });
+      wizard = flow.draw({
+        onInitialized: () => {
+          initialized += 1;
+        }
+      });
     },
     () => {
       flow.unmount();
@@ -267,6 +288,13 @@ const openWizard = async (t) => {
       await page.settle();
     },
     message: () => wizard.syncError?.text ?? null,
+    storage: browserStorage,
+    initialized: () => initialized,
+    setConnected: async (connected) => {
+      signalR.isConnected = connected;
+      page.drawOnce();
+      await page.settle();
+    },
     shown: () => ({
       currentSetupStep: wizard.currentStep,
       dataSourceChoice: wizard.dataSourceChoice,
@@ -878,5 +906,81 @@ test('a server that stays away gets no endless row of requests', async (t) => {
   await wizard.press('handleEpicAuthComplete');
   assert.deepEqual(kept(server), wizard.shown());
   assert.equal(wizard.message(), null);
+  wizard.unmount();
+});
+
+test('a completed setup with missing database credentials sends no clearing patch and completes cleanly', async (t) => {
+  const server = setupServer(t, { currentSetupStep: 'database-setup' });
+  server.isCompleted = true;
+  server.needsPostgresCredentials = true;
+  server.refuseSave = () => true;
+  const wizard = await openWizard(t);
+  await wizard.settle();
+  for (let draw = 0; draw < 5; draw += 1) await wizard.passWaits();
+  assert.deepEqual(server.saves, [], 'a clearing PATCH was sent for a completed setup');
+  assert.equal(wizard.message(), null, 'syncError was set on a completed setup');
+  assert.equal(wizard.initialized(), 1, 'onInitialized did not run');
+  wizard.unmount();
+});
+
+test('completing the log step sends only the completing patch even if other patches are refused', async (t) => {
+  const server = setupServer(t, { currentSetupStep: 'log-processing' });
+  server.refuseSave = (save) => !save.completed;
+  const wizard = await openWizard(t);
+  await wizard.settle();
+  await wizard.press('handleLogProcessingComplete');
+  for (let draw = 0; draw < 5; draw += 1) await wizard.passWaits();
+  assert.deepEqual(server.saves, [{ completed: true }]);
+  assert.equal(wizard.message(), null);
+  assert.equal(wizard.initialized(), 1);
+  wizard.unmount();
+});
+
+test('browser storage stays intact when the completing patch fails and clears once it succeeds', async (t) => {
+  const server = setupServer(t, { currentSetupStep: 'log-processing' });
+  server.refuseSave = (save) => Boolean(save.completed);
+  const wizard = await openWizard(t);
+  await wizard.settle();
+  wizard.storage.set('lancache_selected_theme', 'dark');
+  await wizard.press('handleLogProcessingComplete');
+  assert.equal(
+    wizard.storage.get('lancache_selected_theme'),
+    'dark',
+    'storage was cleared before the completing PATCH succeeded'
+  );
+  assert.equal(wizard.initialized(), 0);
+
+  server.refuseSave = () => false;
+  await wizard.press('handleLogProcessingComplete');
+  assert.equal(wizard.storage.size, 0, 'storage was not cleared after completion succeeded');
+  assert.equal(wizard.initialized(), 1);
+  wizard.unmount();
+});
+
+test('a step saved while the server was away is stored once the connection returns', async (t) => {
+  const server = setupServer(t, { currentSetupStep: 'permissions-check' });
+  const wizard = await openWizard(t);
+  await wizard.settle();
+  server.away = true;
+  await wizard.setConnected(false);
+  await wizard.press('handlePermissionsCheckComplete');
+  for (let draw = 0; draw < 5; draw += 1) await wizard.passWaits();
+  assert.equal(server.stored.currentSetupStep, 'permissions-check');
+  assert.equal(wizard.message(), FAILURE);
+
+  server.away = false;
+  await wizard.setConnected(true);
+  for (let draw = 0; draw < 5; draw += 1) await wizard.passWaits();
+  assert.equal(
+    server.stored.currentSetupStep,
+    'import-historical-data',
+    'the step was not stored after reconnecting'
+  );
+  assert.equal(wizard.message(), null, 'the sync failure stayed after reconnecting');
+
+  const sent = server.requests;
+  await wizard.setConnected(false);
+  await wizard.setConnected(true);
+  assert.equal(server.requests, sent, 'reconnecting with nothing unsaved sent requests');
   wizard.unmount();
 });

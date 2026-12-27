@@ -9,6 +9,7 @@ import {
   changeFailure,
   failedAttempt,
   failedWith,
+  isUnansweredError,
   shownText
 } from './failure-attempt.mjs';
 import { attributeOf } from './source-contracts.mjs';
@@ -102,6 +103,9 @@ const runReset = async (api, overrides = {}, position = 'top') => {
     setResetModal: recorder(),
     setResetError: recorder(),
     failedAttempt,
+    failedWith,
+    changeFailure,
+    isUnansweredError,
     ...overrides
   };
   await bindLifted(resetSource, bindings)(position);
@@ -120,6 +124,9 @@ const runDelete = async (api, overrides = {}) => {
     setPendingLogFileDeletion: recorder(),
     setLogFileDeleteError: recorder(),
     failedAttempt,
+    failedWith,
+    changeFailure,
+    isUnansweredError,
     addNotification: recorder(),
     loadData: recorder(),
     ...overrides

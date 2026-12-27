@@ -984,7 +984,7 @@ public sealed class SignInEnvironmentTests : IDisposable
         var first = await signIns.TryCreateSessionAsync(settings, owner: false, Authority, "newcomer", new DefaultHttpContext());
 
         Assert.NotNull(first);
-        Assert.True(first.AccountCreated);
+        Assert.True(first.AccountMissing);
         Assert.True(
             accountListsLoaded.Any(accounts => accounts.Contains(first.AccountId)),
             $"a first sign-in created an account and sent no accounts event after it was stored ({accountListsLoaded.Count} sent), " +
@@ -994,7 +994,7 @@ public sealed class SignInEnvironmentTests : IDisposable
         var again = await signIns.TryCreateSessionAsync(settings, owner: false, Authority, "newcomer", new DefaultHttpContext());
 
         Assert.NotNull(again);
-        Assert.False(again.AccountCreated);
+        Assert.False(again.AccountMissing);
         Assert.Contains((again.SessionId.ToString(), true), sessionsAnnounced);
         Assert.Single(accountListsLoaded);
     }
@@ -1021,7 +1021,7 @@ public sealed class SignInEnvironmentTests : IDisposable
 
         Assert.NotNull(signIn);
         Assert.Equal(accountId, signIn.AccountId);
-        Assert.False(signIn.AccountCreated);
+        Assert.True(signIn.AccountMissing);
         await using var check = database.Factory.CreateDbContext();
         Assert.Equal(accountId, (await check.UserAccounts.SingleAsync(account => !account.IsMainAdmin)).Id);
     }

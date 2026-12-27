@@ -1231,6 +1231,7 @@ test('post-change list reads do not hold confirmation dialogs locked without a d
       persistentContainersRef: { current: null },
       ApiService: api,
       setLoadingPersistentContainers: () => undefined,
+      setRetryingPersistentContainers: () => undefined,
       setPersistentContainers: () => undefined,
       setPersistentError: () => undefined,
       unansweredCancelsRef: { current: new Set() },
@@ -1239,7 +1240,7 @@ test('post-change list reads do not hold confirmation dialogs locked without a d
     }
   );
   const loadIntegrationLoginAvailability = bindLifted(
-    readContainersVar('loadIntegrationLoginAvailability').arguments[0].getText(containersSource),
+    readContainersVar('readIntegrationLoginAvailability').arguments[0].getText(containersSource),
     {
       integrationLoginRequestRef: { current: null },
       privateAvailabilityIdentityRef: { current: 'id' },

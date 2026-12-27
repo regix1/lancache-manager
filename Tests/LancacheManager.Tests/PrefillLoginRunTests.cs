@@ -323,7 +323,7 @@ public class PrefillLoginRunTests
         Assert.Null(session.LastLoginFailure);
         PrefillLoginEnding ending = Assert.IsType<PrefillLoginEnding>(session.LastLoginEnding);
         Assert.Equal(OperationStatus.Canceled, ending.Status);
-        Assert.Equal("errors.integration.attemptExpired", ending.StageKey);
+        Assert.Equal("errors.integration.signInCanceled", ending.StageKey);
     }
 
     [Fact]
@@ -435,7 +435,7 @@ public class PrefillLoginRunTests
 
         Assert.Equal(OperationStatus.Canceled, tracker.GetOperation(operationId)!.Status);
         Assert.Equal(OperationStatus.Canceled, session.LastLoginEnding?.Status);
-        Assert.Equal("errors.integration.attemptExpired", session.LastLoginEnding?.StageKey);
+        Assert.Equal("errors.integration.signInCanceled", session.LastLoginEnding?.StageKey);
         Assert.Null(session.LastLoginFailureKey);
     }
 
@@ -474,7 +474,7 @@ public class PrefillLoginRunTests
 
         Assert.True(await cancel.WaitAsync(TimeSpan.FromSeconds(10)));
         Assert.Equal(OperationStatus.Canceled, endingAtPush?.Status);
-        Assert.Equal("errors.integration.attemptExpired", endingAtPush?.StageKey);
+        Assert.Equal("errors.integration.signInCanceled", endingAtPush?.StageKey);
         Assert.Same(endingAtPush, session.LastLoginEnding);
         Assert.Equal(OperationStatus.Canceled, tracker.GetOperation(operationId)?.Status);
         Assert.Null(session.LastLoginFailureKey);
@@ -485,8 +485,11 @@ public class PrefillLoginRunTests
         Assert.Null(session.PendingLoginChallenge);
         Assert.Equal(DaemonAuthState.NotAuthenticated, session.AuthState);
 
+        Assert.Equal(!cancelAnswered, session.LoginCancelUnconfirmed);
         client.HoldCancelLogin = false;
+        client.CancelAcknowledged = true;
         Assert.NotNull(await daemon.StartPersistentLoginAsync(session.Id, null, () => { }, session.UserId));
+        Assert.Equal(cancelAnswered ? 1 : 2, client.CancelLoginCallCount);
         Assert.Equal(2, client.StartLoginCallCount);
     }
 
@@ -789,7 +792,7 @@ public class PrefillLoginRunTests
 
     private static void AssertCanceled(UnifiedOperationTracker tracker, DaemonSession session, Guid operationId)
     {
-        Assert.Equal("errors.integration.attemptExpired", session.LastLoginEnding?.StageKey);
+        Assert.Equal("errors.integration.signInCanceled", session.LastLoginEnding?.StageKey);
         Assert.Equal(OperationStatus.Canceled, session.LastLoginEnding?.Status);
         Assert.Equal(OperationStatus.Canceled, tracker.GetOperation(operationId)?.Status);
         Assert.Null(session.LastLoginFailureKey);
@@ -892,7 +895,7 @@ public class PrefillLoginRunTests
         Assert.Equal(session.LoginAttempt, ending.LoginAttempt);
         Assert.Equal(expected, ending.Status);
         Assert.Equal(
-            expected == OperationStatus.Failed ? "prefill.auth.signInRefused" : "errors.integration.attemptExpired",
+            expected == OperationStatus.Failed ? "prefill.auth.signInRefused" : "errors.integration.signInCanceled",
             ending.StageKey);
     }
 
@@ -1478,7 +1481,7 @@ public class PrefillLoginRunTests
 
         var firstEnding = Assert.IsType<PrefillLoginEnding>(daemon.GetLoginEnding(session, firstAttempt));
         Assert.Equal(OperationStatus.Canceled, firstEnding.Status);
-        Assert.Equal("errors.integration.attemptExpired", firstEnding.StageKey);
+        Assert.Equal("errors.integration.signInCanceled", firstEnding.StageKey);
         Assert.Null(daemon.GetLoginEnding(session, firstAttempt + 1));
         Assert.Null(session.LastLoginFailureMessage);
         Assert.NotEqual(firstRunId, session.LoginOperationId);
@@ -1607,7 +1610,7 @@ public class PrefillLoginRunTests
             send.ConnectionId == "conn-1" && send.EventName == SignalREvents.DaemonSessionUpdated);
         var firstEnding = Assert.IsType<PrefillLoginEnding>(daemon.GetLoginEnding(session, firstAttempt));
         Assert.Equal(OperationStatus.Canceled, firstEnding.Status);
-        Assert.Equal("errors.integration.attemptExpired", firstEnding.StageKey);
+        Assert.Equal("errors.integration.signInCanceled", firstEnding.StageKey);
         Assert.Equal(1, client.CancelLoginCallCount);
         Assert.Equal(firstAttempt + 1, Assert.IsType<CredentialChallenge>(second).LoginAttempt);
     }

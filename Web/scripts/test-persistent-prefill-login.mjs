@@ -92,6 +92,7 @@ const bindings = {
   integrationReasonKeys,
   getIntegrationReasonKey: reasons.getIntegrationReasonKey,
   useCountdownTimer,
+  useRetry: (onRetry) => ({ running: false, retry: () => void onRetry() }),
   supportsConcurrentPrefill,
   canStartPrefill,
   getPrefillRunProgress,

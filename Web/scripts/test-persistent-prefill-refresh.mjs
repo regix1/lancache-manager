@@ -52,6 +52,7 @@ const create = () => {
     setLoadingPersistentContainers: (value) => {
       state.loading = value;
     },
+    setRetryingPersistentContainers: () => undefined,
     setPersistentContainers: (value) => {
       state.containers = typeof value === 'function' ? value(state.containers) : value;
       containersRef.current = state.containers;
@@ -370,6 +371,7 @@ test('a Stop settles while every slow list answer queues the next read', async (
       }
     },
     setLoadingPersistentContainers: () => undefined,
+    setRetryingPersistentContainers: () => undefined,
     setPersistentContainers: (update) => {
       containersRef.current = update(containersRef.current);
     },

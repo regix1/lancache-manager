@@ -1,8 +1,10 @@
 using LancacheManager.Controllers;
+using LancacheManager.Infrastructure.Data;
 using LancacheManager.Models;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 
 namespace LancacheManager.Tests;
 
@@ -68,5 +70,68 @@ public sealed class SignInOffAccountCreationTests
         }
 
         Assert.True(wrong.Count == 0, "with sign-in off: " + string.Join("; ", wrong));
+    }
+
+    [Fact]
+    public async Task WithSignInOffAfterTheSave_FirstAdminUndoReturnsSignInOffWhenRowIsAlreadyGoneAsync()
+    {
+        await using SignInModeScene installation = await SignInModeScene.GitHubInstallationAsync(AccountMode.ApiKeyOidc);
+        var deleteAfterSave = new DeleteAfterFirstAdminSave(installation);
+        var interceptedContexts = new TestDbContextFactory(
+            new DbContextOptionsBuilder<AppDbContext>(installation.Database.Options)
+                .AddInterceptors(deleteAfterSave)
+                .Options);
+        AccountSetupController controller = installation.Controller<AccountSetupController>(null, interceptedContexts);
+
+        ActionResult<MessageResponse> created = await controller.CreateFirstAdminAsync(new AccountCredentialsRequest
+        {
+            Username = "admin",
+            Password = "Correct-Horse-9",
+            ApiKey = installation.ApiKey.GetApiKey()
+        });
+
+        Assert.True(deleteAfterSave.Deleted);
+        ConflictObjectResult conflict = Assert.IsType<ConflictObjectResult>(created.Result);
+        Assert.Equal(AccountSetupRefusalResponse.SignInOff, Assert.IsType<AccountSetupRefusalResponse>(conflict.Value).StageKey);
+        (List<string> accounts, int liveSessions) = await installation.LeftoverAccountsAsync();
+        Assert.Empty(accounts);
+        Assert.Equal(0, liveSessions);
+    }
+
+    /// <summary>Turns sign-in off and removes the saved first-administrator account right after the insert commits.</summary>
+    private sealed class DeleteAfterFirstAdminSave(SignInModeScene installation) : SaveChangesInterceptor
+    {
+        private Guid? _savedAccountId;
+
+        public bool Deleted { get; private set; }
+
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData saving,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (!Deleted && saving.Context is not null)
+            {
+                _savedAccountId = saving.Context.ChangeTracker.Entries<UserAccount>()
+                    .Where(entry => entry.State == EntityState.Added)
+                    .Select(entry => (Guid?)entry.Entity.Id)
+                    .FirstOrDefault();
+            }
+            return base.SavingChangesAsync(saving, result, cancellationToken);
+        }
+
+        public override async ValueTask<int> SavedChangesAsync(
+            SaveChangesCompletedEventData saved,
+            int result,
+            CancellationToken cancellationToken = default)
+        {
+            if (!Deleted && _savedAccountId is { } accountId)
+            {
+                Deleted = true;
+                installation.State.UpdateAccess(access => access.Mode = AccountMode.Unauthenticated);
+                await installation.DeleteElsewhereAsync(accountId);
+            }
+            return await base.SavedChangesAsync(saved, result, cancellationToken);
+        }
     }
 }

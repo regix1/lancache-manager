@@ -251,7 +251,7 @@ const XboxDaemonStatus: React.FC<XboxDaemonStatusProps> = ({ mockMode, onError, 
         actions={loginActions}
         onCancelLogin={cancelLogin}
         loginDeadline={loginDeadline}
-        onRetry={loginState.canAuthenticate === false ? () => void loadStatus() : undefined}
+        onRetry={loginState.canAuthenticate === false ? () => loadStatus() : undefined}
       />
     </>
   );

@@ -121,7 +121,8 @@ public partial class XboxCatalogMappingService
                 _logger.LogWarning(ex, "Xbox catalog refresh could not read the saved login");
             }
 
-            bool signedIn = IsAuthenticated || hasSavedLogin || daemon?.IsAnyDaemonAuthenticated() == true;
+            bool usesManagerLogin = IsAuthenticated || hasSavedLogin;
+            bool signedIn = usesManagerLogin || daemon?.IsAnyDaemonAuthenticated() == true;
             if (!signedIn)
             {
                 _logger.LogInformation(
@@ -141,7 +142,7 @@ public partial class XboxCatalogMappingService
                 20,
                 "signalr.xboxMapping.collecting",
                 CreateXboxMappingContext());
-            if (libraryFailure is null && (IsAuthenticated || hasSavedLogin))
+            if (libraryFailure is null && usesManagerLogin)
             {
                 try
                 {
@@ -231,7 +232,7 @@ public partial class XboxCatalogMappingService
             {
                 await reporter.CompleteFailedAsync(libraryFailure, CreateXboxMappingContext(newPatterns, resolved));
             }
-            else if (_authStorage.IntegrationReleaseVersion != releaseVersion)
+            else if (usesManagerLogin && _authStorage.IntegrationReleaseVersion != releaseVersion)
             {
                 // The login was signed out or its account deleted during the run, so there are no games to count.
                 throw new OperationCanceledException();

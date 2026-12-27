@@ -13,6 +13,7 @@ import {
 } from './useEndedAttemptAccess';
 import { ENDING_STATUS_RETRIES, ENDING_STATUS_RETRY_MS } from './useSignInEndingWait';
 import { useTimeoutCallback } from './useTimeoutCallback';
+import { useNewestRead } from './useNewestRead';
 import { useAuth } from '@contexts/useAuth';
 import { getChangeErrorMessage, getErrorMessage } from '@utils/error';
 import { ApiError } from '@services/apiError';
@@ -60,6 +61,7 @@ export function useXboxMappingAuth(options: UseXboxMappingAuthOptions = {}) {
   identityRef.current = identity;
   const requestRef = useRef(0);
   const statusRequestRef = useRef(0);
+  const refreshStatusRef = useRef<() => Promise<unknown>>(async () => undefined);
   const attemptRef = useRef<string | null>(null);
   // The attempt id the stored status was asked for. Only a status asked for this sign-in after its start answer can
   // say the server no longer knows it.
@@ -86,7 +88,7 @@ export function useXboxMappingAuth(options: UseXboxMappingAuthOptions = {}) {
   // A saved sign-in is not reported as ended: the server maps its games next and calls that a sign-in in progress too.
   const { access: authStatus, attemptStarted, attemptEnded } = useEndedAttemptAccess(storedStatus);
   const accessUnavailable = !formCurrent || authStatus === null || statusError !== null;
-  const refreshStatus = useCallback(async () => {
+  const runStatusRefresh = useCallback(async () => {
     if (!hasAccess || identityRef.current !== identity) return null;
     const request = ++statusRequestRef.current;
     const askedAttempt = attemptRef.current;
@@ -117,7 +119,7 @@ export function useXboxMappingAuth(options: UseXboxMappingAuthOptions = {}) {
         statusRetriesRef.current += 1;
         scheduleStatusRetry(() => {
           if (!uncertainEndingRef.current) return;
-          void refreshStatus();
+          void refreshStatusRef.current();
         });
       }
       return null;
@@ -126,6 +128,9 @@ export function useXboxMappingAuth(options: UseXboxMappingAuthOptions = {}) {
         setStatusLoading(false);
     }
   }, [identity, hasAccess, notifyError, scheduleStatusRetry]);
+
+  const { read: refreshStatus, forget: forgetStatusRead } = useNewestRead(runStatusRefresh);
+  refreshStatusRef.current = refreshStatus;
   const [loading, setLoading] = useState(false);
   const [needsDeviceCode, setNeedsDeviceCode] = useState(false);
   const [deviceUserCode, setDeviceUserCode] = useState('');
@@ -162,6 +167,7 @@ export function useXboxMappingAuth(options: UseXboxMappingAuthOptions = {}) {
     formIdentityRef.current = identity;
     wasSignedInRef.current = false;
     uncertainEndingRef.current = false;
+    forgetStatusRead();
     resetAuthForm();
     setError(null);
     setStatus(null);

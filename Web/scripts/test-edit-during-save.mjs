@@ -5,7 +5,7 @@ import { eventHub, hookStore, quietConsole, turn } from './component-hooks.mjs';
 import { elementsIn, inert } from './component-tree.mjs';
 import { guestPane, guestProps } from './guest-pane.mjs';
 import { deferred } from './login-hook-drivers.mjs';
-import { PREFILL_SERVICES } from './session-preferences-pane.mjs';
+import { PREFILL_SERVICES, rowFor } from './session-preferences-pane.mjs';
 import { reply } from './sign-out-auth-service.mjs';
 import {
   MemoryStorage,
@@ -502,10 +502,12 @@ const guestHarness = () => {
       assertOk: async () => undefined,
       prefillConfigRequestRef: { current: 1 },
       prefillChangedRef,
+      prefillConfigsRef: { current: state.configs.value },
       setPrefillConfigs: state.configs.set,
       toGuestPrefillConfig,
       setPrefillConfigError: (message) => state.errors.push(message),
-      getErrorMessage: (error) => error.message
+      getErrorMessage: (error) => error.message,
+      console: { error: () => undefined }
     }
   );
   /** Answers the oldest open request of `method` with `body`, or fails it. */
@@ -664,7 +666,11 @@ const openGuestAccess = async (t, failAfter = null) => {
   /** The control `type` of the row `label`. */
   const row = (label, type) =>
     elementsIn(
-      draw().find((element) => element.type === Row && element.props.label === label)
+      rowFor(
+        Row,
+        store.draw(() => Pane(props)),
+        label
+      )
     ).find((element) => element.type === type).props;
   t.after(async () => {
     for (const save of saves) save.store();
@@ -867,7 +873,11 @@ test('guest access: an unsaved prefill change survives a failed read after a rec
     pane.reconnect();
     await pane.settle();
   });
-  assert.equal(pane.steamLength(), undefined, 'the error takes the place of the rows');
+  assert.equal(
+    pane.steamLength()?.value,
+    '3',
+    'the loaded row stays visible after a failed reload'
+  );
   assert.equal(pane.save().dirty, true, 'the failed read dropped the change');
   pane.page.readsFail = false;
   pane.reconnect();

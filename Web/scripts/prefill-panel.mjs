@@ -390,8 +390,10 @@ export const countOf = (key, text) =>
 export const cachedOnCard = (page) =>
   countOf('prefill.commands.cachedSelectedLabel', cardText(page));
 
-/** The run card's markup for `run`; `props` add to or override the card's props. */
-export const runCard = (run, props) =>
+const spinner = () => React.createElement('span', { className: 'test-spinner' });
+
+/** The run card's markup for `run`; `props` add to or override the card's props, and `bindings` its stand-ins. */
+export const runCard = (run, props, bindings = {}) =>
   markupOf(
     RUN_CARD,
     'PrefillProgressCard',
@@ -400,6 +402,7 @@ export const runCard = (run, props) =>
       // A closed details region draws nothing, as the shipped one does once its close has run.
       CollapsibleRegion: ({ open, children }) =>
         open ? React.createElement(React.Fragment, null, children) : null,
+      LoadingSpinner: spinner,
       isPrefillRunActive,
       getPrefillProgressStateKey,
       getPrefillRunReasonKey,
@@ -408,7 +411,8 @@ export const runCard = (run, props) =>
       formatPercent: (value) => `${value}%`,
       formatCount: String,
       formatTimeRemaining: String,
-      formatEtaShort: String
+      formatEtaShort: String,
+      ...bindings
     },
     {
       run,

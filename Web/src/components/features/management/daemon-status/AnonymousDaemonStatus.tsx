@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useSignalR } from '@contexts/SignalRContext/useSignalR';
 import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
+import { useNewestRead } from '@hooks/useNewestRead';
 import { useActivityStatus } from '@contexts/ActivityContext/useActivityStatus';
 import { useMockMode } from '@contexts/useMockMode';
 import { getErrorMessage } from '@utils/error';
@@ -46,7 +47,7 @@ function useAnonymousDaemonStatus(service: AnonymousDaemonService): AnonymousDae
   // Mount, daemon events, reconnect and Retry can overlap; only the newest read writes the card.
   const statusRequestRef = useRef(0);
 
-  const loadStatus = useCallback(async () => {
+  const runLoadStatus = useCallback(async () => {
     const request = ++statusRequestRef.current;
     // Mock mode reports the daemon as not connected, the same answer XboxDaemonStatus gives there,
     // rather than a real machine's container state.
@@ -72,6 +73,8 @@ function useAnonymousDaemonStatus(service: AnonymousDaemonService): AnonymousDae
       }
     }
   }, [mockMode, service]);
+
+  const { read: loadStatus } = useNewestRead(runLoadStatus);
 
   useEffect(() => {
     void loadStatus();

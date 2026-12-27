@@ -62,6 +62,7 @@ import { useRepairEnd } from '@hooks/useRepairEnd';
 import { DiskObjectActionGate } from '@components/features/management/DiskObjectActionGate';
 import { useSelectionSet, type SelectionSet } from '@/hooks/useSelectionSet';
 import { useTimeoutCallback } from '@/hooks/useTimeoutCallback';
+import { useAuth } from '@contexts/useAuth';
 import { useConfig } from '@contexts/useConfig';
 import { useSetupStatus } from '@contexts/useSetupStatus';
 import { useCacheScanBlocked } from '@hooks/useCacheScanBlocked';
@@ -157,6 +158,7 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
   refreshKey = 0
 }) => {
   const { t } = useTranslation();
+  const { sessionId } = useAuth();
   const { addNotification, runs } = useNotifications();
   const { notifyError } = useErrorHandler();
   const { on, off, isConnected } = useSignalR();
@@ -325,6 +327,8 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
   // A scan asked for new game pictures and no read has asked for them yet. Another event can replace
   // the scan's timer, so the wish outlives it.
   const imagesOwedRef = useRef(false);
+  // The newest read started with invalidateImages, so an older one failing cannot re-mark pictures owed.
+  const imagesRequestRef = useRef(0);
 
   // Format last detection time with timezone awareness
   const formattedLastDetectionTime = useFormattedDateTime(lastDetectionTime);
@@ -403,7 +407,10 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
     ) => {
       const request = ++cachedDetectionRequestRef.current;
       // Taken as the read starts, so a scan that ends while it is out asks the next read.
-      if (options?.invalidateImages) imagesOwedRef.current = false;
+      if (options?.invalidateImages) {
+        imagesOwedRef.current = false;
+        imagesRequestRef.current = request;
+      }
       try {
         const snapshot = await loadCachedDetectionSnapshot(options?.changedAt);
 
@@ -423,7 +430,9 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
 
         return snapshot;
       } catch (err) {
-        if (options?.invalidateImages) imagesOwedRef.current = true;
+        if (options?.invalidateImages && imagesRequestRef.current === request) {
+          imagesOwedRef.current = true;
+        }
         if (request === cachedDetectionRequestRef.current) {
           setLastDetectionTime((shown) => shown ?? null);
           options?.onError?.(err);
@@ -509,7 +518,8 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
           return;
         }
 
-        const alreadyShownThisSession = sessionStore.getItem(LOADED_RESULTS_SESSION_KEY) === 'true';
+        const alreadyShownThisSession =
+          sessionStore.getItem(LOADED_RESULTS_SESSION_KEY) === (sessionId ?? '');
         const isActivelyScanning = loading || scanType === 'full' || scanType === 'incremental';
         const resultsSummary = buildLoadedResultsSummary(snapshot);
 
@@ -522,7 +532,7 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
             }),
             details: { notificationType: 'info' }
           });
-          sessionStore.setItem(LOADED_RESULTS_SESSION_KEY, 'true');
+          sessionStore.setItem(LOADED_RESULTS_SESSION_KEY, sessionId ?? '');
         }
       } finally {
         setIsLoadingInitialCache(false);

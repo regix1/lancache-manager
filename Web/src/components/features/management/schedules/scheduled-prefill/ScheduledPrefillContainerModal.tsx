@@ -57,6 +57,7 @@ export function ScheduledPrefillContainerModal({
                   message={containers.persistentError.text}
                   retryLabel={t('common.retry')}
                   onRetry={() => containers.loadPersistentContainers()}
+                  retrying={containers.retryingPersistentContainers}
                 />
               )}
               {containers.persistentContainers === null && containers.persistentError !== null && (
@@ -93,7 +94,7 @@ export function ScheduledPrefillContainerModal({
                   onStop={() => void containers.handleStopPersistent(serviceKey)}
                   onLogout={onLogout}
                   onLogin={(reuse) => void containers.handlePersistentLogin(serviceKey, reuse)}
-                  onReadSavedLogin={() => void containers.loadIntegrationLoginAvailability()}
+                  onReadSavedLogin={() => containers.loadIntegrationLoginAvailability()}
                 />
               )}
             </div>

@@ -169,7 +169,8 @@ public sealed class ScanAfterTheCacheWasClearedTests
                     processed = downloads.Count,
                     evicted = 0,
                     unEvicted = 0,
-                    uncheckedFolders = empty.Select(name => CacheFolder(ctx, name))
+                    uncheckedFolders = empty.Select(name => CacheFolder(ctx, name)),
+                    emptyFolders = empty.Select(name => CacheFolder(ctx, name))
                 })));
 
         Guid scanId = ctx.Scan.RunManualAsync(new RunNotice(NotificationMode.All, RunTrigger.Manual))!.Value;

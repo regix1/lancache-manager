@@ -256,6 +256,7 @@ function ServicePrefillPanel({
   // True from a pick of the languages until its save has ended and the stored list was read.
   const [languagesSettling, setLanguagesSettling] = useState(false);
   const [defaultsError, setDefaultsError] = useState<string | null>(null);
+  const [defaultsLoading, setDefaultsLoading] = useState(false);
   // Mount, Retry and three SignalR events all start this read, so only the newest may write.
   const defaultsRequestRef = useRef(0);
   // A pick the server has not stored: a guest or user-role pick, or an admin pick whose save is
@@ -282,6 +283,7 @@ function ServicePrefillPanel({
   // Load prefill defaults from server (reusable for initial load + SignalR refresh)
   const loadPrefillDefaults = useCallback(async () => {
     const request = ++defaultsRequestRef.current;
+    setDefaultsLoading(true);
     try {
       const defaults = await ApiService.getPrefillDefaults(serviceId);
       if (request !== defaultsRequestRef.current) return;
@@ -322,6 +324,8 @@ function ServicePrefillPanel({
     } catch (err) {
       if (request !== defaultsRequestRef.current) return;
       setDefaultsError(getErrorMessage(err));
+    } finally {
+      if (request === defaultsRequestRef.current) setDefaultsLoading(false);
     }
   }, [serviceId]);
 
@@ -2209,6 +2213,7 @@ function ServicePrefillPanel({
                     message={defaultsError}
                     retryLabel={t('common.retry')}
                     onRetry={() => loadPrefillDefaults()}
+                    retrying={defaultsLoading}
                   />
                 </HeldHeight>
               ) : (

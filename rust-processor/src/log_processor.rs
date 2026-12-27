@@ -1414,7 +1414,9 @@ impl Processor {
         // complete record was ignored, and so do current logs the app has no permission for beside
         // a log it could open. Other zero-entry file failures remain failed runs.
         let current_log_errors = self.files_with_errors.len() - self.rotated_member_errors;
-        let saved_nothing = current_log_errors > 0 && entries_saved == 0 && self.total_bytes > 0;
+        let saved_nothing = current_log_errors > 0
+            && entries_saved == 0
+            && (self.total_bytes > 0 || !refused.is_empty());
         self.saved_nothing_beside_refused_log =
             saved_nothing && a_log_opened && current_log_errors == refused_current_logs;
         if saved_nothing && !self.saved_nothing_beside_refused_log {

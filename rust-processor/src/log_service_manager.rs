@@ -655,7 +655,8 @@ where
     let mut file_line_counts: HashMap<String, u64> = HashMap::new();
     let mut stale_read_records: HashMap<String, StaleReadRecords> = HashMap::new();
     if let Some(resume_path) = resume_path {
-        let resume = log_resume::load(resume_path);
+        let resume = log_resume::read(resume_path)
+            .with_context(|| format!("Failed to read resume file {}", resume_path.display()))?;
         for source in &sources {
             if let Some(entry) = resume.stems.get(&source.stem) {
                 let paths: Vec<PathBuf> =
@@ -1488,13 +1489,35 @@ fn remove_service_from_logs(
             )
             .lines;
 
-            // Read before the delete: the host's check matches a deleted file by this identity, and
-            // keeps the lines nginx writes behind this length.
-            let identity = log_purge::file_identity(&log_file.path)
-                .and_then(|identity| Ok((identity, fs::metadata(&log_file.path)?.len())));
+            // Read the length first and the identity second: a log replaced in between then shows
+            // a new identity and fails the check below, while an older length only copies more late
+            // lines.
+            let len = fs::metadata(&log_file.path)
+                .map(|attributes| attributes.len())
+                .map_err(anyhow::Error::from);
+            let identity = match len
+                .and_then(|len| Ok((log_purge::file_identity(&log_file.path)?, len)))
+            {
+                Ok(identity) => Some(identity),
+                Err(error)
+                    if error
+                        .downcast_ref::<std::io::Error>()
+                        .is_some_and(|io_error| io_error.kind() == std::io::ErrorKind::NotFound) =>
+                {
+                    None
+                }
+                Err(error) => {
+                    deletion_failures += 1;
+                    eprintln!(
+                        "ERROR: Failed to read {} before deleting it: {error:#}",
+                        log_file.path.display()
+                    );
+                    continue;
+                }
+            };
             if identity
                 .as_ref()
-                .is_ok_and(|(now, _)| bound_identities.get(log_file.path.as_path()) != Some(now))
+                .is_some_and(|(now, _)| bound_identities.get(log_file.path.as_path()) != Some(now))
             {
                 deletion_failures += 1;
                 eprintln!(
@@ -1506,7 +1529,7 @@ fn remove_service_from_logs(
             match fs::remove_file(&log_file.path) {
                 Ok(()) => {
                     deleted_files += 1;
-                    if let Ok((identity, len)) = identity {
+                    if let Some((identity, len)) = identity {
                         log_purge::note_deleted_log(&log_file.path, &identity, len);
                         deleted_identities.push((identity, len));
                     }

@@ -205,7 +205,14 @@ export const useDefaultGuestPreferences = () => {
     };
   }, [loadPreferences, authLoading, hasSession]);
 
-  const reload = (): Promise<void> => loadPreferences(inFlight ?? readPreferences(connectionId));
+  const reload = async (): Promise<void> => {
+    let read: Promise<void> = inFlight ?? readPreferences(connectionId);
+    await loadPreferences(read);
+    while (inFlight !== null && inFlight !== read) {
+      read = inFlight;
+      await read.catch((): void => undefined);
+    }
+  };
 
   return { prefs, loading, error, reload };
 };

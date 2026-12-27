@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import React from 'react';
 import { hookStore, loadLifecycle, quietConsole, saveFailure, turn } from './component-hooks.mjs';
-import { errorBlockOn, inert as stub, withStubs } from './component-tree.mjs';
+import { errorBlockOn, inert as stub, passThrough, withStubs } from './component-tree.mjs';
 import { compileToUrl, inert, make } from './transpile-module.mjs';
 import {
   dropPendingPreference,
@@ -33,6 +33,7 @@ const SESSION_PREFERENCES = 'src/components/features/user/SessionPreferences.tsx
 const CLIENT_GROUPS = 'src/contexts/ClientGroupContext.tsx';
 const CLIENTS = 'src/components/features/management/sections/ClientsSection.tsx';
 const STORAGE = 'src/components/features/management/sections/StorageSection.tsx';
+const CORRUPTION_HISTORY = 'src/components/features/management/cache/CorruptionScanHistory.tsx';
 
 const { DEFAULT_PREFERENCES } = await import(await compileToUrl('../src/types/userPreferences.ts'));
 const { sameStoredValue } = await import(
@@ -466,5 +467,61 @@ test('nickname list: a Retry stays busy until the newest load ends, and a sign-o
       [],
       `the nickname list's Retry does not follow the newest load: ${wrong.join('; ')}`
     );
+  });
+});
+
+test('corruption scan history: Retry stays busy when refreshKey starts a newer read', async () => {
+  await quietConsole(async () => {
+    const reads = heldReads();
+    const errorHandler = { notifyError: () => undefined };
+    const successNotifier = { notifySuccess: () => undefined };
+    const props = {
+      authMode: 'authenticated',
+      mockMode: false,
+      refreshKey: 0,
+      deletionLocked: false,
+      onCurrentSnapshotDeleted: () => undefined
+    };
+    const history = mountWhole(
+      CORRUPTION_HISTORY,
+      'CorruptionScanHistory',
+      'management.corruption.history.loadError',
+      props,
+      {
+        useErrorHandler: () => errorHandler,
+        useNotifySuccess: () => successNotifier,
+        validateCorruptionScanHistory: (response) => response,
+        AccordionSection: passThrough,
+        HeldHeight: passThrough,
+        ApiService: quietApi({ getCorruptionScanHistory: reads.start })
+      }
+    );
+
+    await history.settle();
+    reads.out.shift().fail('The read failed');
+    await history.settle();
+    const failed = history.retry();
+    assert.ok(failed, 'the failed history read draws no Retry');
+
+    click(failed);
+    await history.settle();
+    props.refreshKey = 1;
+    await history.settle();
+    assert.equal(reads.out.length, 2, 'Retry and refreshKey did not leave two reads out');
+    const [retryRead, refreshRead] = reads.out.splice(0, 2);
+
+    retryRead.succeed([]);
+    await history.settle();
+    const between = history.retry();
+    assert.ok(between, 'the error box left before the newer read answered');
+    assert.equal(
+      between.loading,
+      true,
+      'Retry stopped being busy while the newer refreshKey read was still out'
+    );
+
+    refreshRead.succeed([]);
+    await history.settle();
+    assert.equal(history.retry(), null, 'the error box stayed after the newer read answered');
   });
 });

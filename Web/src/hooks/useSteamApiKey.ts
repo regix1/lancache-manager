@@ -29,7 +29,7 @@ interface UseSteamApiKeyResult {
   canManage: boolean;
   ownershipReason: string | null;
   /** Reads again who may change the key. */
-  refresh: () => void;
+  refresh: () => Promise<void>;
   apiKey: string;
   setApiKey: (key: string) => void;
   testing: boolean;

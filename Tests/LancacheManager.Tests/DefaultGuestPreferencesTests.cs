@@ -157,6 +157,53 @@ public sealed class DefaultGuestPreferencesTests : IDisposable
         Assert.Equal(key,ReadPayload<string>(announced.Payload, "key"));
     }
 
+    [Theory]
+    [InlineData("sharpCorners", false, true)]
+    [InlineData("sharpCorners", true, true)]
+    [InlineData("disableTooltips", true, false)]
+    [InlineData("showDatasourceLabels", true, true)]
+    [InlineData("showClientNicknames", false, false)]
+    [InlineData("showClientNicknames", false, true)]
+    public async Task SingleFieldRoute_AnnouncesPreviousValueBesideNewValueAsync(
+        string key,
+        bool initial,
+        bool next)
+    {
+        StateService stateService = CreateStateService(_root);
+        stateService.UpdateState(state =>
+        {
+            switch (key)
+            {
+                case "sharpCorners":
+                    state.DefaultGuestSharpCorners = initial;
+                    break;
+                case "disableTooltips":
+                    state.DefaultGuestDisableTooltips = initial;
+                    break;
+                case "showDatasourceLabels":
+                    state.DefaultGuestShowDatasourceLabels = initial;
+                    break;
+                case "showClientNicknames":
+                    state.DefaultGuestShowClientNicknames = initial;
+                    break;
+            }
+        });
+
+        (SystemController controller, RecordingNotifications notifications) =
+            CreateController<RecordingNotifications>(stateService);
+
+        IActionResult result = await controller.SetDefaultGuestPreferenceAsync(
+            key, new SetBoolPreferenceRequest { Value = next },
+            DispatchProxy.Create<IDashboardBatchService, NullReturningProxy>());
+
+        Assert.IsType<OkObjectResult>(result);
+        CapturedEvent announced = Assert.Single(notifications.Events);
+        Assert.Equal(nameof(ISignalRNotificationService.NotifyAllAsync), announced.Method);
+        Assert.Equal(key, ReadPayload<string>(announced.Payload, "key"));
+        Assert.Equal(next, ReadPayload<bool>(announced.Payload, "value"));
+        Assert.Equal(initial, ReadPayload<bool>(announced.Payload, "previousValue"));
+    }
+
     // Two admins saving the same field together: the second save's announcement may not overtake the
     // first's, or every screen ends on the value the server no longer holds. A window that stopped reading
     // holds every send until it is dropped, then gets them in the order they were sent.

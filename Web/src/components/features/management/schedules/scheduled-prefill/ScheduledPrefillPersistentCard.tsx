@@ -9,6 +9,7 @@ import StatusDot from '@components/common/StatusDot';
 import { formatTimeRemaining } from '@components/features/prefill/types';
 import { useFormattedDateTime } from '@hooks/useFormattedDateTime';
 import { useCountdownTimer } from '@hooks/useCountdownTimer';
+import { useRetry } from '@hooks/useRetry';
 import { loginAttemptTimeoutMs } from '@hooks/loginAttemptTimeout';
 import { failedWith, type FailureAttempt } from '@utils/failureAttempt';
 import { SCHEDULED_PREFILL_BUTTON_SIZE } from './constants';
@@ -59,6 +60,7 @@ export function ScheduledPrefillPersistentCard({
   const serviceId = getPersistentServiceId(serviceKey);
   const serviceName = t(`prefill.persistent.services.${serviceKey}`);
   const ServiceIcon = SCHEDULED_PREFILL_PLATFORM_UI[serviceKey].icon;
+  const savedLoginRetry = useRetry(onReadSavedLogin);
 
   const loginState = usePersistentLoginStoreState(serviceId);
   const loginCanceling = usePersistentLoginCanceling(serviceId);
@@ -233,8 +235,8 @@ export function ScheduledPrefillPersistentCard({
                   color="secondary"
                   size="sm"
                   className="pointer-target-44"
-                  onClick={onReadSavedLogin}
-                  loading={integrationLoginAvailabilityLoading}
+                  onClick={savedLoginRetry.retry}
+                  loading={savedLoginRetry.running || integrationLoginAvailabilityLoading}
                 >
                   {t('common.retry')}
                 </Button>

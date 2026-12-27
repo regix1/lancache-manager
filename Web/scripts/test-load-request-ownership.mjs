@@ -72,14 +72,15 @@ test('an older prefill batch that fails last leaves every service panel in place
   const { reads, start } = heldReads();
   const prefillConfigRequestRef = { current: 0 };
   const prefillChangedRef = { current: new Set() };
+  const prefillConfigsRef = { current: { steam: null, epic: null } };
   const setPrefillConfigError = (value) => state.errors.push(value);
+  const setUnreadPrefill = () => undefined;
   const loadPrefillConfig = bindLifted(
     liftHookCallback(GUEST, 'useCallback', 'guestConfigPath, ApiService.getFetchOptions()'),
     {
       prefillConfigRequestRef,
       prefillChangedRef,
-      prefillLoadedRef: { current: new Set() },
-      setDraftPrefill: () => undefined,
+      prefillConfigsRef,
       fetch: start,
       ApiService: { getFetchOptions: () => ({}) },
       assertOk: async (response) => response,
@@ -91,7 +92,8 @@ test('an older prefill batch that fails last leaves every service panel in place
         state.loading = update(state.loading);
       },
       setPrefillConfigError,
-      getErrorMessage: (error) => error.message
+      getErrorMessage: (error) => error.message,
+      console: { error: () => undefined }
     }
   );
   const loadPrefillConfigs = bindLifted(
@@ -99,9 +101,11 @@ test('an older prefill batch that fails last leaves every service panel in place
     {
       prefillConfigRequestRef,
       prefillChangedRef,
+      prefillConfigsRef,
       PREFILL_SERVICES: services,
       loadPrefillConfig,
-      setPrefillConfigError
+      setPrefillConfigError,
+      setUnreadPrefill
     }
   );
 
@@ -131,24 +135,26 @@ const prefillBatchHarness = (services, startingError) => {
   const { reads, start } = heldReads();
   const prefillConfigRequestRef = { current: 0 };
   const prefillChangedRef = { current: new Set() };
+  const prefillConfigsRef = { current: { steam: null, epic: null } };
   const setPrefillConfigError = (value) => {
     state.error = value;
   };
+  const setUnreadPrefill = () => undefined;
   const loadPrefillConfig = bindLifted(
     liftHookCallback(GUEST, 'useCallback', 'guestConfigPath, ApiService.getFetchOptions()'),
     {
       prefillConfigRequestRef,
       prefillChangedRef,
-      prefillLoadedRef: { current: new Set() },
+      prefillConfigsRef,
       fetch: start,
       ApiService: { getFetchOptions: () => ({}) },
       assertOk: async (response) => response,
       toGuestPrefillConfig: (service, config) => config,
       setPrefillConfigs: () => undefined,
       setLoadingPrefillConfigs: () => undefined,
-      setDraftPrefill: () => undefined,
       setPrefillConfigError,
-      getErrorMessage: (error) => error.message
+      getErrorMessage: (error) => error.message,
+      console: { error: () => undefined }
     }
   );
   const loadPrefillConfigs = bindLifted(
@@ -156,9 +162,11 @@ const prefillBatchHarness = (services, startingError) => {
     {
       prefillConfigRequestRef,
       prefillChangedRef,
+      prefillConfigsRef,
       PREFILL_SERVICES: services,
       loadPrefillConfig,
-      setPrefillConfigError
+      setPrefillConfigError,
+      setUnreadPrefill
     }
   );
   return { state, reads, loadPrefillConfigs };

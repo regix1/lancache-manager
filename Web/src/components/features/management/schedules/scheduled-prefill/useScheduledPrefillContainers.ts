@@ -6,6 +6,7 @@ import { useSteamAuth } from '@contexts/useSteamAuth';
 import { useSignalR } from '@contexts/SignalRContext/useSignalR';
 import type { DaemonSessionTerminatedEvent } from '@contexts/SignalRContext/types';
 import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
+import { useNewestRead } from '@hooks/useNewestRead';
 import {
   getChangeErrorMessage,
   getErrorMessage,
@@ -101,6 +102,7 @@ export function useScheduledPrefillContainers(activeService: ScheduledPrefillSer
   const persistentContainersRef = useRef<PersistentPrefillContainerDto[] | null>(null);
   persistentContainersRef.current = persistentContainers;
   const [loadingPersistentContainers, setLoadingPersistentContainers] = useState(false);
+  const [retryingPersistentContainers, setRetryingPersistentContainers] = useState(false);
   const [integrationLoginAvailabilityByService, setIntegrationLoginAvailabilityByService] =
     useState<Map<ScheduledPrefillServiceKey, PersistentIntegrationLoginAvailability>>(new Map());
   const [integrationLoginAvailabilityIdentity, setIntegrationLoginAvailabilityIdentity] =
@@ -184,6 +186,7 @@ export function useScheduledPrefillContainers(activeService: ScheduledPrefillSer
     );
     persistentContainersRequestRef.current = request;
     setLoadingPersistentContainers(persistentContainersRef.current === null);
+    setRetryingPersistentContainers(true);
     void (async () => {
       try {
         do {
@@ -249,6 +252,7 @@ export function useScheduledPrefillContainers(activeService: ScheduledPrefillSer
         if (persistentContainersRequestRef.current === request) {
           persistentContainersRequestRef.current = null;
           setLoadingPersistentContainers(false);
+          setRetryingPersistentContainers(false);
         }
       }
     })();
@@ -257,7 +261,7 @@ export function useScheduledPrefillContainers(activeService: ScheduledPrefillSer
   }, []);
 
   const integrationLoginRequestRef = useRef<AbortController | null>(null);
-  const loadIntegrationLoginAvailability = useCallback(
+  const readIntegrationLoginAvailability = useCallback(
     async (signal?: AbortSignal) => {
       if (signal?.aborted) return;
       integrationLoginRequestRef.current?.abort();
@@ -361,6 +365,9 @@ export function useScheduledPrefillContainers(activeService: ScheduledPrefillSer
       }
     },
     [canUseSavedLogin, requiresIndividualAccount]
+  );
+  const { read: loadIntegrationLoginAvailability } = useNewestRead(
+    readIntegrationLoginAvailability
   );
 
   const visibleIntegrationLoginErrors = useMemo(
@@ -1209,6 +1216,7 @@ export function useScheduledPrefillContainers(activeService: ScheduledPrefillSer
     persistentContainers,
     containersByServiceKey,
     loadingPersistentContainers,
+    retryingPersistentContainers,
     persistentError,
     errors,
     errorActions,

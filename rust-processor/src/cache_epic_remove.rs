@@ -2,7 +2,7 @@ use anyhow::Result;
 use clap::Parser;
 use serde_json::json;
 use sqlx::PgPool;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use lancache_processor::cache_repair;
@@ -113,13 +113,18 @@ const PRIMARY_URL_QUERY: &str = "SELECT DISTINCT le.\"Service\", le.\"Url\", le.
 /// Query the database for all URLs associated with an Epic game.
 /// Joins LogEntries with Downloads via DownloadId to find URLs for the specific game.
 /// A request whose cache file another download in the swept datasource uses is left out, so the file stays.
-/// Returns: (HashMap<(service_lowercase, URL), max_bytes_served>, HashMap<URL, distinct non-empty HttpRange>)
+/// Returns: (HashMap<(service_lowercase, URL), max_bytes_served>, HashMap<URL, distinct non-empty HttpRange>,
+/// URLs another download also requested, whose access.log lines stay)
 async fn get_epic_game_urls_from_db(
     pool: &PgPool,
     epic_app_id: &str,
     game_name: &str,
     datasource: &str,
-) -> Result<(HashMap<(String, String), i64>, HashMap<String, Vec<String>>)> {
+) -> Result<(
+    HashMap<(String, String), i64>,
+    HashMap<String, Vec<String>>,
+    HashSet<String>,
+)> {
     eprintln!("Querying database for Epic game URLs...");
 
     // Query LogEntries joined with Downloads to find all URLs for this Epic game
@@ -144,7 +149,7 @@ async fn get_epic_game_urls_from_db(
         url_data.len(),
         game_name
     );
-    Ok((url_data, logged_ranges))
+    Ok((url_data, logged_ranges, shared.urls))
 }
 
 #[tokio::main]
@@ -208,7 +213,7 @@ async fn main() -> Result<()> {
     } else {
         removal_core::keep_set_boundary(&pool, args.newest_log_entry_id).await?
     };
-    let (url_data, logged_ranges) = get_epic_game_urls_from_db(&pool, &args.epic_app_id, game_name, &args.datasource).await?;
+    let (url_data, logged_ranges, urls_of_others) = get_epic_game_urls_from_db(&pool, &args.epic_app_id, game_name, &args.datasource).await?;
     let key_index = args
         .key_index
         .as_deref()
@@ -268,7 +273,7 @@ async fn main() -> Result<()> {
     };
     cache_repair::prepare_receipt(&cache_dir, args.operation_id.as_deref())?;
     let late_holders = removal_core::late_holder_reader(&pool, &args.datasource, keep_set_boundary);
-    let Some(tail) = removal_core::run_url_removal_steps(
+    let Some(mut tail) = removal_core::run_url_removal_steps(
         &cache_dir,
         &url_data,
         &progress_path,
@@ -293,6 +298,9 @@ async fn main() -> Result<()> {
         // Cancellation confirmed during the cache sweep - partial dirs cleaned, exit 0.
         return Ok(());
     };
+    // A line is matched by its URL alone. One the game requested under two service names, or whose
+    // service has no cache layout, can be in the list although another download requested it too.
+    tail.purge_urls.retain(|url| !urls_of_others.contains(url));
 
     // Write final report
     let report = RemovalReport::from_tail(game_name, &tail);
@@ -428,7 +436,7 @@ mod tests {
         .await
         .expect("create fixture tables");
 
-        let (urls, logged_ranges) = get_epic_game_urls_from_db(&pool, "A1", "Fortnite", "default")
+        let (urls, logged_ranges, _) = get_epic_game_urls_from_db(&pool, "A1", "Fortnite", "default")
             .await
             .expect("query epic game urls");
         assert!(urls.contains_key(&(

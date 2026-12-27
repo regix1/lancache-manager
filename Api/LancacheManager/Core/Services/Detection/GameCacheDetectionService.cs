@@ -1104,7 +1104,12 @@ public partial class GameCacheDetectionService : IDisposable
                 {
                     try
                     {
-                        await _detectionDataService.RefreshDiskSummaryAsync(CancellationToken.None);
+                        await RefreshDiskSummaryAndInvalidateAsync(CancellationToken.None);
+                        // A forced stop announced its end before this refresh, so the pages read the totals again.
+                        if (_operationTracker.GetOperation(operationId)?.Status.IsTerminal() == true)
+                        {
+                            await _notifications.NotifyAllAsync(SignalREvents.DownloadsRefresh, new SignalRNotifications.HistoryRefresh());
+                        }
                     }
                     catch (Exception refreshEx)
                     {

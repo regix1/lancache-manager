@@ -609,6 +609,11 @@ public class UserPreferencesService
 
             return false;
         }
+        catch (DbUpdateConcurrencyException)
+        {
+            // Another request deleted the row between FirstOrDefaultAsync and SaveChangesAsync.
+            return false;
+        }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error deleting preferences for session: {SessionId}", sessionId);

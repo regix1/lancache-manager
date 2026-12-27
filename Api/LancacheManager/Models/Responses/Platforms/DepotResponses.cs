@@ -20,6 +20,11 @@ public class DepotJsonFileStatus
     /// </summary>
     public DateTime? LastUpdated { get; set; }
     public int TotalMappings { get; set; }
+
+    /// <summary>
+    /// Localization key when the PICS JSON file exists but could not be read.
+    /// </summary>
+    public string? StageKey { get; set; }
 }
 
 public class DepotDatabaseStatus

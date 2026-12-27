@@ -77,6 +77,7 @@ const mountApp = async (auth, setupStatus) => {
     },
     themeService: {
       reloadThemeAfterAuth: async () => undefined,
+      stopPreview: async () => undefined,
       setupPreferenceListeners: () => undefined
     },
     preferencesService: { setupSignalRListener: () => () => undefined },

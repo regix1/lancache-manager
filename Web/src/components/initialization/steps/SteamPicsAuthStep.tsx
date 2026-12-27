@@ -115,7 +115,7 @@ export const SteamPicsAuthStep: React.FC<SteamPicsAuthStepProps> = ({ onComplete
                 ? t(getIntegrationReasonKey(access.ownershipReason))
                 : t('errors.integration.statusUnavailable')
             }
-            onRetry={() => void refreshSteamAuth()}
+            onRetry={() => refreshSteamAuth()}
           />
         )}
         <StepHeader
@@ -190,7 +190,7 @@ export const SteamPicsAuthStep: React.FC<SteamPicsAuthStepProps> = ({ onComplete
         actions={actions}
         onCancelLogin={handleCancelLogin}
         loginDeadline={loginDeadline}
-        onRetry={state.canAuthenticate === false ? () => void refreshSteamAuth() : undefined}
+        onRetry={state.canAuthenticate === false ? () => refreshSteamAuth() : undefined}
       />
     </>
   );

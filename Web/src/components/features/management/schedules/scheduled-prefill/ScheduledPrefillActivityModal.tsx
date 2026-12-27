@@ -354,6 +354,7 @@ export function ScheduledPrefillActivityModal({
                     message={containers.persistentError.text}
                     retryLabel={t('common.retry')}
                     onRetry={() => containers.loadPersistentContainers()}
+                    retrying={containers.retryingPersistentContainers}
                   />
                 ) : (
                   !connectionLost && <LoadingSpinner size="sm" />
@@ -392,7 +393,11 @@ export function ScheduledPrefillActivityModal({
                           const downloading = !run.recovering && progress.state === 'downloading';
                           const appPercent = Math.min(100, Math.max(0, progress.percentComplete));
                           const processedApps =
-                            snapshot.completedApps + snapshot.cachedApps + snapshot.failedApps;
+                            snapshot.completedApps +
+                            snapshot.cachedApps +
+                            snapshot.failedApps +
+                            snapshot.skippedApps +
+                            snapshot.canceledApps;
                           const etaSeconds =
                             progress.bytesPerSecond > 0
                               ? Math.floor(

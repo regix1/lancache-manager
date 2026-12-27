@@ -518,7 +518,7 @@ public sealed class IntegrationStorageTests
             Assert.Throws<IOException>(() => fixture.Storage.CompleteIntegrationRelease(lease));
         }
         Assert.Equal(fixture.Owner.AccountId, fixture.Storage.GetAuthData().OwnerAccountId);
-        Assert.Equal("token", fixture.Storage.GetAuthData().RefreshToken);
+        Assert.Null(fixture.Storage.GetAuthData().RefreshToken);
         var account = fixture.Other with { OwnsInstallation = false };
         Assert.Equal("owned-by-another-account", fixture.Storage.GetIntegrationAccess(account).OwnershipReason);
     }

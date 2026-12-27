@@ -32,7 +32,7 @@ test('every text about a stored main administrator password names the recovery s
   assert.match(RECOVERY_SCRIPT, /reset-main-admin-password\.sh$/);
 
   const [, refusal] =
-    /PasswordHash\)\)\s*\{\s*return Conflict\(ApiResponse\.Error\("([^"]+)"/.exec(
+    /account\.PasswordHash != passwordHash\)\s*\{\s*return Conflict\(ApiResponse\.Error\("([^"]+)"/.exec(
       methodBody(readApi('Controllers/Auth/AccountSetupController.cs'), 'SetMainAdminPasswordAsync')
     ) ?? [];
   assert.ok(refusal, 'the server no longer refuses a second first password with a sentence');

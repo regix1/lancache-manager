@@ -98,13 +98,24 @@ public class EventsService : IEventsService
 
     public async Task DeleteAsync(Event entity, CancellationToken cancellationToken = default)
     {
-        var evt = await _context.Events.FindAsync(new object[] { entity.Id }, cancellationToken);
-        if (evt != null)
+        Event? evt = await _context.Events.FindAsync(new object[] { entity.Id }, cancellationToken);
+        if (evt == null)
         {
-            _context.Events.Remove(evt);
-            await _context.SaveChangesAsync(cancellationToken);
-            _logger.LogInformation("Deleted event: {Name} (ID: {Id})", evt.Name, evt.Id);
+            throw new NotFoundException("Event");
         }
+
+        _context.Events.Remove(evt);
+        try
+        {
+            await _context.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            // Another request deleted the row between FindAsync and SaveChangesAsync.
+            throw new NotFoundException("Event");
+        }
+
+        _logger.LogInformation("Deleted event: {Name} (ID: {Id})", evt.Name, evt.Id);
     }
 
     public async Task<List<Download>> GetEventDownloadsAsync(long eventId, CancellationToken cancellationToken = default)

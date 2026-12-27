@@ -1186,6 +1186,7 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
                   message={loadError}
                   retryLabel={t('common.retry')}
                   onRetry={() => loadThemes()}
+                  retrying={isLoading}
                 />
               )}
 

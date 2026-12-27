@@ -341,6 +341,7 @@ const SCREENS = {
         loadedIds: { current: new Set() },
         failedIds: { current: new Set() },
         rereadIds: { current: new Set() },
+        rereadPromises: { current: new Map() },
         initialLoadDone: { current: true }
       },
       rereads: ['loadSessionPreferences'],

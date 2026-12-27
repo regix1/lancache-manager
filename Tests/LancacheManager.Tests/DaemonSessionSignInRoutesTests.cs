@@ -690,7 +690,7 @@ public sealed class DaemonSessionSignInRoutesTests
 
         PrefillLoginEnding? ending = fixture.Daemon.GetLoginEnding(fixture.Session, attempt);
         Assert.Equal(refusedLater ? OperationStatus.Failed : OperationStatus.Canceled, ending?.Status);
-        Assert.Equal(refusedLater ? "prefill.auth.signInRefused" : "errors.integration.attemptExpired", ending?.StageKey);
+        Assert.Equal(refusedLater ? "prefill.auth.signInRefused" : "errors.integration.signInCanceled", ending?.StageKey);
     }
 
     [Theory]

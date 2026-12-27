@@ -61,6 +61,7 @@ public sealed class OperationWaitlistService : IOperationWaitlist
     }
 
     private const int MaxPromotionRefusals = 300;
+    private const string WaitingForDownloadKey = "management.sections.data.runEvictionScanWaitsForDownload";
 
     /// <summary>
     /// Invoked when a parked operation ends, including a cancel. The cache controller drops the waiting
@@ -208,7 +209,7 @@ public sealed class OperationWaitlistService : IOperationWaitlist
                         // this run is held and starts by itself once downloads stop.
                         // Marked as a download refusal on its own row, so the schedule holds the run on the
                         // refusal itself and not on the download gate asked again later.
-                        _tracker.CompleteOperation(declinedId, success: true, error: "management.sections.data.runEvictionScanWaitsForDownload", skipped: true, onCompleting: MarkSkippedForDownload);
+                        _tracker.CompleteOperation(declinedId, success: true, error: WaitingForDownloadKey, skipped: true, onCompleting: MarkSkippedForDownload);
                     }
 
                     throw;
@@ -691,9 +692,11 @@ public sealed class OperationWaitlistService : IOperationWaitlist
                             startDeclined = true;
                             // Set for the control flow below, which reads a null startError as the
                             // transient local-start-gate case and parks the waiter for another 30
-                            // seconds. It is the skipped row's message: the decline's own key, which
-                            // every refusal carries.
-                            startError = ex.StageKey;
+                            // seconds. The schedule holds these runs and starts them again; any
+                            // other run ends here and keeps the refusal's own key.
+                            startError = ServiceScheduleRegistry.CacheReadingOperations.Contains(waiter.Type)
+                                ? WaitingForDownloadKey
+                                : ex.StageKey;
                             _logger.LogInformation(
                                 "Waiting {Type} '{Name}' declined at promotion: {Reason}",
                                 waiter.Type, waiter.Name, ex.Message);

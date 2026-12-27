@@ -44,12 +44,11 @@ public class LancacheMetricsService : ScopedScheduledBackgroundService
     private readonly ConcurrentDictionary<string, GameCacheMetrics> _gameCacheMetrics = new();
 
     // Cache metrics
-    private long _cacheCapacityBytes;
-    private long _cacheUsedBytes;
-    private long _cacheFreeBytes;
-    private long _cacheUsageRatioBits;
-    // False until the first complete reading, so a scrape before it holds no size instead of 0.
-    private volatile bool _cacheSizesKnown;
+    private sealed record CacheSizes(long CapacityBytes, long UsedBytes, long FreeBytes, double UsageRatio);
+    // Null until the first complete reading, so a scrape before it holds no size instead of 0.
+    private volatile CacheSizes? _cacheSizes;
+    // The cache sizes snapshot of the collection in progress, read once by the first cache size gauge.
+    private volatile CacheSizes? _scrapeCacheSizes;
 
     // Global counters
     private long _totalDownloads;
@@ -312,27 +311,33 @@ public class LancacheMetricsService : ScopedScheduledBackgroundService
         // ============================================
         // CACHE STORAGE METRICS
         // ============================================
+        // A collection reads observable instruments in creation order, and the exporter collects all
+        // four together, so the first gauge captures the snapshot and the next three reuse it.
         _meter.CreateObservableGauge(
             "lancache_cache_capacity_bytes",
-            () => CacheSizeObserver(() => Interlocked.Read(ref _cacheCapacityBytes)),
+            () =>
+            {
+                _scrapeCacheSizes = _cacheSizes;
+                return CacheSizeObserver(sizes => sizes.CapacityBytes);
+            },
             description: "Total cache storage capacity in bytes"
         );
 
         _meter.CreateObservableGauge(
             "lancache_cache_used_bytes",
-            () => CacheSizeObserver(() => Interlocked.Read(ref _cacheUsedBytes)),
+            () => CacheSizeObserver(sizes => sizes.UsedBytes),
             description: "Current cache used space in bytes"
         );
 
         _meter.CreateObservableGauge(
             "lancache_cache_free_bytes",
-            () => CacheSizeObserver(() => Interlocked.Read(ref _cacheFreeBytes)),
+            () => CacheSizeObserver(sizes => sizes.FreeBytes),
             description: "Current cache free space in bytes"
         );
 
         _meter.CreateObservableGauge(
             "lancache_cache_usage_ratio",
-            () => CacheSizeObserver(() => BitConverter.Int64BitsToDouble(Interlocked.Read(ref _cacheUsageRatioBits))),
+            () => CacheSizeObserver(sizes => sizes.UsageRatio),
             description: "Cache usage as ratio (0-1)"
         );
 
@@ -662,11 +667,11 @@ public class LancacheMetricsService : ScopedScheduledBackgroundService
         _logger.LogInformation("LancacheMetricsService initialization complete");
     }
 
-    private IEnumerable<Measurement<T>> CacheSizeObserver<T>(Func<T> read) where T : struct
+    private IEnumerable<Measurement<T>> CacheSizeObserver<T>(Func<CacheSizes, T> read) where T : struct
     {
-        if (_cacheSizesKnown)
+        if (_scrapeCacheSizes is { } sizes)
         {
-            yield return new Measurement<T>(read());
+            yield return new Measurement<T>(read(sizes));
         }
     }
 
@@ -997,15 +1002,14 @@ public class LancacheMetricsService : ScopedScheduledBackgroundService
             // Sizes without one disk would export as a drop, so the last full ones stay.
             if (cacheInfo.DatasourcesNotAnswering.Count == 0)
             {
-                Interlocked.Exchange(ref _cacheCapacityBytes, cacheInfo.TotalCacheSize);
-                Interlocked.Exchange(ref _cacheUsedBytes, cacheInfo.UsedCacheSize);
-                Interlocked.Exchange(ref _cacheFreeBytes, cacheInfo.FreeCacheSize);
-
                 double usageRatio = cacheInfo.TotalCacheSize > 0
                     ? (double)cacheInfo.UsedCacheSize / cacheInfo.TotalCacheSize
                     : 0;
-                Interlocked.Exchange(ref _cacheUsageRatioBits, BitConverter.DoubleToInt64Bits(usageRatio));
-                _cacheSizesKnown = true;
+                _cacheSizes = new CacheSizes(
+                    cacheInfo.TotalCacheSize,
+                    cacheInfo.UsedCacheSize,
+                    cacheInfo.FreeCacheSize,
+                    usageRatio);
             }
         }
         catch (Exception ex)
@@ -1255,9 +1259,9 @@ public class LancacheMetricsService : ScopedScheduledBackgroundService
             else _cacheGrowthTrend = 0; // Stable
 
             // Estimate days until full
-            if (avgDailyGrowth > 0 && _cacheFreeBytes > 0)
+            if (avgDailyGrowth > 0 && _cacheSizes is { FreeBytes: > 0 } currentSizes)
             {
-                _estimatedDaysUntilFull = (int)Math.Ceiling((double)Interlocked.Read(ref _cacheFreeBytes) / avgDailyGrowth);
+                _estimatedDaysUntilFull = (int)Math.Ceiling((double)currentSizes.FreeBytes / avgDailyGrowth);
             }
             else
             {

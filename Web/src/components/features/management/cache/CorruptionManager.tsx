@@ -12,6 +12,7 @@ import {
 import '../managementSectionContent.css';
 import ApiService from '@services/api.service';
 import { type AuthMode } from '@services/auth.service';
+import { useAuth } from '@contexts/useAuth';
 import { useConfig } from '@contexts/useConfig';
 import { useDirectoryPermissionsContext } from '@contexts/useDirectoryPermissionsContext';
 import { useNotifications } from '@contexts/notifications';
@@ -145,6 +146,7 @@ const removeAllEventOperationId = (event: CorruptionRemovalCompleteEvent): strin
 
 const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMode, onError }) => {
   const { t } = useTranslation();
+  const { sessionId } = useAuth();
   const { runs, addNotification, isAnyRemovalRunning, waitForRunEnd } = useNotifications();
   const { notifyError } = useErrorHandler();
   const { notifySuccess } = useNotifySuccess();
@@ -568,7 +570,7 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
         if (loaded) {
           const loadedProjection = projectCorruptionCounts(cached.corruptionCounts ?? {});
           const sessionKey = `corruptionManager_loadedNotificationShown_${method}`;
-          const alreadyShown = sessionStore.getItem(sessionKey) === 'true';
+          const alreadyShown = sessionStore.getItem(sessionKey) === (sessionId ?? '');
           if (showNotification || !alreadyShown) {
             if (loadedProjection.total > 0) {
               addNotification({
@@ -583,7 +585,7 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
             } else if (showNotification) {
               notifySuccess(t('management.corruption.notifications.noCorruptedInPrevious'));
             }
-            sessionStore.setItem(sessionKey, 'true');
+            sessionStore.setItem(sessionKey, sessionId ?? '');
           }
         } else if (showNotification && !cached.hasCachedResults) {
           addNotification({
@@ -616,6 +618,7 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
       mockMode,
       notifyError,
       notifySuccess,
+      sessionId,
       t
     ]
   );

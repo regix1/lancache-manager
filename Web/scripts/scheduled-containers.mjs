@@ -1,7 +1,7 @@
 import React from 'react';
 import ts from 'typescript';
 import { hookStore } from './component-hooks.mjs';
-import { elementsIn, withStubs } from './component-tree.mjs';
+import { elementsIn, newestReadOn, retryOn, withStubs } from './component-tree.mjs';
 import { failedAttempt, failedWith, isUnansweredError, shownTexts } from './failure-attempt.mjs';
 import {
   compileToUrl,
@@ -159,6 +159,7 @@ export const mountContainers = (initial, bindings = {}) => {
   const getPersistentServiceId = (key) => serviceIds[order.indexOf(key)];
   const hook = component(containerSource, 'useScheduledPrefillContainers', {
     ...common,
+    useNewestRead: newestReadOn(runtime),
     ApiService: api,
     useAuth: () => ({ authenticationEnabled: false, isLoading: false }),
     useSteamAuth: () => ({ revision: 0 }),
@@ -306,6 +307,7 @@ export const cardOn = (flow) => {
       useTranslation: () => ({ t }),
       useFormattedDateTime: () => '',
       useCountdownTimer: () => 0,
+      useRetry: retryOn(store.hooks),
       formatTimeRemaining: () => '',
       loginAttemptTimeoutMs: () => 600_000,
       SCHEDULED_PREFILL_BUTTON_SIZE: 'sm',

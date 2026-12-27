@@ -12,6 +12,7 @@ import { accessReasonKey } from './accessReason';
 import { cancelAuthModalLogin, cancelHiddenLogin } from './authModalCancel';
 import { type EpicAuthState, type EpicAuthActions } from '@hooks/useEpicMappingAuth';
 import { useHeldValue } from '@hooks/useHeldValue';
+import { useRetry } from '@hooks/useRetry';
 import { describeEpicMappingRun } from '@hooks/useEpicMappingRun';
 import { useTranslation } from 'react-i18next';
 
@@ -39,7 +40,7 @@ interface EpicAuthModalProps {
    *  prompt keeps its error on screen and offers a new attempt in place of Continue.
    *  Mapping sign-in: set while `canAuthenticate` is false. The step stays, disabled, and its button
    *  reads the sign-in status again. */
-  onRetry?: () => void;
+  onRetry?: () => void | Promise<unknown>;
 }
 
 export const EpicAuthModal: React.FC<EpicAuthModalProps> = ({
@@ -64,6 +65,7 @@ export const EpicAuthModal: React.FC<EpicAuthModalProps> = ({
     [state, loginDeadline, onRetry]
   );
   const shown = useHeldValue(opened ? live : null) ?? live;
+  const { running: retrying, retry } = useRetry(() => onRetry?.());
   const mapping = shown.mapping;
   const accessReason = accepted ? null : accessReasonKey(shown);
   // Retry reads the status again and has no attempt of its own, so the step on screen stays.
@@ -205,7 +207,8 @@ export const EpicAuthModal: React.FC<EpicAuthModalProps> = ({
               <Button
                 variant="filled"
                 color="primary"
-                onClick={onRetry}
+                onClick={retry}
+                loading={retrying}
                 aria-disabled={shown.loading && !canReadAgain}
                 className="min-h-[44px] sm:min-h-10"
               >

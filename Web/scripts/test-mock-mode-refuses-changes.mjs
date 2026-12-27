@@ -2,7 +2,14 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import React from 'react';
 import { hookStore, quietConsole, turns } from './component-hooks.mjs';
-import { buttonLabeled, elementsIn, errorBlockOn, inert, withStubs } from './component-tree.mjs';
+import {
+  buttonLabeled,
+  elementsIn,
+  errorBlockOn,
+  inert,
+  newestReadOn,
+  withStubs
+} from './component-tree.mjs';
 import { declaredValue, loadApi, make } from './transpile-module.mjs';
 
 /**
@@ -58,6 +65,7 @@ test('the Steam Web API status is read in demo mode, and a forced check is not s
       }),
       useSignalR: () => ({ isConnected: true, on: () => undefined, off: () => undefined }),
       useReconnectRefetch: () => undefined,
+      useNewestRead: newestReadOn(hooks),
       getErrorMessage: (error) => error.message
     });
     await quietConsole(async () => {

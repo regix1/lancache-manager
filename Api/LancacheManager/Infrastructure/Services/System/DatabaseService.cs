@@ -452,11 +452,50 @@ public class DatabaseService
                 _logger.LogInformation("Clearing platform authentication data first...");
                 // Each sign-out waits on its platform's sign-in lock, which a sign-in can hold for minutes, so
                 // the wait takes the reset's token: a stop ends the reset here and the sign-out finishes on its own.
-                // So each platform counts as signed out from before its wait, until its sign-out fails.
+                // So each platform with an active, saved, or unreadable login counts as signed out from before its
+                // wait, until its sign-out fails.
                 // A sign-out ends the login in force; the copies the accounts saved for their next sign-in go after it.
+                bool HasPlatformLogin<TStorage, TAuthData, TPersistedAuthData>(Func<bool> isActive)
+                    where TStorage : AuthFileStorageServiceBase<TAuthData, TPersistedAuthData>
+                    where TAuthData : class, new()
+                    where TPersistedAuthData : class, new()
+                {
+                    try
+                    {
+                        if (isActive())
+                        {
+                            return true;
+                        }
+
+                        TStorage storage = scope.ServiceProvider.GetRequiredService<TStorage>();
+                        if (storage.HasPendingLogin || storage.ReadHasSavedCredentials())
+                        {
+                            return true;
+                        }
+
+                        string savedDirectory = Path.Combine(storage.GetAuthDirectory(), "saved");
+                        try
+                        {
+                            return Directory.EnumerateFiles(savedDirectory, "*.json").Any();
+                        }
+                        catch (DirectoryNotFoundException)
+                        {
+                            return false;
+                        }
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+                    {
+                        return true;
+                    }
+                }
+
                 try
                 {
-                    clearedSignIns.Add("Steam");
+                    if (HasPlatformLogin<SteamAuthStorageService, SteamAuthData, PersistedSteamAuthData>(
+                        () => _steamKit2Service.IsSteamAuthenticated))
+                    {
+                        clearedSignIns.Add("Steam");
+                    }
                     // SteamKit2Service.ClearAllSteamAuthAsync takes no token
                     await _steamKit2Service.ClearAllSteamAuthAsync().WaitAsync(cancellationToken);
                     await ClearSavedLoginsAsync("Steam", () => scope.ServiceProvider
@@ -471,7 +510,11 @@ public class DatabaseService
 
                 try
                 {
-                    clearedSignIns.Add("Xbox");
+                    if (HasPlatformLogin<XboxAuthStorageService, XboxAuthData, PersistedXboxAuthData>(
+                        () => _xboxCatalogMappingService.IsAuthenticated))
+                    {
+                        clearedSignIns.Add("Xbox");
+                    }
                     // XboxCatalogMappingService.LogoutAsync takes no token
                     await _xboxCatalogMappingService.LogoutAsync().WaitAsync(cancellationToken);
                     await ClearSavedLoginsAsync("Xbox", () => scope.ServiceProvider
@@ -486,7 +529,11 @@ public class DatabaseService
 
                 try
                 {
-                    clearedSignIns.Add("Epic");
+                    if (HasPlatformLogin<EpicAuthStorageService, EpicAuthData, PersistedEpicAuthData>(
+                        () => _epicMappingService.IsAuthenticated))
+                    {
+                        clearedSignIns.Add("Epic");
+                    }
                     // EpicMappingService.LogoutAsync takes no token
                     await _epicMappingService.LogoutAsync().WaitAsync(cancellationToken);
                     await ClearSavedLoginsAsync("Epic", () => scope.ServiceProvider
@@ -515,19 +562,22 @@ public class DatabaseService
 
                 // The prefill daemons keep their own persistent logins in named Docker volumes,
                 // outside the database, so clearing sessions has to reach them explicitly.
-                string[] prefillSignIns = [.. Enum.GetValues<PrefillPlatform>()
-                    .Where(platform => platform.RequiresLogin())
-                    .Select(platform => platform.ToString())];
+                PrefillPlatform[] prefillPlatforms = [.. Enum.GetValues<PrefillPlatform>()
+                    .Where(platform => platform.RequiresLogin())];
+                string[] prefillSignIns = [.. prefillPlatforms.Select(platform => platform.ToString())];
+                var signedOutPrefill = new List<PrefillPlatform>();
                 try
                 {
-                    // A stop during the sweep does not say how far it came, so every one counts until it answers.
-                    clearedPrefillSignIns.AddRange(prefillSignIns);
-                    var persistentLoginResults = await PrefillDaemonServiceBase.ClearAllPersistentLoginsAsync(
-                        scope.ServiceProvider, cancellationToken);
-                    clearedPrefillSignIns.Clear();
-                    clearedPrefillSignIns.AddRange(persistentLoginResults
-                        .Where(result => result.Success)
-                        .Select(result => result.Service.ToString()));
+                    List<ClearPersistentLoginServiceResultDto> persistentLoginResults;
+                    try
+                    {
+                        persistentLoginResults = await PrefillDaemonServiceBase.ClearAllPersistentLoginsAsync(
+                            scope.ServiceProvider, signedOutPrefill, cancellationToken);
+                    }
+                    finally
+                    {
+                        clearedPrefillSignIns.AddRange(signedOutPrefill.Select(platform => platform.ToString()));
+                    }
                     failedPersistentLogins.AddRange(persistentLoginResults
                         .Where(result => !result.Success)
                         .Select(result => result.Service.ToString()));
@@ -564,625 +614,639 @@ public class DatabaseService
             // A prefill record whose write failed is kept in memory for a later write, which would put its game back
             // into the cleared list. The drop waits for a write on its way, and never inside the transaction: a clear
             // of the prefill cache holds the same gate while it waits for the reset's table locks.
+            PrefillCacheService? prefillCache = null;
             if (tablesToClear.Contains("PrefillCachedApps") || tablesToClear.Contains("PrefillCachedDepots"))
             {
-                await scope.ServiceProvider.GetRequiredService<PrefillCacheService>().DropKeptRecordsAsync(
+                prefillCache = scope.ServiceProvider.GetRequiredService<PrefillCacheService>();
+                await prefillCache.DropKeptRecordsAsync(
                     tablesToClear.Contains("PrefillCachedApps") ? Enum.GetValues<PrefillPlatform>() : [PrefillPlatform.Steam],
                     cancellationToken);
             }
 
             // Wrap all deletion operations in a transaction for atomicity
-            var deleteStrategy = context.Database.CreateExecutionStrategy();
-            await deleteStrategy.ExecuteAsync(async () =>
+            bool deleteCommitted = false;
+            try
             {
-                // The connection is configured with EnableRetryOnFailure, so a transient failure
-                // re-runs this whole lambda. Both accumulators live outside it and would otherwise
-                // carry the abandoned attempt's values into the next one: a doubled row total, a
-                // progress bar that resumes from where the failed attempt stopped instead of restarting,
-                // and the runs the rolled-back attempt deleted.
-                deletedRows = 0;
-                currentProgress = 0;
-                deletedRunIds.Clear();
-
-                using var deleteTransaction = await context.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
-                // The evicted-game and evicted-service recoveries hold this lock from their read of the Downloads
-                // to their save, so a reset of the Downloads and detection rows commits either after a row that
-                // read saved, which it then deletes, or before the read.
-                await GameCacheDetectionDataService.DetectionRowWriteLock.WaitAsync(cancellationToken);
-                try
+                var deleteStrategy = context.Database.CreateExecutionStrategy();
+                await deleteStrategy.ExecuteAsync(async () =>
                 {
-                    // The PICS import and prefill mapping writes take this key before they write a mapping, so
-                    // the reset's delete waits for them instead of interleaving. Taken first, before the table
-                    // locks, so a crawl that starts during the reset waits on the reset and never the reverse.
-                    if (tablesToClear.Contains("SteamDepotMappings"))
+                    // The connection is configured with EnableRetryOnFailure, so a transient failure
+                    // re-runs this whole lambda. Both accumulators live outside it and would otherwise
+                    // carry the abandoned attempt's values into the next one: a doubled row total, a
+                    // progress bar that resumes from where the failed attempt stopped instead of restarting,
+                    // and the runs the rolled-back attempt deleted.
+                    deletedRows = 0;
+                    currentProgress = 0;
+                    deletedRunIds.Clear();
+
+                    using var deleteTransaction = await context.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
+                    // The evicted-game and evicted-service recoveries hold this lock from their read of the Downloads
+                    // to their save, so a reset of the Downloads and detection rows commits either after a row that
+                    // read saved, which it then deletes, or before the read.
+                    await GameCacheDetectionDataService.DetectionRowWriteLock.WaitAsync(cancellationToken);
+                    try
                     {
-                        await context.Database.TakeAdvisoryLockAsync(
-                            $"SELECT pg_advisory_xact_lock({PrefillCacheService.DepotOwnerLockKey})",
-                            cancellationToken);
-                    }
+                        // The PICS import and prefill mapping writes take this key before they write a mapping, so
+                        // the reset's delete waits for them instead of interleaving. Taken first, before the table
+                        // locks, so a crawl that starts during the reset waits on the reset and never the reverse.
+                        if (tablesToClear.Contains("SteamDepotMappings"))
+                        {
+                            await context.Database.TakeAdvisoryLockAsync(
+                                $"SELECT pg_advisory_xact_lock({PrefillCacheService.DepotOwnerLockKey})",
+                                cancellationToken);
+                        }
 
-                    if (tablesToClear.Contains("Downloads") || tablesToClear.Contains("LogEntries"))
+                        if (tablesToClear.Contains("Downloads") || tablesToClear.Contains("LogEntries"))
+                        {
+                            await context.Database.ExecuteSqlRawAsync(
+                                "LOCK TABLE \"Downloads\" IN SHARE ROW EXCLUSIVE MODE",
+                                cancellationToken);
+                            await context.Database.ExecuteSqlRawAsync(
+                                "LOCK TABLE \"LogEntries\" IN SHARE ROW EXCLUSIVE MODE",
+                                cancellationToken);
+                        }
+
+                        // Delete tables based on selection
+                    // PRIORITY ORDER:
+                    // 1. UserSessions - ALWAYS FIRST to immediately invalidate all sessions
+                    // 2. UserPreferences - Must be deleted before UserSessions FK cascade
+                    // 3. PrefillHistoryEntries - FK dependency on PrefillSessions
+                    // 4. PrefillSessions - Must be after PrefillHistoryEntries
+                    // 5. LogEntries - Must be deleted before Downloads FK
+                    // 6. Downloads - Has FK dependency on LogEntries
+                    // 7. Events
+                    // 8. ClientGroupMembers - FK dependency on ClientGroups
+                    // 9. ClientGroups - Must be after ClientGroupMembers
+                    // 10. All others - No dependencies
+                    var orderedTables = tablesToClear.OrderBy(t =>
+                        t == "UserSessions" ? 0 :           // HIGHEST PRIORITY - invalidate sessions first
+                        t == "UserPreferences" ? 1 :        // Second - FK dependency on UserSessions
+                        t == "PrefillHistoryEntries" ? 2 :  // Third - FK dependency on PrefillSessions
+                        t == "PrefillSessions" ? 3 :        // Fourth - must be after PrefillHistoryEntries
+                        t == "LogEntries" ? 4 :             // Fifth - FK dependency from Downloads
+                        t == "Downloads" ? 5 :              // Sixth - depends on LogEntries
+                        t == "Events" ? 6 :                 // Seventh
+                        t == "ClientGroups" ? 7 :           // Eighth - ClientGroupMembers FK dependency (cascade will handle)
+                        8).ToList();
+
+                    var corruptionEvidenceCleared = false;
+
+                    foreach (var tableName in orderedTables)
                     {
-                        await context.Database.ExecuteSqlRawAsync(
-                            "LOCK TABLE \"Downloads\" IN SHARE ROW EXCLUSIVE MODE",
-                            cancellationToken);
-                        await context.Database.ExecuteSqlRawAsync(
-                            "LOCK TABLE \"LogEntries\" IN SHARE ROW EXCLUSIVE MODE",
-                            cancellationToken);
-                    }
+                        cancellationToken.ThrowIfCancellationRequested();
+                        _logger.LogInformation($"Clearing table: {tableName}");
 
-                    // Delete tables based on selection
-                // PRIORITY ORDER:
-                // 1. UserSessions - ALWAYS FIRST to immediately invalidate all sessions
-                // 2. UserPreferences - Must be deleted before UserSessions FK cascade
-                // 3. PrefillHistoryEntries - FK dependency on PrefillSessions
-                // 4. PrefillSessions - Must be after PrefillHistoryEntries
-                // 5. LogEntries - Must be deleted before Downloads FK
-                // 6. Downloads - Has FK dependency on LogEntries
-                // 7. Events
-                // 8. ClientGroupMembers - FK dependency on ClientGroups
-                // 9. ClientGroups - Must be after ClientGroupMembers
-                // 10. All others - No dependencies
-                var orderedTables = tablesToClear.OrderBy(t =>
-                    t == "UserSessions" ? 0 :           // HIGHEST PRIORITY - invalidate sessions first
-                    t == "UserPreferences" ? 1 :        // Second - FK dependency on UserSessions
-                    t == "PrefillHistoryEntries" ? 2 :  // Third - FK dependency on PrefillSessions
-                    t == "PrefillSessions" ? 3 :        // Fourth - must be after PrefillHistoryEntries
-                    t == "LogEntries" ? 4 :             // Fifth - FK dependency from Downloads
-                    t == "Downloads" ? 5 :              // Sixth - depends on LogEntries
-                    t == "Events" ? 6 :                 // Seventh
-                    t == "ClientGroups" ? 7 :           // Eighth - ClientGroupMembers FK dependency (cascade will handle)
-                    8).ToList();
+                        switch (tableName)
+                        {
+                            case "LogEntries":
+                                // Use batched deletion to avoid locking the database for too long
+                                // This allows other operations to proceed between batches
+                                var logEntriesTotal = await context.LogEntries.CountAsync(cancellationToken);
+                                var logEntriesDeleted = 0;
+                                const int batchSize = 10000;
 
-                var corruptionEvidenceCleared = false;
+                                _logger.LogInformation($"Starting batched deletion of {logEntriesTotal:N0} log entries (batch size: {batchSize:N0})");
 
-                foreach (var tableName in orderedTables)
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    _logger.LogInformation($"Clearing table: {tableName}");
+                                while (true)
+                                {
+                                    cancellationToken.ThrowIfCancellationRequested();
+                                    // Delete a batch using raw SQL for efficiency
+                                    // Use a subquery for batched deletion
+                                    var deleted = await context.Database.ExecuteSqlInterpolatedAsync(
+                                        $"DELETE FROM \"LogEntries\" WHERE \"Id\" IN (SELECT \"Id\" FROM \"LogEntries\" LIMIT {batchSize})", cancellationToken);
 
-                    switch (tableName)
-                    {
-                        case "LogEntries":
-                            // Use batched deletion to avoid locking the database for too long
-                            // This allows other operations to proceed between batches
-                            var logEntriesTotal = await context.LogEntries.CountAsync(cancellationToken);
-                            var logEntriesDeleted = 0;
-                            const int batchSize = 10000;
+                                    // Check for cancellation immediately after batch completes
+                                    // Check for cancellation immediately after batch completes for fastest response
+                                    cancellationToken.ThrowIfCancellationRequested();
 
-                            _logger.LogInformation($"Starting batched deletion of {logEntriesTotal:N0} log entries (batch size: {batchSize:N0})");
+                                    if (deleted == 0)
+                                        break;
 
-                            while (true)
-                            {
-                                cancellationToken.ThrowIfCancellationRequested();
-                                // Delete a batch using raw SQL for efficiency
-                                // Use a subquery for batched deletion
-                                var deleted = await context.Database.ExecuteSqlInterpolatedAsync(
-                                    $"DELETE FROM \"LogEntries\" WHERE \"Id\" IN (SELECT \"Id\" FROM \"LogEntries\" LIMIT {batchSize})", cancellationToken);
+                                    logEntriesDeleted += deleted;
+                                    var percentDone = logEntriesTotal > 0 ? (double)logEntriesDeleted / logEntriesTotal * 100 : 100;
 
-                                // Check for cancellation immediately after batch completes
-                                // Check for cancellation immediately after batch completes for fastest response
-                                cancellationToken.ThrowIfCancellationRequested();
+                                    _logger.LogInformation($"Deleted {logEntriesDeleted:N0}/{logEntriesTotal:N0} log entries ({percentDone:F1}%)");
 
-                                if (deleted == 0)
-                                    break;
+                                    var progressPercent = Math.Min(currentProgress + progressPerTable * (logEntriesDeleted / (double)Math.Max(logEntriesTotal, 1)), 85.0);
+                                    var progressMessage = $"Clearing log entries... {logEntriesDeleted:N0}/{logEntriesTotal:N0} ({percentDone:F1}%)";
 
-                                logEntriesDeleted += deleted;
-                                var percentDone = logEntriesTotal > 0 ? (double)logEntriesDeleted / logEntriesTotal * 100 : 100;
+                                    await ReportProgressAsync(
+                                        operationId,
+                                        true,
+                                        progressPercent,
+                                        OperationStatus.Running,
+                                        "signalr.dbReset.clearingLogEntries",
+                                        new Dictionary<string, object?>
+                                        {
+                                            ["deleted"] = logEntriesDeleted,
+                                            ["total"] = logEntriesTotal,
+                                            ["percent"] = Math.Round(percentDone, 1)
+                                        },
+                                        progressMessage);
 
-                                _logger.LogInformation($"Deleted {logEntriesDeleted:N0}/{logEntriesTotal:N0} log entries ({percentDone:F1}%)");
+                                    // Small delay to allow other operations to acquire the lock
+                                    await Task.Delay(50, cancellationToken);
+                                }
 
-                                var progressPercent = Math.Min(currentProgress + progressPerTable * (logEntriesDeleted / (double)Math.Max(logEntriesTotal, 1)), 85.0);
-                                var progressMessage = $"Clearing log entries... {logEntriesDeleted:N0}/{logEntriesTotal:N0} ({percentDone:F1}%)";
+                                _logger.LogInformation($"Cleared {logEntriesDeleted:N0} log entries");
+                                deletedRows += logEntriesDeleted;
 
-                                await ReportProgressAsync(
-                                    operationId,
-                                    true,
-                                    progressPercent,
-                                    OperationStatus.Running,
-                                    "signalr.dbReset.clearingLogEntries",
+                                await ReportProgressAsync(operationId, true,
+                                    Math.Min(currentProgress + progressPerTable, 85.0), OperationStatus.Running,
+                                    "signalr.dbReset.clearedLogEntries",
+                                    new Dictionary<string, object?> { ["count"] = logEntriesDeleted },
+                                    $"Cleared log entries ({logEntriesDeleted:N0} rows)");
+                                break;
+
+                            case "Downloads":
+                                // Use ExecuteDeleteAsync for direct deletion (much faster than batched deletion)
+                                var downloadsCount = await context.Downloads.ExecuteDeleteAsync(cancellationToken);
+                                _logger.LogInformation($"Cleared {downloadsCount:N0} downloads");
+                                deletedRows += downloadsCount;
+
+                                await ReportProgressAsync(operationId, true,
+                                    Math.Min(currentProgress + progressPerTable, 85.0), OperationStatus.Running,
+                                    "signalr.dbReset.clearedDownloads",
+                                    new Dictionary<string, object?> { ["count"] = downloadsCount },
+                                    $"Cleared downloads ({downloadsCount:N0} rows)");
+                                break;
+
+                            case "SteamDepotMappings":
+                                // Use ExecuteDeleteAsync for direct deletion (more efficient for this table)
+                                var mappingCount = await context.SteamDepotMappings.ExecuteDeleteAsync(cancellationToken);
+                                _logger.LogInformation($"Cleared {mappingCount:N0} depot mappings");
+                                deletedRows += mappingCount;
+
+                                // Also clear game information from the Steam downloads (since depot mappings are gone).
+                                // Only Steam traffic carries a DepotId, and Xbox, Blizzard, Riot and Epic rows keep
+                                // their identity in GameName, so wiping them here leaves those games unnamed for good.
+                                _logger.LogInformation("Clearing game information from Steam downloads (GameName, GameImageUrl, SteamAppId)");
+                                await context.Downloads
+                                    .Where(d => d.DepotId != null)
+                                    .ExecuteUpdateAsync(s => s
+                                        .SetProperty(d => d.GameName, (string?)null)
+                                        .SetProperty(d => d.GameImageUrl, (string?)null)
+                                        .SetProperty(d => d.SteamAppId, (uint?)null), cancellationToken);
+                                _logger.LogInformation("Cleared game information from Steam downloads");
+
+                                await ReportProgressAsync(operationId, true,
+                                    Math.Min(currentProgress + progressPerTable, 85.0), OperationStatus.Running,
+                                    "signalr.dbReset.clearedDepotMappings",
+                                    new Dictionary<string, object?> { ["count"] = mappingCount },
+                                    $"Cleared depot mappings ({mappingCount:N0} rows)");
+                                break;
+
+                            case "CachedGameDetections":
+                                // Direct ExecuteDeleteAsync is deliberate: database reset clears the whole table, not the load/upsert flow GameCacheDetectionDataService owns.
+                                var gameDetectionCount = await context.CachedGameDetections.ExecuteDeleteAsync(cancellationToken);
+                                _logger.LogInformation($"Cleared {gameDetectionCount:N0} cached game detections");
+                                deletedRows += gameDetectionCount;
+
+                                await ReportProgressAsync(operationId, true,
+                                    Math.Min(currentProgress + progressPerTable, 85.0), OperationStatus.Running,
+                                    "signalr.dbReset.clearedGameDetections",
+                                    new Dictionary<string, object?> { ["count"] = gameDetectionCount },
+                                    $"Cleared cached game detections ({gameDetectionCount:N0} rows)");
+                                break;
+
+                            case "UserPreferences":
+                                // Use ExecuteDeleteAsync for direct deletion
+                                var userPreferencesCount = await context.UserPreferences.ExecuteDeleteAsync(cancellationToken);
+                                _logger.LogInformation($"Cleared {userPreferencesCount:N0} user preferences");
+                                deletedRows += userPreferencesCount;
+
+                                await ReportProgressAsync(operationId, true,
+                                    Math.Min(currentProgress + progressPerTable, 85.0), OperationStatus.Running,
+                                    "signalr.dbReset.clearedUserPreferences",
+                                    new Dictionary<string, object?> { ["count"] = userPreferencesCount },
+                                    $"Cleared user preferences ({userPreferencesCount:N0} rows)");
+
+                                // Mark that we need to broadcast preferences reset event after operation completes
+                                shouldBroadcastPreferencesReset = true;
+                                break;
+
+                            case "UserSessions":
+                                // CRITICAL: UserSessions is always processed FIRST (priority 0)
+                                // This ends every session before any other table is cleared; the windows are told after the commit.
+                                // The platform logouts already ran before the transaction.
+                                _logger.LogInformation($"[PRIORITY] Clearing UserSessions table to invalidate all active sessions");
+                                // One statement deletes the rows and names them, so the windows are told about exactly the
+                                // sessions it ended, a sign-in that landed just before it included.
+                                var deletedSessions = await SessionService.DeleteAllSessionRowsAsync(context, cancellationToken);
+                                Guid? mainAdminId = await context.UserAccounts
+                                    .Where(account => account.IsMainAdmin)
+                                    .Select(account => (Guid?)account.Id)
+                                    .FirstOrDefaultAsync(cancellationToken);
+                                foreach (var cleared in deletedSessions)
+                                {
+                                    clearedSessions.TryAdd(cleared.Id, new SessionAudience(
+                                        cleared.Id,
+                                        MainAdminOnly: cleared.AccountId is not null && cleared.AccountId == mainAdminId,
+                                        OwnGroup: cleared.SessionType == SessionType.Guest));
+                                }
+                                var userSessionsCount = deletedSessions.Count;
+                                _logger.LogInformation($"Cleared {userSessionsCount:N0} user sessions");
+                                deletedRows += userSessionsCount;
+
+                                // CRITICAL: Clear in-memory caches for both guest sessions and device registrations
+                                // Without this, the services would still serve cached sessions from memory
+                                await ReportProgressAsync(operationId, true,
+                                    Math.Min(currentProgress + progressPerTable, 85.0), OperationStatus.Running,
+                                    "signalr.dbReset.clearedUserSessions",
                                     new Dictionary<string, object?>
                                     {
-                                        ["deleted"] = logEntriesDeleted,
-                                        ["total"] = logEntriesTotal,
-                                        ["percent"] = Math.Round(percentDone, 1)
+                                        ["count"] = userSessionsCount,
+                                        ["persistentLoginFailures"] = failedPersistentLogins
                                     },
-                                    progressMessage);
+                                    $"Cleared user sessions ({userSessionsCount:N0} rows)");
 
-                                // Small delay to allow other operations to acquire the lock
-                                await Task.Delay(50, cancellationToken);
-                            }
-
-                            _logger.LogInformation($"Cleared {logEntriesDeleted:N0} log entries");
-                            deletedRows += logEntriesDeleted;
-
-                            await ReportProgressAsync(operationId, true,
-                                Math.Min(currentProgress + progressPerTable, 85.0), OperationStatus.Running,
-                                "signalr.dbReset.clearedLogEntries",
-                                new Dictionary<string, object?> { ["count"] = logEntriesDeleted },
-                                $"Cleared log entries ({logEntriesDeleted:N0} rows)");
-                            break;
-
-                        case "Downloads":
-                            // Use ExecuteDeleteAsync for direct deletion (much faster than batched deletion)
-                            var downloadsCount = await context.Downloads.ExecuteDeleteAsync(cancellationToken);
-                            _logger.LogInformation($"Cleared {downloadsCount:N0} downloads");
-                            deletedRows += downloadsCount;
-
-                            await ReportProgressAsync(operationId, true,
-                                Math.Min(currentProgress + progressPerTable, 85.0), OperationStatus.Running,
-                                "signalr.dbReset.clearedDownloads",
-                                new Dictionary<string, object?> { ["count"] = downloadsCount },
-                                $"Cleared downloads ({downloadsCount:N0} rows)");
-                            break;
-
-                        case "SteamDepotMappings":
-                            // Use ExecuteDeleteAsync for direct deletion (more efficient for this table)
-                            var mappingCount = await context.SteamDepotMappings.ExecuteDeleteAsync(cancellationToken);
-                            _logger.LogInformation($"Cleared {mappingCount:N0} depot mappings");
-                            deletedRows += mappingCount;
-
-                            // Also clear game information from the Steam downloads (since depot mappings are gone).
-                            // Only Steam traffic carries a DepotId, and Xbox, Blizzard, Riot and Epic rows keep
-                            // their identity in GameName, so wiping them here leaves those games unnamed for good.
-                            _logger.LogInformation("Clearing game information from Steam downloads (GameName, GameImageUrl, SteamAppId)");
-                            await context.Downloads
-                                .Where(d => d.DepotId != null)
-                                .ExecuteUpdateAsync(s => s
-                                    .SetProperty(d => d.GameName, (string?)null)
-                                    .SetProperty(d => d.GameImageUrl, (string?)null)
-                                    .SetProperty(d => d.SteamAppId, (uint?)null), cancellationToken);
-                            _logger.LogInformation("Cleared game information from Steam downloads");
-
-                            await ReportProgressAsync(operationId, true,
-                                Math.Min(currentProgress + progressPerTable, 85.0), OperationStatus.Running,
-                                "signalr.dbReset.clearedDepotMappings",
-                                new Dictionary<string, object?> { ["count"] = mappingCount },
-                                $"Cleared depot mappings ({mappingCount:N0} rows)");
-                            break;
-
-                        case "CachedGameDetections":
-                            // Direct ExecuteDeleteAsync is deliberate: database reset clears the whole table, not the load/upsert flow GameCacheDetectionDataService owns.
-                            var gameDetectionCount = await context.CachedGameDetections.ExecuteDeleteAsync(cancellationToken);
-                            _logger.LogInformation($"Cleared {gameDetectionCount:N0} cached game detections");
-                            deletedRows += gameDetectionCount;
-
-                            await ReportProgressAsync(operationId, true,
-                                Math.Min(currentProgress + progressPerTable, 85.0), OperationStatus.Running,
-                                "signalr.dbReset.clearedGameDetections",
-                                new Dictionary<string, object?> { ["count"] = gameDetectionCount },
-                                $"Cleared cached game detections ({gameDetectionCount:N0} rows)");
-                            break;
-
-                        case "UserPreferences":
-                            // Use ExecuteDeleteAsync for direct deletion
-                            var userPreferencesCount = await context.UserPreferences.ExecuteDeleteAsync(cancellationToken);
-                            _logger.LogInformation($"Cleared {userPreferencesCount:N0} user preferences");
-                            deletedRows += userPreferencesCount;
-
-                            await ReportProgressAsync(operationId, true,
-                                Math.Min(currentProgress + progressPerTable, 85.0), OperationStatus.Running,
-                                "signalr.dbReset.clearedUserPreferences",
-                                new Dictionary<string, object?> { ["count"] = userPreferencesCount },
-                                $"Cleared user preferences ({userPreferencesCount:N0} rows)");
-
-                            // Mark that we need to broadcast preferences reset event after operation completes
-                            shouldBroadcastPreferencesReset = true;
-                            break;
-
-                        case "UserSessions":
-                            // CRITICAL: UserSessions is always processed FIRST (priority 0)
-                            // This ends every session before any other table is cleared; the windows are told after the commit.
-                            // The platform logouts already ran before the transaction.
-                            _logger.LogInformation($"[PRIORITY] Clearing UserSessions table to invalidate all active sessions");
-                            // One statement deletes the rows and names them, so the windows are told about exactly the
-                            // sessions it ended, a sign-in that landed just before it included.
-                            var deletedSessions = await SessionService.DeleteAllSessionRowsAsync(context, cancellationToken);
-                            Guid? mainAdminId = await context.UserAccounts
-                                .Where(account => account.IsMainAdmin)
-                                .Select(account => (Guid?)account.Id)
-                                .FirstOrDefaultAsync(cancellationToken);
-                            foreach (var cleared in deletedSessions)
-                            {
-                                clearedSessions.TryAdd(cleared.Id, new SessionAudience(
-                                    cleared.Id,
-                                    MainAdminOnly: cleared.AccountId is not null && cleared.AccountId == mainAdminId,
-                                    OwnGroup: cleared.SessionType == SessionType.Guest));
-                            }
-                            var userSessionsCount = deletedSessions.Count;
-                            _logger.LogInformation($"Cleared {userSessionsCount:N0} user sessions");
-                            deletedRows += userSessionsCount;
-
-                            // CRITICAL: Clear in-memory caches for both guest sessions and device registrations
-                            // Without this, the services would still serve cached sessions from memory
-                            await ReportProgressAsync(operationId, true,
-                                Math.Min(currentProgress + progressPerTable, 85.0), OperationStatus.Running,
-                                "signalr.dbReset.clearedUserSessions",
-                                new Dictionary<string, object?>
-                                {
-                                    ["count"] = userSessionsCount,
-                                    ["persistentLoginFailures"] = failedPersistentLogins
-                                },
-                                $"Cleared user sessions ({userSessionsCount:N0} rows)");
-
-                            // The windows are told only after the commit: a cancel or a later table's failure
-                            // rolls this delete back, and a window that had signed out would sit on the sign-in
-                            // screen with a session that still works.
-                            _logger.LogInformation("User sessions deleted. Continuing with the remaining tables...");
-                            break;
-
-                        case "Events":
-                            // Use ExecuteDeleteAsync for direct deletion
-                            var eventsCount = await context.Events.ExecuteDeleteAsync(cancellationToken);
-                            _logger.LogInformation($"Cleared {eventsCount:N0} events");
-                            deletedRows += eventsCount;
-
-                            await ReportClearedTableAsync(operationId,
-                                Math.Min(currentProgress + progressPerTable, 85.0),
-                                "Events", eventsCount, $"Cleared events ({eventsCount:N0} rows)");
-                            break;
-
-                        case CachedCorruptionDetectionsTable:
-                        case CachedCorruptionScansTable:
-                            if (corruptionEvidenceCleared)
-                            {
+                                // The windows are told only after the commit: a cancel or a later table's failure
+                                // rolls this delete back, and a window that had signed out would sit on the sign-in
+                                // screen with a session that still works.
+                                _logger.LogInformation("User sessions deleted. Continuing with the remaining tables...");
                                 break;
-                            }
 
-                            var (corruptionDetectionCount, corruptionScanCount) =
-                                await DeleteCachedCorruptionEvidenceAsync(context, cancellationToken);
-                            corruptionEvidenceCleared = true;
-                            _logger.LogInformation(
-                                "Cleared {Candidates:N0} cached corruption candidates and {Scans:N0} scan headers",
-                                corruptionDetectionCount,
-                                corruptionScanCount);
-                            deletedRows += corruptionDetectionCount + corruptionScanCount;
+                            case "Events":
+                                // Use ExecuteDeleteAsync for direct deletion
+                                var eventsCount = await context.Events.ExecuteDeleteAsync(cancellationToken);
+                                _logger.LogInformation($"Cleared {eventsCount:N0} events");
+                                deletedRows += eventsCount;
 
-                            await ReportClearedTableAsync(operationId,
-                                Math.Min(currentProgress + progressPerTable, 85.0),
-                                "CorruptionEvidence", corruptionDetectionCount + corruptionScanCount,
-                                $"Cleared corruption detection cache ({corruptionDetectionCount + corruptionScanCount:N0} rows)");
-                            break;
+                                await ReportClearedTableAsync(operationId,
+                                    Math.Min(currentProgress + progressPerTable, 85.0),
+                                    "Events", eventsCount, $"Cleared events ({eventsCount:N0} rows)");
+                                break;
 
-                        case "ClientGroups":
-                            // Use ExecuteDeleteAsync for direct deletion
-                            // Note: ClientGroupMembers will be cascade deleted due to FK constraint
-                            var clientGroupsCount = await context.ClientGroups.ExecuteDeleteAsync(cancellationToken);
-                            _logger.LogInformation($"Cleared {clientGroupsCount:N0} client groups (and associated members via cascade)");
-                            deletedRows += clientGroupsCount;
+                            case CachedCorruptionDetectionsTable:
+                            case CachedCorruptionScansTable:
+                                if (corruptionEvidenceCleared)
+                                {
+                                    break;
+                                }
 
-                            await ReportClearedTableAsync(operationId,
-                                Math.Min(currentProgress + progressPerTable, 85.0),
-                                "ClientGroups", clientGroupsCount,
-                                $"Cleared client groups ({clientGroupsCount:N0} rows)");
-                            break;
+                                var (corruptionDetectionCount, corruptionScanCount) =
+                                    await DeleteCachedCorruptionEvidenceAsync(context, cancellationToken);
+                                corruptionEvidenceCleared = true;
+                                _logger.LogInformation(
+                                    "Cleared {Candidates:N0} cached corruption candidates and {Scans:N0} scan headers",
+                                    corruptionDetectionCount,
+                                    corruptionScanCount);
+                                deletedRows += corruptionDetectionCount + corruptionScanCount;
 
-                        case "PrefillSessions":
-                            // Use ExecuteDeleteAsync for direct deletion
-                            // Note: PrefillHistoryEntries will be cascade deleted due to FK constraint
-                            // A live session's row holds its person's cancel mark, which a reconnect reads back.
-                            // Each platform's newest persistent row stays too: a person's Stop that left its
-                            // container running is read back from that row at the next start, which removes the container.
-                            var prefillSessionsCount = await context.PrefillSessions
-                                .Where(row => row.Status != PrefillSessionStatus.Active
-                                    && !(row.IsPersistent && !context.PrefillSessions.Any(newer =>
-                                        newer.IsPersistent && newer.Platform == row.Platform && newer.CreatedAtUtc > row.CreatedAtUtc)))
-                                .ExecuteDeleteAsync(cancellationToken);
-                            // A live session keeps its row, so its finished history goes on its own: finished runs
-                            // take their entries by cascade, and run-less entries go unless a prefill still writes them.
-                            // The delete takes exactly the runs read here, so a run that finishes after the read
-                            // keeps its row and stays on its card.
-                            deletedRunIds.AddRange(await context.PrefillRuns
-                                .Where(run => run.CompletedAtUtc != null)
-                                .Select(run => run.Id)
-                                .ToListAsync(cancellationToken));
-                            var finishedRunsCount = await context.PrefillRuns
-                                .Where(run => deletedRunIds.Contains(run.Id))
-                                .ExecuteDeleteAsync(cancellationToken);
-                            var runlessEntriesCount = await context.PrefillHistoryEntries
-                                .Where(entry => entry.RunId == null && entry.Status != PrefillHistoryEntryStatus.Running)
-                                .ExecuteDeleteAsync(cancellationToken);
-                            _logger.LogInformation($"Cleared {prefillSessionsCount:N0} prefill sessions, {finishedRunsCount:N0} finished runs and {runlessEntriesCount:N0} run-less history entries (and associated history via cascade)");
-                            deletedRows += prefillSessionsCount + finishedRunsCount + runlessEntriesCount;
+                                await ReportClearedTableAsync(operationId,
+                                    Math.Min(currentProgress + progressPerTable, 85.0),
+                                    "CorruptionEvidence", corruptionDetectionCount + corruptionScanCount,
+                                    $"Cleared corruption detection cache ({corruptionDetectionCount + corruptionScanCount:N0} rows)");
+                                break;
 
-                            await ReportClearedTableAsync(operationId,
-                                Math.Min(currentProgress + progressPerTable, 85.0),
-                                "PrefillSessions", prefillSessionsCount,
-                                $"Cleared prefill sessions ({prefillSessionsCount:N0} rows)");
+                            case "ClientGroups":
+                                // Use ExecuteDeleteAsync for direct deletion
+                                // Note: ClientGroupMembers will be cascade deleted due to FK constraint
+                                var clientGroupsCount = await context.ClientGroups.ExecuteDeleteAsync(cancellationToken);
+                                _logger.LogInformation($"Cleared {clientGroupsCount:N0} client groups (and associated members via cascade)");
+                                deletedRows += clientGroupsCount;
 
-                            break;
+                                await ReportClearedTableAsync(operationId,
+                                    Math.Min(currentProgress + progressPerTable, 85.0),
+                                    "ClientGroups", clientGroupsCount,
+                                    $"Cleared client groups ({clientGroupsCount:N0} rows)");
+                                break;
 
-                        case "PrefillHistoryEntries":
-                            // Use ExecuteDeleteAsync for direct deletion
-                            var prefillHistoryCount = await context.PrefillHistoryEntries.ExecuteDeleteAsync(cancellationToken);
-                            _logger.LogInformation($"Cleared {prefillHistoryCount:N0} prefill history entries");
-                            deletedRows += prefillHistoryCount;
+                            case "PrefillSessions":
+                                // Use ExecuteDeleteAsync for direct deletion
+                                // Note: PrefillHistoryEntries will be cascade deleted due to FK constraint
+                                // A live session's row holds its person's cancel mark, which a reconnect reads back.
+                                // Each platform's newest persistent row stays too: a person's Stop that left its
+                                // container running is read back from that row at the next start, which removes the container.
+                                var prefillSessionsCount = await context.PrefillSessions
+                                    .Where(row => row.Status != PrefillSessionStatus.Active
+                                        && !(row.IsPersistent && !context.PrefillSessions.Any(newer =>
+                                            newer.IsPersistent && newer.Platform == row.Platform && newer.CreatedAtUtc > row.CreatedAtUtc)))
+                                    .ExecuteDeleteAsync(cancellationToken);
+                                // A live session keeps its row, so its finished history goes on its own: finished runs
+                                // take their entries by cascade, and run-less entries go unless a prefill still writes them.
+                                // The delete takes exactly the runs read here, so a run that finishes after the read
+                                // keeps its row and stays on its card.
+                                deletedRunIds.AddRange(await context.PrefillRuns
+                                    .Where(run => run.CompletedAtUtc != null)
+                                    .Select(run => run.Id)
+                                    .ToListAsync(cancellationToken));
+                                var finishedRunsCount = await context.PrefillRuns
+                                    .Where(run => deletedRunIds.Contains(run.Id))
+                                    .ExecuteDeleteAsync(cancellationToken);
+                                var runlessEntriesCount = await context.PrefillHistoryEntries
+                                    .Where(entry => entry.RunId == null && entry.Status != PrefillHistoryEntryStatus.Running)
+                                    .ExecuteDeleteAsync(cancellationToken);
+                                _logger.LogInformation($"Cleared {prefillSessionsCount:N0} prefill sessions, {finishedRunsCount:N0} finished runs and {runlessEntriesCount:N0} run-less history entries (and associated history via cascade)");
+                                deletedRows += prefillSessionsCount + finishedRunsCount + runlessEntriesCount;
 
-                            await ReportClearedTableAsync(operationId,
-                                Math.Min(currentProgress + progressPerTable, 85.0),
-                                "PrefillHistoryEntries", prefillHistoryCount,
-                                $"Cleared prefill history ({prefillHistoryCount:N0} rows)");
-                            break;
+                                await ReportClearedTableAsync(operationId,
+                                    Math.Min(currentProgress + progressPerTable, 85.0),
+                                    "PrefillSessions", prefillSessionsCount,
+                                    $"Cleared prefill sessions ({prefillSessionsCount:N0} rows)");
 
-                        case "BannedPrefillUsers":
-                            // Use ExecuteDeleteAsync for direct deletion
-                            var bannedUsersCount = await context.BannedPrefillUsers.ExecuteDeleteAsync(cancellationToken);
-                            _logger.LogInformation($"Cleared {bannedUsersCount:N0} banned prefill users");
-                            deletedRows += bannedUsersCount;
+                                break;
 
-                            await ReportClearedTableAsync(operationId,
-                                Math.Min(currentProgress + progressPerTable, 85.0),
-                                "BannedPrefillUsers", bannedUsersCount,
-                                $"Cleared banned prefill users ({bannedUsersCount:N0} rows)");
+                            case "PrefillHistoryEntries":
+                                // Use ExecuteDeleteAsync for direct deletion
+                                var prefillHistoryCount = await context.PrefillHistoryEntries.ExecuteDeleteAsync(cancellationToken);
+                                _logger.LogInformation($"Cleared {prefillHistoryCount:N0} prefill history entries");
+                                deletedRows += prefillHistoryCount;
 
-                            break;
+                                await ReportClearedTableAsync(operationId,
+                                    Math.Min(currentProgress + progressPerTable, 85.0),
+                                    "PrefillHistoryEntries", prefillHistoryCount,
+                                    $"Cleared prefill history ({prefillHistoryCount:N0} rows)");
+                                break;
 
-                        case "CachedServiceDetections":
-                            // Direct ExecuteDeleteAsync is deliberate: database reset clears the whole table, not the load/upsert flow GameCacheDetectionDataService owns.
-                            var serviceDetectionsCount = await context.CachedServiceDetections.ExecuteDeleteAsync(cancellationToken);
-                            _logger.LogInformation($"Cleared {serviceDetectionsCount:N0} cached service detections");
-                            deletedRows += serviceDetectionsCount;
+                            case "BannedPrefillUsers":
+                                // Use ExecuteDeleteAsync for direct deletion
+                                var bannedUsersCount = await context.BannedPrefillUsers.ExecuteDeleteAsync(cancellationToken);
+                                _logger.LogInformation($"Cleared {bannedUsersCount:N0} banned prefill users");
+                                deletedRows += bannedUsersCount;
 
-                            await ReportClearedTableAsync(operationId,
-                                Math.Min(currentProgress + progressPerTable, 85.0),
-                                "CachedServiceDetections", serviceDetectionsCount,
-                                $"Cleared service detection cache ({serviceDetectionsCount:N0} rows)");
-                            break;
+                                await ReportClearedTableAsync(operationId,
+                                    Math.Min(currentProgress + progressPerTable, 85.0),
+                                    "BannedPrefillUsers", bannedUsersCount,
+                                    $"Cleared banned prefill users ({bannedUsersCount:N0} rows)");
 
-                        case "PrefillCachedDepots":
-                            // A prefill writes the app row before its depot rows, so its save waits here until the reset
-                            // has committed, and no record keeps only one of its two rows.
+                                break;
+
+                            case "CachedServiceDetections":
+                                // Direct ExecuteDeleteAsync is deliberate: database reset clears the whole table, not the load/upsert flow GameCacheDetectionDataService owns.
+                                var serviceDetectionsCount = await context.CachedServiceDetections.ExecuteDeleteAsync(cancellationToken);
+                                _logger.LogInformation($"Cleared {serviceDetectionsCount:N0} cached service detections");
+                                deletedRows += serviceDetectionsCount;
+
+                                await ReportClearedTableAsync(operationId,
+                                    Math.Min(currentProgress + progressPerTable, 85.0),
+                                    "CachedServiceDetections", serviceDetectionsCount,
+                                    $"Cleared service detection cache ({serviceDetectionsCount:N0} rows)");
+                                break;
+
+                            case "PrefillCachedDepots":
+                                // A prefill writes the app row before its depot rows, so its save waits here until the reset
+                                // has committed, and no record keeps only one of its two rows.
+                                await context.Database.ExecuteSqlRawAsync(
+                                    "LOCK TABLE \"PrefillCachedApps\" IN SHARE ROW EXCLUSIVE MODE",
+                                    cancellationToken);
+                                // Use ExecuteDeleteAsync for direct deletion
+                                var prefillCachedDepotsCount = await context.PrefillCachedDepots.ExecuteDeleteAsync(cancellationToken);
+                                prefillCachedDepotsCount += await context.PrefillCachedApps
+                                    .Where(a => a.Platform == PrefillPlatform.Steam).ExecuteDeleteAsync(cancellationToken);
+                                _logger.LogInformation($"Cleared {prefillCachedDepotsCount:N0} prefill cached depots");
+                                deletedRows += prefillCachedDepotsCount;
+
+                                await ReportClearedTableAsync(operationId,
+                                    Math.Min(currentProgress + progressPerTable, 85.0),
+                                    "PrefillCachedDepots", prefillCachedDepotsCount,
+                                    $"Cleared prefill cache status ({prefillCachedDepotsCount:N0} rows)");
+                                break;
+
+                            case "PrefillCachedApps":
+                                var prefillCachedAppsCount = await context.PrefillCachedApps.ExecuteDeleteAsync(cancellationToken);
+                                deletedRows += prefillCachedAppsCount;
+                                await ReportClearedTableAsync(operationId,
+                                    Math.Min(currentProgress + progressPerTable, 85.0),
+                                    "PrefillCachedApps", prefillCachedAppsCount,
+                                    $"Cleared prefill cached apps ({prefillCachedAppsCount:N0} rows)");
+                                break;
+
+                            case "PrefillAddressProbes":
+                                var prefillAddressProbesCount = await context.PrefillAddressProbes.ExecuteDeleteAsync(cancellationToken);
+                                deletedRows += prefillAddressProbesCount;
+                                await ReportClearedTableAsync(operationId,
+                                    Math.Min(currentProgress + progressPerTable, 85.0),
+                                    "PrefillAddressProbes", prefillAddressProbesCount,
+                                    $"Cleared prefill address probes ({prefillAddressProbesCount:N0} rows)");
+                                break;
+
+                            case "CacheSnapshots":
+                                // Use ExecuteDeleteAsync for direct deletion
+                                var cacheSnapshotsCount = await context.CacheSnapshots.ExecuteDeleteAsync(cancellationToken);
+                                _logger.LogInformation($"Cleared {cacheSnapshotsCount:N0} cache snapshots");
+                                deletedRows += cacheSnapshotsCount;
+
+                                await ReportClearedTableAsync(operationId,
+                                    Math.Min(currentProgress + progressPerTable, 85.0),
+                                    "CacheSnapshots", cacheSnapshotsCount,
+                                    $"Cleared cache size history ({cacheSnapshotsCount:N0} rows)");
+                                break;
+
+                            case "EvictionScanCheckpoints":
+                                var evictionScanCheckpointsCount = await context.EvictionScanCheckpoints
+                                    .ExecuteDeleteAsync(cancellationToken);
+                                _logger.LogInformation(
+                                    "Cleared {Count:N0} eviction scan checkpoints",
+                                    evictionScanCheckpointsCount);
+                                deletedRows += evictionScanCheckpointsCount;
+
+                                await ReportClearedTableAsync(
+                                    operationId,
+                                    Math.Min(currentProgress + progressPerTable, 85.0),
+                                    "EvictionScanCheckpoints",
+                                    evictionScanCheckpointsCount,
+                                    $"Cleared eviction scan checkpoints ({evictionScanCheckpointsCount:N0} rows)");
+                                break;
+
+                            case "EpicGameMappings":
+                                var epicMappingCount = await context.EpicGameMappings.ExecuteDeleteAsync(cancellationToken);
+                                _logger.LogInformation($"Cleared {epicMappingCount:N0} Epic game mappings");
+                                deletedRows += epicMappingCount;
+
+                                _logger.LogInformation("Clearing Epic app ID from Downloads table");
+                                await context.Downloads
+                                    .Where(d => d.EpicAppId != null)
+                                    .ExecuteUpdateAsync(s => s
+                                        .SetProperty(d => d.EpicAppId, (string?)null), cancellationToken);
+                                _logger.LogInformation("Cleared Epic app ID from all downloads");
+
+                                await ReportClearedTableAsync(operationId,
+                                    Math.Min(currentProgress + progressPerTable, 85.0),
+                                    "EpicGameMappings", epicMappingCount,
+                                    $"Cleared Epic game mappings ({epicMappingCount:N0} rows) and unmapped all Epic downloads");
+                                break;
+
+                            case "EpicCdnPatterns":
+                                var epicCdnCount = await context.EpicCdnPatterns.ExecuteDeleteAsync(cancellationToken);
+                                _logger.LogInformation($"Cleared {epicCdnCount:N0} Epic CDN patterns");
+                                deletedRows += epicCdnCount;
+
+                                await ReportClearedTableAsync(operationId,
+                                    Math.Min(currentProgress + progressPerTable, 85.0),
+                                    "EpicCdnPatterns", epicCdnCount,
+                                    $"Cleared Epic CDN patterns ({epicCdnCount:N0} rows)");
+                                break;
+
+                            case "XboxGameMappings":
+                                var xboxMappingCount = await context.XboxGameMappings.ExecuteDeleteAsync(cancellationToken);
+                                _logger.LogInformation($"Cleared {xboxMappingCount:N0} Xbox game mappings");
+                                deletedRows += xboxMappingCount;
+
+                                _logger.LogInformation("Clearing Xbox product ID from Downloads table");
+                                await context.Downloads
+                                    .Where(d => d.XboxAppId != null)
+                                    .ExecuteUpdateAsync(s => s
+                                        .SetProperty(d => d.XboxAppId, (string?)null), cancellationToken);
+                                _logger.LogInformation("Cleared Xbox product ID from all downloads");
+
+                                await ReportClearedTableAsync(operationId,
+                                    Math.Min(currentProgress + progressPerTable, 85.0),
+                                    "XboxGameMappings", xboxMappingCount,
+                                    $"Cleared Xbox game mappings ({xboxMappingCount:N0} rows) and unmapped all Xbox downloads");
+                                break;
+
+                            case "XboxCdnPatterns":
+                                var xboxCdnCount = await context.XboxCdnPatterns.ExecuteDeleteAsync(cancellationToken);
+                                _logger.LogInformation($"Cleared {xboxCdnCount:N0} Xbox CDN patterns");
+                                deletedRows += xboxCdnCount;
+
+                                await ReportClearedTableAsync(operationId,
+                                    Math.Min(currentProgress + progressPerTable, 85.0),
+                                    "XboxCdnPatterns", xboxCdnCount,
+                                    $"Cleared Xbox CDN patterns ({xboxCdnCount:N0} rows)");
+                                break;
+
+                            case "CachedDetectionSummaries":
+                                var detectionSummaryCount = await context.CachedDetectionSummaries.ExecuteDeleteAsync(cancellationToken);
+                                _logger.LogInformation($"Cleared {detectionSummaryCount:N0} cached detection summaries");
+                                deletedRows += detectionSummaryCount;
+
+                                await ReportClearedTableAsync(operationId,
+                                    Math.Min(currentProgress + progressPerTable, 85.0),
+                                    "CachedDetectionSummaries", detectionSummaryCount,
+                                    $"Cleared detection summary headers ({detectionSummaryCount:N0} rows)");
+                                break;
+
+                            case "GameImages":
+                                var gameImageCount = await context.GameImages.ExecuteDeleteAsync(cancellationToken);
+                                _logger.LogInformation($"Cleared {gameImageCount:N0} cached game images");
+                                deletedRows += gameImageCount;
+
+                                await ReportClearedTableAsync(operationId,
+                                    Math.Min(currentProgress + progressPerTable, 85.0),
+                                    "GameImages", gameImageCount,
+                                    $"Cleared cached game artwork ({gameImageCount:N0} rows)");
+                                break;
+
+                            case "IdentityAuditEntries":
+                                var identityAuditCount = await context.IdentityAuditEntries.ExecuteDeleteAsync(cancellationToken);
+                                _logger.LogInformation($"Cleared {identityAuditCount:N0} identity audit entries");
+                                deletedRows += identityAuditCount;
+
+                                await ReportClearedTableAsync(operationId,
+                                    Math.Min(currentProgress + progressPerTable, 85.0),
+                                    "IdentityAuditEntries", identityAuditCount,
+                                    $"Cleared account audit records ({identityAuditCount:N0} rows)");
+                                break;
+
+                            case "ScheduleExecutions":
+                                var scheduleExecutionsCount = await context.ScheduleExecutions.ExecuteDeleteAsync(cancellationToken);
+                                _logger.LogInformation($"Cleared {scheduleExecutionsCount:N0} schedule executions");
+                                deletedRows += scheduleExecutionsCount;
+
+                                await ReportClearedTableAsync(operationId,
+                                    Math.Min(currentProgress + progressPerTable, 85.0),
+                                    "ScheduleExecutions", scheduleExecutionsCount,
+                                    $"Cleared schedule run history ({scheduleExecutionsCount:N0} rows)");
+                                break;
+
+                            case "ClientGroupMembers":
+                                // Clearing ClientGroups first already removed its members by cascade; this
+                                // delete covers members cleared without their groups.
+                                var clientGroupMembersCount = await context.ClientGroupMembers.ExecuteDeleteAsync(cancellationToken);
+                                _logger.LogInformation($"Cleared {clientGroupMembersCount:N0} client group members");
+                                deletedRows += clientGroupMembersCount;
+
+                                await ReportClearedTableAsync(operationId,
+                                    Math.Min(currentProgress + progressPerTable, 85.0),
+                                    "ClientGroupMembers", clientGroupMembersCount,
+                                    $"Cleared client group members ({clientGroupMembersCount:N0} rows)");
+                                break;
+                        }
+
+                        currentProgress += progressPerTable;
+                    }
+
+                    // A full wipe reaches the corruption scanner's baseline too. Leaving it behind makes
+                    // the next Incremental scan skip every file it considers unchanged, so the Cache tab
+                    // stays empty until someone forces a Full scan. The scanner creates these tables with
+                    // raw SQL on its first run, so on an install that has never scanned they do not exist
+                    // and the wipe still has to succeed.
+                    // The three deletes run child-first, so none of them waits on the ON DELETE CASCADE
+                    // from structural_namespaces down through structural_runs into structural_file_state.
+                    // structural_state_version records the scanner's schema version rather than data, so
+                    // it stays, like the migration history.
+                    if (fullReset)
+                    {
+                        var structuralStateExists = await context.Database
+                            .SqlQueryRaw<bool>(
+                                "SELECT to_regclass('structural_file_state') IS NOT NULL " +
+                                "AND to_regclass('structural_runs') IS NOT NULL " +
+                                "AND to_regclass('structural_namespaces') IS NOT NULL AS \"Value\"")
+                            .SingleAsync(cancellationToken);
+                        if (structuralStateExists)
+                        {
                             await context.Database.ExecuteSqlRawAsync(
-                                "LOCK TABLE \"PrefillCachedApps\" IN SHARE ROW EXCLUSIVE MODE",
-                                cancellationToken);
-                            // Use ExecuteDeleteAsync for direct deletion
-                            var prefillCachedDepotsCount = await context.PrefillCachedDepots.ExecuteDeleteAsync(cancellationToken);
-                            prefillCachedDepotsCount += await context.PrefillCachedApps
-                                .Where(a => a.Platform == PrefillPlatform.Steam).ExecuteDeleteAsync(cancellationToken);
-                            _logger.LogInformation($"Cleared {prefillCachedDepotsCount:N0} prefill cached depots");
-                            deletedRows += prefillCachedDepotsCount;
-
-                            await ReportClearedTableAsync(operationId,
-                                Math.Min(currentProgress + progressPerTable, 85.0),
-                                "PrefillCachedDepots", prefillCachedDepotsCount,
-                                $"Cleared prefill cache status ({prefillCachedDepotsCount:N0} rows)");
-                            break;
-
-                        case "PrefillCachedApps":
-                            var prefillCachedAppsCount = await context.PrefillCachedApps.ExecuteDeleteAsync(cancellationToken);
-                            deletedRows += prefillCachedAppsCount;
-                            await ReportClearedTableAsync(operationId,
-                                Math.Min(currentProgress + progressPerTable, 85.0),
-                                "PrefillCachedApps", prefillCachedAppsCount,
-                                $"Cleared prefill cached apps ({prefillCachedAppsCount:N0} rows)");
-                            break;
-
-                        case "PrefillAddressProbes":
-                            var prefillAddressProbesCount = await context.PrefillAddressProbes.ExecuteDeleteAsync(cancellationToken);
-                            deletedRows += prefillAddressProbesCount;
-                            await ReportClearedTableAsync(operationId,
-                                Math.Min(currentProgress + progressPerTable, 85.0),
-                                "PrefillAddressProbes", prefillAddressProbesCount,
-                                $"Cleared prefill address probes ({prefillAddressProbesCount:N0} rows)");
-                            break;
-
-                        case "CacheSnapshots":
-                            // Use ExecuteDeleteAsync for direct deletion
-                            var cacheSnapshotsCount = await context.CacheSnapshots.ExecuteDeleteAsync(cancellationToken);
-                            _logger.LogInformation($"Cleared {cacheSnapshotsCount:N0} cache snapshots");
-                            deletedRows += cacheSnapshotsCount;
-
-                            await ReportClearedTableAsync(operationId,
-                                Math.Min(currentProgress + progressPerTable, 85.0),
-                                "CacheSnapshots", cacheSnapshotsCount,
-                                $"Cleared cache size history ({cacheSnapshotsCount:N0} rows)");
-                            break;
-
-                        case "EvictionScanCheckpoints":
-                            var evictionScanCheckpointsCount = await context.EvictionScanCheckpoints
-                                .ExecuteDeleteAsync(cancellationToken);
+                                "DELETE FROM structural_file_state", cancellationToken);
+                            await context.Database.ExecuteSqlRawAsync(
+                                "DELETE FROM structural_runs", cancellationToken);
+                            var structuralNamespacesDeleted = await context.Database.ExecuteSqlRawAsync(
+                                "DELETE FROM structural_namespaces", cancellationToken);
                             _logger.LogInformation(
-                                "Cleared {Count:N0} eviction scan checkpoints",
-                                evictionScanCheckpointsCount);
-                            deletedRows += evictionScanCheckpointsCount;
-
-                            await ReportClearedTableAsync(
-                                operationId,
-                                Math.Min(currentProgress + progressPerTable, 85.0),
-                                "EvictionScanCheckpoints",
-                                evictionScanCheckpointsCount,
-                                $"Cleared eviction scan checkpoints ({evictionScanCheckpointsCount:N0} rows)");
-                            break;
-
-                        case "EpicGameMappings":
-                            var epicMappingCount = await context.EpicGameMappings.ExecuteDeleteAsync(cancellationToken);
-                            _logger.LogInformation($"Cleared {epicMappingCount:N0} Epic game mappings");
-                            deletedRows += epicMappingCount;
-
-                            _logger.LogInformation("Clearing Epic app ID from Downloads table");
-                            await context.Downloads
-                                .Where(d => d.EpicAppId != null)
-                                .ExecuteUpdateAsync(s => s
-                                    .SetProperty(d => d.EpicAppId, (string?)null), cancellationToken);
-                            _logger.LogInformation("Cleared Epic app ID from all downloads");
-
-                            await ReportClearedTableAsync(operationId,
-                                Math.Min(currentProgress + progressPerTable, 85.0),
-                                "EpicGameMappings", epicMappingCount,
-                                $"Cleared Epic game mappings ({epicMappingCount:N0} rows) and unmapped all Epic downloads");
-                            break;
-
-                        case "EpicCdnPatterns":
-                            var epicCdnCount = await context.EpicCdnPatterns.ExecuteDeleteAsync(cancellationToken);
-                            _logger.LogInformation($"Cleared {epicCdnCount:N0} Epic CDN patterns");
-                            deletedRows += epicCdnCount;
-
-                            await ReportClearedTableAsync(operationId,
-                                Math.Min(currentProgress + progressPerTable, 85.0),
-                                "EpicCdnPatterns", epicCdnCount,
-                                $"Cleared Epic CDN patterns ({epicCdnCount:N0} rows)");
-                            break;
-
-                        case "XboxGameMappings":
-                            var xboxMappingCount = await context.XboxGameMappings.ExecuteDeleteAsync(cancellationToken);
-                            _logger.LogInformation($"Cleared {xboxMappingCount:N0} Xbox game mappings");
-                            deletedRows += xboxMappingCount;
-
-                            _logger.LogInformation("Clearing Xbox product ID from Downloads table");
-                            await context.Downloads
-                                .Where(d => d.XboxAppId != null)
-                                .ExecuteUpdateAsync(s => s
-                                    .SetProperty(d => d.XboxAppId, (string?)null), cancellationToken);
-                            _logger.LogInformation("Cleared Xbox product ID from all downloads");
-
-                            await ReportClearedTableAsync(operationId,
-                                Math.Min(currentProgress + progressPerTable, 85.0),
-                                "XboxGameMappings", xboxMappingCount,
-                                $"Cleared Xbox game mappings ({xboxMappingCount:N0} rows) and unmapped all Xbox downloads");
-                            break;
-
-                        case "XboxCdnPatterns":
-                            var xboxCdnCount = await context.XboxCdnPatterns.ExecuteDeleteAsync(cancellationToken);
-                            _logger.LogInformation($"Cleared {xboxCdnCount:N0} Xbox CDN patterns");
-                            deletedRows += xboxCdnCount;
-
-                            await ReportClearedTableAsync(operationId,
-                                Math.Min(currentProgress + progressPerTable, 85.0),
-                                "XboxCdnPatterns", xboxCdnCount,
-                                $"Cleared Xbox CDN patterns ({xboxCdnCount:N0} rows)");
-                            break;
-
-                        case "CachedDetectionSummaries":
-                            var detectionSummaryCount = await context.CachedDetectionSummaries.ExecuteDeleteAsync(cancellationToken);
-                            _logger.LogInformation($"Cleared {detectionSummaryCount:N0} cached detection summaries");
-                            deletedRows += detectionSummaryCount;
-
-                            await ReportClearedTableAsync(operationId,
-                                Math.Min(currentProgress + progressPerTable, 85.0),
-                                "CachedDetectionSummaries", detectionSummaryCount,
-                                $"Cleared detection summary headers ({detectionSummaryCount:N0} rows)");
-                            break;
-
-                        case "GameImages":
-                            var gameImageCount = await context.GameImages.ExecuteDeleteAsync(cancellationToken);
-                            _logger.LogInformation($"Cleared {gameImageCount:N0} cached game images");
-                            deletedRows += gameImageCount;
-
-                            await ReportClearedTableAsync(operationId,
-                                Math.Min(currentProgress + progressPerTable, 85.0),
-                                "GameImages", gameImageCount,
-                                $"Cleared cached game artwork ({gameImageCount:N0} rows)");
-                            break;
-
-                        case "IdentityAuditEntries":
-                            var identityAuditCount = await context.IdentityAuditEntries.ExecuteDeleteAsync(cancellationToken);
-                            _logger.LogInformation($"Cleared {identityAuditCount:N0} identity audit entries");
-                            deletedRows += identityAuditCount;
-
-                            await ReportClearedTableAsync(operationId,
-                                Math.Min(currentProgress + progressPerTable, 85.0),
-                                "IdentityAuditEntries", identityAuditCount,
-                                $"Cleared account audit records ({identityAuditCount:N0} rows)");
-                            break;
-
-                        case "ScheduleExecutions":
-                            var scheduleExecutionsCount = await context.ScheduleExecutions.ExecuteDeleteAsync(cancellationToken);
-                            _logger.LogInformation($"Cleared {scheduleExecutionsCount:N0} schedule executions");
-                            deletedRows += scheduleExecutionsCount;
-
-                            await ReportClearedTableAsync(operationId,
-                                Math.Min(currentProgress + progressPerTable, 85.0),
-                                "ScheduleExecutions", scheduleExecutionsCount,
-                                $"Cleared schedule run history ({scheduleExecutionsCount:N0} rows)");
-                            break;
-
-                        case "ClientGroupMembers":
-                            // Clearing ClientGroups first already removed its members by cascade; this
-                            // delete covers members cleared without their groups.
-                            var clientGroupMembersCount = await context.ClientGroupMembers.ExecuteDeleteAsync(cancellationToken);
-                            _logger.LogInformation($"Cleared {clientGroupMembersCount:N0} client group members");
-                            deletedRows += clientGroupMembersCount;
-
-                            await ReportClearedTableAsync(operationId,
-                                Math.Min(currentProgress + progressPerTable, 85.0),
-                                "ClientGroupMembers", clientGroupMembersCount,
-                                $"Cleared client group members ({clientGroupMembersCount:N0} rows)");
-                            break;
+                                "Cleared {Count:N0} structural corruption baseline namespace(s) and their runs and file state",
+                                structuralNamespacesDeleted);
+                        }
                     }
 
-                    currentProgress += progressPerTable;
-                }
-
-                // A full wipe reaches the corruption scanner's baseline too. Leaving it behind makes
-                // the next Incremental scan skip every file it considers unchanged, so the Cache tab
-                // stays empty until someone forces a Full scan. The scanner creates these tables with
-                // raw SQL on its first run, so on an install that has never scanned they do not exist
-                // and the wipe still has to succeed.
-                // The three deletes run child-first, so none of them waits on the ON DELETE CASCADE
-                // from structural_namespaces down through structural_runs into structural_file_state.
-                // structural_state_version records the scanner's schema version rather than data, so
-                // it stays, like the migration history.
-                if (fullReset)
-                {
-                    var structuralStateExists = await context.Database
-                        .SqlQueryRaw<bool>(
-                            "SELECT to_regclass('structural_file_state') IS NOT NULL " +
-                            "AND to_regclass('structural_runs') IS NOT NULL " +
-                            "AND to_regclass('structural_namespaces') IS NOT NULL AS \"Value\"")
-                        .SingleAsync(cancellationToken);
-                    if (structuralStateExists)
+                    // Cleared log entries were the evidence behind the current Repeated-MISS scan:
+                    // revoke its currentness so it can no longer gate removals, but keep completed
+                    // snapshots as view-only history. An explicit corruption-table reset above
+                    // already deleted everything, so there is nothing left to demote in that case.
+                    if (tablesToClear.Contains("LogEntries") && !corruptionEvidenceCleared)
                     {
-                        await context.Database.ExecuteSqlRawAsync(
-                            "DELETE FROM structural_file_state", cancellationToken);
-                        await context.Database.ExecuteSqlRawAsync(
-                            "DELETE FROM structural_runs", cancellationToken);
-                        var structuralNamespacesDeleted = await context.Database.ExecuteSqlRawAsync(
-                            "DELETE FROM structural_namespaces", cancellationToken);
-                        _logger.LogInformation(
-                            "Cleared {Count:N0} structural corruption baseline namespace(s) and their runs and file state",
-                            structuralNamespacesDeleted);
+                        var demotedScans = await DemoteCachedCorruptionEvidenceAsync(
+                            context,
+                            cancellationToken,
+                            CorruptionDetectionMode.RepeatedMiss);
+                        if (demotedScans > 0)
+                        {
+                            _logger.LogInformation(
+                                "Demoted {Scans:N0} current Repeated-MISS corruption scan(s) to history after log clear",
+                                demotedScans);
+                        }
                     }
-                }
 
-                // Cleared log entries were the evidence behind the current Repeated-MISS scan:
-                // revoke its currentness so it can no longer gate removals, but keep completed
-                // snapshots as view-only history. An explicit corruption-table reset above
-                // already deleted everything, so there is nothing left to demote in that case.
-                if (tablesToClear.Contains("LogEntries") && !corruptionEvidenceCleared)
+                    _logger.LogInformation($"Selective database reset completed successfully. Cleared {tablesToClear.Count} table(s)");
+
+                    // Final cancellation check before committing - don't commit if user canceled. The commit
+                    // itself takes no token: a cancel while its answer is out cannot tell whether the server
+                    // committed, and a committed delete has to be reported as done.
+                    cancellationToken.ThrowIfCancellationRequested();
+                    await deleteTransaction.CommitAsync(CancellationToken.None);
+
+                }
+                catch
                 {
-                    var demotedScans = await DemoteCachedCorruptionEvidenceAsync(
-                        context,
-                        cancellationToken,
-                        CorruptionDetectionMode.RepeatedMiss);
-                    if (demotedScans > 0)
-                    {
-                        _logger.LogInformation(
-                            "Demoted {Scans:N0} current Repeated-MISS corruption scan(s) to history after log clear",
-                            demotedScans);
-                    }
+                    // Rollback transaction on any error during deletion
+                    _logger.LogWarning("Error during deletion operations, rolling back transaction");
+                    await TryRollbackAsync(deleteTransaction);
+                    throw;
                 }
-
-                _logger.LogInformation($"Selective database reset completed successfully. Cleared {tablesToClear.Count} table(s)");
-
-                // Final cancellation check before committing - don't commit if user canceled. The commit
-                // itself takes no token: a cancel while its answer is out cannot tell whether the server
-                // committed, and a committed delete has to be reported as done.
-                cancellationToken.ThrowIfCancellationRequested();
-                await deleteTransaction.CommitAsync(CancellationToken.None);
-
-            }
-            catch
-            {
-                // Rollback transaction on any error during deletion
-                _logger.LogWarning("Error during deletion operations, rolling back transaction");
-                await TryRollbackAsync(deleteTransaction);
-                throw;
+                finally
+                {
+                    GameCacheDetectionDataService.DetectionRowWriteLock.Release();
+                }
+                }); // end deleteStrategy.ExecuteAsync
+                deleteCommitted = true;
             }
             finally
             {
-                GameCacheDetectionDataService.DetectionRowWriteLock.Release();
+                if (prefillCache is not null)
+                {
+                    await prefillCache.EndResetAsync(deleteCommitted);
+                }
             }
-            }); // end deleteStrategy.ExecuteAsync
 
             if (tablesToClear.Contains("UserSessions"))
             {

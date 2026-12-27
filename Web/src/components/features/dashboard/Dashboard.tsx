@@ -528,6 +528,16 @@ const Dashboard: React.FC = () => {
     [failedSections.dashboard, getTimeRangeChip]
   );
 
+  // Panels and widgets read their own sections, so their chip stays unless the whole batch failed.
+  const sectionPeriodBadge = useMemo(
+    () => (
+      <Badge variant="neutral" className={batchFailed ? 'invisible' : undefined}>
+        {getTimeRangeChip()}
+      </Badge>
+    ),
+    [batchFailed, getTimeRangeChip]
+  );
+
   const stats = useMemo(() => {
     // The titles already read the new range, so a missing batch yields null and renders an em dash
     // rather than pairing the new range with the old range's bytes.
@@ -1289,7 +1299,7 @@ const Dashboard: React.FC = () => {
           <div className="w-full h-full">
             <ServiceAnalyticsChart
               serviceStats={serviceStats}
-              badge={periodBadge}
+              badge={sectionPeriodBadge}
               loading={loading}
               onExpandedChange={setIsChartExpanded}
             />
@@ -1302,7 +1312,7 @@ const Dashboard: React.FC = () => {
             <RecentDownloadsPanel
               groups={filteredDownloadGroups}
               downloads={latestDownloads}
-              badge={periodBadge}
+              badge={sectionPeriodBadge}
               loading={loading}
               timeRange={timeRange}
               detectionLookup={detectionLookup}
@@ -1314,13 +1324,13 @@ const Dashboard: React.FC = () => {
       </div>
 
       <div className="dashboard-widget-grid">
-        <BandwidthTrend badge={periodBadge} />
-        <PeakUsageHours badge={periodBadge} />
+        <BandwidthTrend badge={sectionPeriodBadge} />
+        <PeakUsageHours badge={sectionPeriodBadge} />
         <CacheGrowthTrend
           usedCacheSize={cacheInfo?.usedCacheSize || 0}
           totalCacheSize={cacheInfo?.totalCacheSize || 0}
           diskNote={diskNote}
-          badge={periodBadge}
+          badge={sectionPeriodBadge}
         />
       </div>
 
@@ -1328,7 +1338,7 @@ const Dashboard: React.FC = () => {
       <div>
         <TopClientsTable
           clientStats={filteredClientStats}
-          badge={periodBadge}
+          badge={sectionPeriodBadge}
           timeRange={timeRange}
           customStartDate={customStartDate}
           customEndDate={customEndDate}

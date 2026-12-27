@@ -16,13 +16,16 @@ import i18n from '@/i18n';
 import { APP_EVENTS, PREVIEW_THEME_ID } from '@utils/constants';
 import type { OptimisticToggleKey } from '@/types/userPreferences';
 
+const SWITCH_KEYS = [
+  'sharpCorners',
+  'disableFocusOutlines',
+  'disableTooltips',
+  'picsAlwaysVisible',
+  'disableStickyNotifications'
+] as const;
+
 /** The display switches this service keeps a copy of. */
-type SwitchKey =
-  | 'sharpCorners'
-  | 'disableFocusOutlines'
-  | 'disableTooltips'
-  | 'picsAlwaysVisible'
-  | 'disableStickyNotifications';
+type SwitchKey = (typeof SWITCH_KEYS)[number];
 
 interface ThemeMeta {
   id: string;
@@ -107,7 +110,7 @@ class ThemeService {
   private repaintRequest = 0;
   // The switches announced in this window: the session each belongs to, and the number of the newest
   // read after sign-in that was out by then. That read, or an older one, never saw the change.
-  private announcedSwitches = new Map<string, { sessionId: string | null; read: number }>();
+  private announcedSwitches = new Map<SwitchKey, { sessionId: string | null; read: number }>();
   private switchReadSent = 0;
   private switchReadLanded = 0;
 
@@ -143,10 +146,13 @@ class ThemeService {
       // A save of this switch still out reads the server again when it is refused; this push is newer
       const run = this.switchSaves.get(key as OptimisticToggleKey);
       if (run) run.pushes += 1;
-      this.announcedSwitches.set(key, {
-        sessionId: authService.sessionId,
-        read: this.switchReadSent
-      });
+      const switchKey = SWITCH_KEYS.find((entry) => entry === key);
+      if (switchKey) {
+        this.announcedSwitches.set(switchKey, {
+          sessionId: authService.sessionId,
+          read: this.switchReadSent
+        });
+      }
 
       // Apply preference changes without showing notifications
       try {
@@ -275,14 +281,19 @@ class ThemeService {
           storage.removeItem('lancache_selected_theme');
           storage.removeItem('lancache_theme_css');
           storage.removeItem('lancache_theme_dark');
-          // The default is painted over a preview too, so its badge goes
-          this.showPreviewHere(null);
+          // The default is painted over a preview too, so its keys and badge go
+          this.clearOriginalThemeBeforePreview();
+          this.clearPreviewTheme();
           await this.loadSavedTheme(prefs);
-          if (this.getPreviewTheme() && pushes === this.themePushes) {
-            this.setOriginalThemeBeforePreview(this.getCurrentThemeId());
-          }
         } else if (request === this.storedThemeRequest) {
           // This window kept the pushed theme for the end of its preview, which ends here
+          if (this.getPreviewTheme()) {
+            storage.setItem('lancache_selected_theme', this.getThemeAfterPreview());
+            storage.removeItem('lancache_theme_css');
+            storage.removeItem('lancache_theme_dark');
+            this.clearOriginalThemeBeforePreview();
+            this.clearPreviewTheme();
+          }
           await this.leavePreview();
         }
         if (quiet) return;
@@ -1742,24 +1753,31 @@ class ThemeService {
 
     // Apply default Tailwind dark theme
     this.applyDefaultVariables();
+    const shown = this.currentTheme;
+    const pushes = this.themePushes;
 
     // Priority 1: Use selectedTheme from API preferences if provided
     if (selectedThemeFromPrefs !== undefined) {
       if (selectedThemeFromPrefs === null) {
         // Null means use default guest theme - fetch it from the API
         try {
-          const theme = await this.getTheme(await this.fetchGuestDefaultThemeId());
+          const guestThemeId = await this.fetchGuestDefaultThemeId();
+          if (this.currentTheme !== shown || this.themePushes !== pushes) return;
+          const theme = await this.getTheme(guestThemeId);
+          if (this.currentTheme !== shown || this.themePushes !== pushes) return;
           if (theme) {
             this.applyTheme(theme);
             return;
           }
         } catch (err) {
           console.error('[ThemeService] Failed to fetch default guest theme:', err);
+          if (this.currentTheme !== shown || this.themePushes !== pushes) return;
         }
         // Fall through to default if fetching failed
       } else {
         // Use the specified theme from preferences
         const theme = await this.getTheme(selectedThemeFromPrefs);
+        if (this.currentTheme !== shown || this.themePushes !== pushes) return;
         if (theme) {
           this.applyTheme(theme);
           return;
@@ -1770,6 +1788,7 @@ class ThemeService {
     // Priority 2: Fallback to localStorage cache if API didn't have a preference
     if (savedThemeId) {
       const theme = await this.getTheme(savedThemeId);
+      if (this.currentTheme !== shown || this.themePushes !== pushes) return;
       if (theme) {
         this.applyTheme(theme);
         return;
@@ -1778,6 +1797,7 @@ class ThemeService {
 
     // Priority 3: Default to dark theme if no saved preference or theme not found
     const darkDefault = await this.getTheme('dark-default');
+    if (this.currentTheme !== shown || this.themePushes !== pushes) return;
     if (darkDefault) {
       this.applyTheme(darkDefault);
     }
@@ -2066,8 +2086,8 @@ class ThemeService {
     if (failed) notifyThemeError('management.themes.notifications.updateFailed');
     // A deleted theme has nothing to paint; the delete paints the theme that takes its place
     if (!theme) return;
-    // Do not overwrite the saved theme cache when repainting a live preview
-    this.applyTheme(theme, { persist: this.getPreviewTheme() !== themeId });
+    // Do not overwrite the saved theme cache when repainting a preview shown in this window
+    this.applyTheme(theme, { persist: this._previewShownHere !== themeId });
   }
 
   // Removed old API methods - now using preferencesService instead
@@ -2084,7 +2104,7 @@ class ThemeService {
       disableStickyNotifications: this._disableStickyNotifications
     };
     const kept: Partial<Record<SwitchKey, boolean>> = {};
-    for (const key of Object.keys(shown) as SwitchKey[]) {
+    for (const key of SWITCH_KEYS) {
       const announced = this.announcedSwitches.get(key);
       if (!announced) continue;
       if (announced.sessionId === authService.sessionId) kept[key] = shown[key];
@@ -2152,6 +2172,10 @@ class ThemeService {
     const theme = await this.getTheme(themeId);
     if (!theme || request !== this.storedThemeRequest) return;
     this.applyTheme(theme);
+    if (previewThemeId && this.getPreviewTheme() === previewThemeId) {
+      this.clearPreviewTheme();
+      this.clearOriginalThemeBeforePreview();
+    }
     if (named === null && hasSession && prefs !== null && !isGuest) {
       // Save to API for future use
       await preferencesService.setPreference('selectedTheme', themeId);

@@ -652,7 +652,7 @@ public abstract partial class PrefillDaemonServiceBase
         // failure further down cannot leave a card running for a login that is already over.
         if (session.AuthState != DaemonAuthState.LoggingIn)
         {
-            CompleteLoginOperation(session);
+            EndLoginOperation(session, signInFinished);
         }
 
         // Single robust point covering every login path (interactive + auto-login): once a

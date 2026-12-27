@@ -723,14 +723,17 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
 
             // A cache folder that was missing, empty or partly unreadable was not checked, so a
             // wrong mount no longer passes as a clean scan. The app's own clear leaves an empty folder too and
-            // marks its downloads evicted, so a folder that is there and has no live download is no fault.
+            // marks its downloads evicted, so an empty folder that is there and has no live download is no fault.
+            // Unreadable folders stay unchecked even when no live downloads remain.
             var uncheckedFolders = new List<string>();
             foreach (string folder in scanResult.UncheckedFolders)
             {
+                bool isEmptyFolder = scanResult.EmptyFolders.Contains(folder, StringComparer.Ordinal);
                 IEnumerable<string> namesOfFolder = _datasourceService.GetDatasources()
                     .Where(datasource => datasource.CachePath == folder)
                     .Select(datasource => datasource.Name);
-                if (!await LogMount.AskAsync(() => Directory.Exists(folder), folder, MountKind.Cache, cancellationToken)
+                if (!isEmptyFolder
+                    || !await LogMount.AskAsync(() => Directory.Exists(folder), folder, MountKind.Cache, cancellationToken)
                     || await GameCacheDetectionService.LiveDownloads(context, namesOfFolder).AnyAsync(cancellationToken))
                 {
                     uncheckedFolders.Add(folder);
@@ -2529,6 +2532,10 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
     {
         var repairOwner = _serviceProvider.GetRequiredService<OperationStateService>();
         var reportProgress = redoSources is null;
+        DateTime removalStartedAtUtc = redoSources is not null
+            && redoSources.Any(OperationStateService.LogStepUnfinished)
+            ? repairOwner.GetPendingRepairs().Single(repair => repair.Id == operationId).StartedAt.AsUtc()
+            : default;
         List<ResolvedDatasource> configuredWithLogs = _datasourceService.GetDatasources()
             .Where(datasource => !string.IsNullOrWhiteSpace(datasource.LogPath))
             .ToList();
@@ -2590,7 +2597,8 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                             .FirstOrDefault(pass => !pass.LiveIngest));
                     // RustLogProcessorService.StartProcessingAsync takes no token, so a cancel ends this wait and
                     // the pass finishes on its own.
-                    await logProcessor.ReadToEndAsync(datasource, cancellationToken).WaitAsync(cancellationToken);
+                    LogReadOutcome logsRead = await logProcessor.ReadToEndAsync(datasource, cancellationToken).WaitAsync(cancellationToken);
+                    await RustLogProcessorService.EnsureLogsReadableAsync(logsRead, datasource, _stateService, cancellationToken);
                 }
             }
             finally
@@ -2629,7 +2637,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                 // full re-parse would otherwise restore evicted games from URLs that remain on disk.
                 // A failed rewrite blocks the database deletion so the two stores stay consistent.
                 purged = await PurgeLogEntriesAsync(
-                    context, operationId, datasources, redoSources, () => logLinesPurged = true, cancellationToken);
+                    context, operationId, datasources, redoSources, () => logLinesPurged = true, removalStartedAtUtc, cancellationToken);
 
                 // Removal-driven cleanup: the bulk path (Remove mode auto-scan and the controller-
                 // driven "Remove All Evicted" button) is an explicit user request to delete evicted
@@ -2753,9 +2761,6 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                 var scope = Enum.Parse<EvictionScope>(selection.Scope, ignoreCase: true);
                 var key = selection.Key
                     ?? throw new InvalidDataException($"Eviction removal {operationId} has no key for its {selection.Scope} selection.");
-                // Service names are stored lowercase, so the Service and Named queries compare with
-                // plain == (Npgsql cannot translate an ignore-case string.Equals).
-                var keyLower = key.ToLowerInvariant();
                 // The key the start stored, so a restart selects the same game.
                 var namedGameKey = scope == EvictionScope.Named
                     ? selection.GameKey
@@ -2765,7 +2770,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                 // Rewrite nginx access.log files before deleting this entity's LogEntries or Downloads.
                 // A failed rewrite blocks the database deletion so the two stores stay consistent.
                 purged = await PurgeLogEntriesForEntityAsync(
-                    context, scope, key, operationId, datasources, redoSources, namedGameKey, () => logLinesPurged = true, cancellationToken);
+                    context, scope, key, operationId, datasources, redoSources, namedGameKey, () => logLinesPurged = true, removalStartedAtUtc, cancellationToken);
 
                 await ReportAsync(
                     25,
@@ -2795,15 +2800,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                         prefillDepotsDeleted = 0;
                         logEntriesDeleted = 0;
                         downloadsDeleted = 0;
-                        var downloads = context.Downloads.Where(d => d.IsEvicted);
-                        downloads = scope switch
-                        {
-                            EvictionScope.Steam => downloads.Where(d => d.Service == "steam" && d.SteamAppId == long.Parse(key)),
-                            EvictionScope.Epic => downloads.Where(d => d.Service == "epicgames" && d.EpicAppId == key),
-                            EvictionScope.Named => downloads.WhereNamedGame(keyLower, namedGameKey!),
-                            EvictionScope.Service => downloads.WhereServiceWithoutGame().Where(d => d.Service == keyLower),
-                            _ => throw new ArgumentOutOfRangeException(nameof(selection))
-                        };
+                        IQueryable<Download> downloads = EvictedDownloadsOf(context, scope, key, namedGameKey);
                         deletedFrom = await downloads.Select(d => d.Datasource).Distinct().ToListAsync(cancellationToken);
                         var scopeApps = PrefillCacheService.MatchingCachedApps(context, downloads)
                             .Select(match => match.Id);
@@ -2921,6 +2918,34 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
             prefillDepotsDeleted, prefillAppsDeleted);
     }
 
+    private static bool RedoesPurge(
+        IReadOnlyCollection<OperationRepairSource>? redoSources,
+        string datasourceName) =>
+        redoSources?.Any(source =>
+            OperationStateService.LogStepUnfinished(source)
+            && string.Equals(source.Datasource, datasourceName, StringComparison.OrdinalIgnoreCase)) == true;
+
+    /// <summary>
+    /// The latest line time a redone purge may remove from one datasource. The redo has no read position, so a later line
+    /// can belong to a new download. The first run read every log to its end before it purged, so up to the removal's
+    /// start the end of any removed download counts, also one of another datasource.
+    /// </summary>
+    private static async Task<DateTime> RedoPurgeLimitAsync(
+        IQueryable<Download> evicted,
+        string datasourceName,
+        DateTime removalStartedAtUtc,
+        CancellationToken cancellationToken)
+    {
+        DateTime? latestEndUtc = await evicted.MaxAsync(d => (DateTime?)d.EndTimeUtc, cancellationToken);
+        DateTime? ownEndUtc = await evicted
+            .Where(d => d.Datasource.ToLower() == datasourceName)
+            .MaxAsync(d => (DateTime?)d.EndTimeUtc, cancellationToken);
+        DateTime limitUtc = latestEndUtc is { } latest && latest.AsUtc() < removalStartedAtUtc
+            ? latest.AsUtc()
+            : removalStartedAtUtc;
+        return ownEndUtc is { } own && own.AsUtc() > limitUtc ? own.AsUtc() : limitUtc;
+    }
+
     /// <summary>
     /// Purges each datasource's logs in turn with that datasource's own targets (keyed by datasource
     /// name) and returns the datasources it purged. A datasource with nothing to match is skipped.
@@ -2997,9 +3022,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
             cancellationToken.ThrowIfCancellationRequested();
             // The lines the import has not read stay for it, except in a datasource whose stopped purge the
             // repair redoes: its read position went back to the start, so every line there counts as unread.
-            bool redoesPurge = redoSources?.Any(source =>
-                OperationStateService.LogStepUnfinished(source)
-                && string.Equals(source.Datasource, datasource.Name, StringComparison.OrdinalIgnoreCase)) == true;
+            bool redoesPurge = RedoesPurge(redoSources, datasource.Name);
             var report = await runner.RunAsync(
                 operationId,
                 datasource,
@@ -3392,6 +3415,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
         IReadOnlyList<ResolvedDatasource> datasources,
         IReadOnlyCollection<OperationRepairSource>? redoSources,
         Action onLogLinesRemoved,
+        DateTime removalStartedAtUtc,
         CancellationToken cancellationToken)
     {
         try
@@ -3422,6 +3446,15 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
             foreach (var datasource in datasources)
             {
                 var datasourceName = datasource.Name.ToLowerInvariant();
+                DateTime? maxTimestampUtc = null;
+                if (RedoesPurge(redoSources, datasource.Name))
+                {
+                    maxTimestampUtc = await RedoPurgeLimitAsync(
+                        context.Downloads.Where(d => d.IsEvicted),
+                        datasourceName,
+                        removalStartedAtUtc,
+                        cancellationToken);
+                }
 
                 // IMPORTANT (partial-eviction safety): the Rust log purger matches lines on URL OR
                 // depot_id. If a depot appears in BOTH an evicted and a still-cached Download of this
@@ -3457,12 +3490,12 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                 var urls = await context.LogEntries
                     .Where(le => le.DownloadId != null && evictedDownloadIds.Contains(le.DownloadId.Value))
                     .Where(le => le.Download!.DepotId == null || !depotIds.Contains(le.Download.DepotId.Value))
-                    .WhereUrlNoOtherDownloadHolds(context.LogEntries, evictedDownloadIds, datasourceName)
+                    .WhereUrlNoOtherDownloadHolds(context.LogEntries, evictedDownloadIds, datasourceName, matchService: false)
                     .Select(le => le.Url)
                     .Where(u => u != null && u != string.Empty)
                     .Distinct()
                     .ToListAsync(cancellationToken);
-                targetsByDatasource[datasource.Name] = new LogPurgeTargets(urls, depotIds, Service: null);
+                targetsByDatasource[datasource.Name] = new LogPurgeTargets(urls, depotIds, Service: null, maxTimestampUtc);
             }
 
             if (targetsByDatasource.Values.All(targets => targets.Urls.Count == 0 && targets.DepotIds.Count == 0))
@@ -4261,6 +4294,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
         IReadOnlyCollection<OperationRepairSource>? redoSources,
         string? namedGameKey,
         Action onLogLinesRemoved,
+        DateTime removalStartedAtUtc,
         CancellationToken cancellationToken)
     {
         try
@@ -4285,6 +4319,15 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
             foreach (var datasource in datasources)
             {
                 var datasourceName = datasource.Name.ToLowerInvariant();
+                DateTime? maxTimestampUtc = null;
+                if (RedoesPurge(redoSources, datasource.Name))
+                {
+                    maxTimestampUtc = await RedoPurgeLimitAsync(
+                        EvictedDownloadsOf(context, scope, key, namedGameKey),
+                        datasourceName,
+                        removalStartedAtUtc,
+                        cancellationToken);
+                }
 
                 // The Rust log purger matches lines on URL OR depot_id. A download this removal keeps (a cached
                 // copy of the same game, or another game's, evicted or not) still owns the lines of its depot,
@@ -4315,12 +4358,12 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                 // evicted one of another entity: its lines belong to that download too.
                 var urls = await context.LogEntries
                     .Where(le => le.DownloadId != null && evictedDownloadIds.Contains(le.DownloadId.Value))
-                    .WhereUrlNoOtherDownloadHolds(context.LogEntries, evictedDownloadIds, datasourceName)
+                    .WhereUrlNoOtherDownloadHolds(context.LogEntries, evictedDownloadIds, datasourceName, matchService: false)
                     .Select(le => le.Url)
                     .Where(u => u != null && u != string.Empty)
                     .Distinct()
                     .ToListAsync(cancellationToken);
-                targetsByDatasource[datasource.Name] = new LogPurgeTargets(urls, depotIds, Service: null);
+                targetsByDatasource[datasource.Name] = new LogPurgeTargets(urls, depotIds, Service: null, maxTimestampUtc);
             }
 
             if (targetsByDatasource.Values.All(targets => targets.Urls.Count == 0 && targets.DepotIds.Count == 0))

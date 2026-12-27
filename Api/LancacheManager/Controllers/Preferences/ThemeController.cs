@@ -102,6 +102,8 @@ public class ThemeController : ControllerBase
 
     private static string ThemeIdOf(string file) => CleanThemeId(Path.GetFileNameWithoutExtension(file));
 
+    private static string ExtensionOf(string file) => Path.GetExtension(file).ToLowerInvariant();
+
     private static string[] ThemeFiles(string themesPath, params string[] extensions) =>
         FilePresence.IsThere(themesPath)
             ? extensions.SelectMany(type => Directory.GetFiles(themesPath, $"*{type}")).ToArray()
@@ -117,7 +119,7 @@ public class ThemeController : ControllerBase
         ? null
         : themeFiles
             .Where(file => ThemeIdOf(file) == themeId)
-            .OrderBy(file => Path.GetExtension(file) == ".json")
+            .OrderBy(file => ExtensionOf(file) == ".json")
             .ThenBy(file => Path.GetFileNameWithoutExtension(file) != themeId)
             .ThenBy(file => Path.GetFileName(file), StringComparer.Ordinal)
             .FirstOrDefault();
@@ -242,7 +244,7 @@ public class ThemeController : ControllerBase
             {
                 string stored = await System.IO.File.ReadAllTextAsync(file);
                 if (Path.GetFileName(file) == storedId + extension && stored == content) return storedId;
-                storedName = ReadThemeName(Path.GetExtension(file), stored);
+                storedName = ReadThemeName(ExtensionOf(file), stored);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
@@ -389,6 +391,7 @@ public class ThemeController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "The choices of the deleted themes could not be stored, so the files are moved back");
+            bool moveBackFailed = false;
             foreach (string fileName in movedFiles)
             {
                 try
@@ -398,8 +401,14 @@ public class ThemeController : ControllerBase
                 catch (Exception moveEx) when (moveEx is IOException or UnauthorizedAccessException)
                 {
                     // The other files still go back
+                    moveBackFailed = true;
                     _logger.LogError(moveEx, "Failed to move the theme file {File} back", fileName);
                 }
+            }
+
+            if (moveBackFailed)
+            {
+                PushOrder.Send(() => _notifications.NotifyAllAsync(SignalREvents.ThemesChanged));
             }
 
             return StatusCode(500, new ErrorResponse
@@ -481,7 +490,7 @@ public class ThemeController : ControllerBase
             try
             {
                 string themeId = ThemeIdOf(file);
-                string? served = FindThemeFile(file.EndsWith(".toml") ? tomlFiles : jsonFiles, themeId);
+                string? served = FindThemeFile(ExtensionOf(file) == ".toml" ? tomlFiles : jsonFiles, themeId);
                 if (served != file)
                 {
                     if (served is null)
@@ -509,7 +518,7 @@ public class ThemeController : ControllerBase
 
                 string name, description, author, version;
 
-                if (file.EndsWith(".toml"))
+                if (ExtensionOf(file) == ".toml")
                 {
                     // For TOML files, we'll let the frontend parse them
                     // Just get basic metadata
@@ -538,7 +547,7 @@ public class ThemeController : ControllerBase
                     Description = description,
                     Author = author,
                     Version = version,
-                    Format = file.EndsWith(".toml") ? "toml" : "json",
+                    Format = ExtensionOf(file) == ".toml" ? "toml" : "json",
                     FileName = Path.GetFileName(file)
                 });
             }
@@ -576,7 +585,7 @@ public class ThemeController : ControllerBase
 
             string content = await System.IO.File.ReadAllTextAsync(file, cancellationToken);
             Response.Headers[ThemeVersionHeader] = StoredVersion.Of(content);
-            if (file.EndsWith(".toml"))
+            if (ExtensionOf(file) == ".toml")
             {
                 // Return TOML content directly with proper content type
                 return Content(content, "application/toml");
@@ -682,9 +691,11 @@ public class ThemeController : ControllerBase
                         filePath = edited;
                     }
                     else if (expectedVersion is null && !createOnly
-                        && FindThemeFile(tomlFiles, themeId) is string stands && stands != filePath)
+                        && (FindThemeFile(tomlFiles, themeId) is string stands
+                            ? stands != filePath
+                            : System.IO.File.Exists(filePath)))
                     {
-                        // Another file has this id, and beside a new file of the exact name it would be hidden
+                        // Another file has this id, or on a case-insensitive file system differs only in case
                         return NameTaken();
                     }
 
@@ -854,7 +865,7 @@ public class ThemeController : ControllerBase
             string[] themeFiles = ThemeFiles(_themesPath, ".toml", ".json");
             string[] names = fileName is null ? [$"{id}.toml", $"{id}.json"] : [fileName];
             string? file = names
-                .Where(name => format is null || Path.GetExtension(name) == $".{format}")
+                .Where(name => format is null || ExtensionOf(name) == $".{format}")
                 .Select(name => FindNamedThemeFile(themeFiles, id, name))
                 .FirstOrDefault(found => found is not null);
 
@@ -876,19 +887,19 @@ public class ThemeController : ControllerBase
 
             if (file is not null)
             {
-                if (expectedVersion is not null
-                    && StoredVersion.Of(System.IO.File.ReadAllText(file)) != expectedVersion)
-                {
-                    return Conflict(new ErrorResponse
-                    {
-                        Error = "This theme was changed in the meantime, so it was not deleted",
-                        StageKey = "errors.themes.changedMeanwhile"
-                    });
-                }
-
                 string deletedFile = Path.GetFileName(file);
                 try
                 {
+                    if (expectedVersion is not null
+                        && StoredVersion.Of(System.IO.File.ReadAllText(file)) != expectedVersion)
+                    {
+                        return Conflict(new ErrorResponse
+                        {
+                            Error = "This theme was changed in the meantime, so it was not deleted",
+                            StageKey = "errors.themes.changedMeanwhile"
+                        });
+                    }
+
                     MoveAside(deletedFile);
                     filesDeleted.Add(deletedFile);
                     if (file == FindThemeFile(themeFiles, id)) goneThemeIds = [id];

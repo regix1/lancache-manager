@@ -10,6 +10,7 @@ import { accessReasonKey } from './accessReason';
 import { cancelAuthModalLogin, cancelHiddenLogin } from './authModalCancel';
 import { useCopyFeedback } from '@hooks/useCopyFeedback';
 import { useHeldValue } from '@hooks/useHeldValue';
+import { useRetry } from '@hooks/useRetry';
 import { copyText } from '@utils/clipboard';
 import { useTranslation } from 'react-i18next';
 
@@ -61,7 +62,7 @@ interface XboxAuthModalProps {
    *  prompt keeps its error on screen and offers a new attempt in place of Continue.
    *  Mapping sign-in: set while `canAuthenticate` is false. The step stays, disabled, and its button
    *  reads the sign-in status again. */
-  onRetry?: () => void;
+  onRetry?: () => void | Promise<unknown>;
 }
 
 /**
@@ -93,6 +94,7 @@ export const XboxAuthModal: React.FC<XboxAuthModalProps> = ({
     [state, loginDeadline, onRetry]
   );
   const shown = useHeldValue(opened ? live : null) ?? live;
+  const { running: retrying, retry } = useRetry(() => onRetry?.());
   const accessReason = accessReasonKey(shown);
   // Retry reads the status again and has no attempt of its own, so the step on screen stays.
   const canReadAgain = shown.onRetry !== undefined && shown.canAuthenticate === false;
@@ -205,7 +207,8 @@ export const XboxAuthModal: React.FC<XboxAuthModalProps> = ({
                 <Button
                   variant="filled"
                   color="primary"
-                  onClick={onRetry}
+                  onClick={retry}
+                  loading={retrying}
                   aria-disabled={shown.loading && !canReadAgain}
                   className="min-h-[44px] sm:min-h-10"
                 >

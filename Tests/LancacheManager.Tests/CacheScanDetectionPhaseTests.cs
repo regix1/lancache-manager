@@ -453,16 +453,11 @@ public sealed partial class CacheScanDetectionPhaseTests
             tracker,
             conflicts,
             NullLogger<OperationWaitlistService>.Instance);
-        logProcessor = new RustLogProcessorService(
-            NullLogger<RustLogProcessorService>.Instance,
+        logProcessor = new UnmappedFileRemovalTests.ScriptedImporter(
             paths,
-            (ISignalRNotificationService)(object)ctx.Notifications,
             ctx.State,
             services,
-            rust,
-            ctx.Datasources,
-            tracker,
-            TimeProvider.System);
+            ctx.Datasources);
         corruptionDetection = new CorruptionDetectionService(
             NullLogger<CorruptionDetectionService>.Instance,
             configuration,
@@ -5241,16 +5236,14 @@ public sealed partial class CacheScanDetectionPhaseTests
                 null!));
             registrations.AddSingleton<RustLogProcessorService>(container => run.OnImport is { } onImport
                 ? new UnmappedFileRemovalTests.ScriptedImporter(paths, state, container, datasourceService) { OnRead = onImport }
-                : new RustLogProcessorService(
-                    NullLogger<RustLogProcessorService>.Instance,
+                : new ReadyImporter(
                     paths,
                     notifications,
                     state,
                     container,
                     rust,
                     datasourceService,
-                    tracker,
-                    TimeProvider.System));
+                    tracker));
             registrations.AddSingleton(container => new CacheReconciliationService(
                 container,
                 NullLogger<CacheReconciliationService>.Instance,
@@ -5342,6 +5335,33 @@ public sealed partial class CacheScanDetectionPhaseTests
             {
                 // A temp tree the OS still holds open is not this test's concern.
             }
+        }
+
+        // Keeps every live dependency for callers that invoke StartProcessingAsync or
+        // StartAllInBackgroundAsync, while reporting logs read for ReadToEndAsync because
+        // CapturingPurgeRust only handles cache_purge_log_entries and no log_processor exists.
+        private sealed class ReadyImporter(
+            IPathResolver paths,
+            ISignalRNotificationService notifications,
+            StateService state,
+            IServiceProvider services,
+            RustProcessHelper rust,
+            DatasourceService datasources,
+            IUnifiedOperationTracker tracker) : RustLogProcessorService(
+            NullLogger<RustLogProcessorService>.Instance,
+            paths,
+            notifications,
+            state,
+            services,
+            rust,
+            datasources,
+            tracker,
+            TimeProvider.System)
+        {
+            internal override Task<LogReadOutcome> ReadToEndAsync(
+                ResolvedDatasource datasource,
+                CancellationToken cancellationToken) =>
+                Task.FromResult(LogReadOutcome.EveryLogRead);
         }
     }
 

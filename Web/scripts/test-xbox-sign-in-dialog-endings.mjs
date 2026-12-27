@@ -7,6 +7,8 @@ import {
   elementsIn,
   featureTree,
   inert,
+  newestReadOn,
+  retryOn,
   textsIn,
   withStubs
 } from './component-tree.mjs';
@@ -94,7 +96,8 @@ const mountDialog = () => {
       cancelAuthModalLogin,
       accessReasonKey,
       LoginAttemptStatus: StatusStrip,
-      useHeldValue: make(HELD_VALUE, 'useHeldValue', dialog.hooks)
+      useHeldValue: make(HELD_VALUE, 'useHeldValue', dialog.hooks),
+      useRetry: retryOn(dialog.hooks)
     })
   );
   const read = (props) => {
@@ -177,6 +180,7 @@ const mountSignIn = async () => {
       // One handler for every draw, as the app's context hands out, so the hook's reads keep their identity.
       useErrorHandler: () => errorHandler,
       useReconnectRefetch: () => undefined,
+      useNewestRead: newestReadOn(host.hooks),
       useAuth: () => ({
         authenticationEnabled: false,
         authMode: 'authenticated',

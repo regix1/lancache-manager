@@ -83,6 +83,9 @@ const contextStubUrl = moduleUrl(
 const reconnectUrl = await compileToUrl('../src/hooks/useReconnectRefetch.ts', {
   react: reactUrl
 });
+const newestReadUrl = await compileToUrl('../src/hooks/useNewestRead.ts', {
+  react: reactUrl
+});
 
 /** `transpile` compiles .ts; the provider is .tsx, so its JSX needs the emit turned on here. */
 const compileProvider = async (aliasUrls) => {
@@ -112,6 +115,7 @@ const { SteamAuthProvider } = await import(
     '@contexts/SignalRContext/useSignalR': signalRStubUrl,
     '@contexts/useAuth': authStubUrl,
     '@hooks/useReconnectRefetch': reconnectUrl,
+    '@hooks/useNewestRead': newestReadUrl,
     '@utils/error': moduleUrl('export const getErrorMessage = (error) => String(error);'),
     './SteamAuthContext.types': contextStubUrl
   })

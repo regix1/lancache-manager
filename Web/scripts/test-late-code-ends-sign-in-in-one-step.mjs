@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
 import {
   DIALOG,
   FREE,
@@ -8,7 +7,7 @@ import {
   saysRunning
 } from './integration-sign-in-page.mjs';
 import { waitFor, waitForDialogClosed } from './tab-page.mjs';
-import { settle, translator, withBrowser } from './transpile-module.mjs';
+import { browserTest, settle, translator } from './transpile-module.mjs';
 
 /**
  * The Steam and Epic sign-ins of Management > Integrations, with a code that came too late. The server ends the
@@ -101,8 +100,9 @@ const driveLateCode = async (browser, width, order, options) => {
 };
 
 for (const platform of ['Steam', 'Epic']) {
-  test(`${platform}: a sign-in canceled at its code step fades out as it stood`, async () => {
-    await withBrowser(async (browser) => {
+  browserTest(
+    `${platform}: a sign-in canceled at its code step fades out as it stood`,
+    async (browser) => {
       for (const width of [1440, 390]) {
         const { context, page, server, button } = await openCodeStep(browser, width, { platform });
         try {
@@ -116,11 +116,12 @@ for (const platform of ['Steam', 'Epic']) {
           await context.close();
         }
       }
-    });
-  });
+    }
+  );
 
-  test(`${platform}: two sign-ins that end before the first status read are both over`, async () => {
-    await withBrowser(async (browser) => {
+  browserTest(
+    `${platform}: two sign-ins that end before the first status read are both over`,
+    async (browser) => {
       for (const width of [1440, 390]) {
         const opened = await openCodeStep(browser, width, { platform });
         const { context, page, server, button, sendCode, startAgain } = opened;
@@ -145,11 +146,12 @@ for (const platform of ['Steam', 'Epic']) {
           await context.close();
         }
       }
-    });
-  });
+    }
+  );
 
-  test(`${platform}: a code that came too late ends the sign-in in one step, in every order of push, answer and status read`, async () => {
-    await withBrowser(async (browser) => {
+  browserTest(
+    `${platform}: a code that came too late ends the sign-in in one step, in every order of push, answer and status read`,
+    async (browser) => {
       const broken = [];
       for (const width of [1440, 390]) {
         for (const [who, free] of [
@@ -174,6 +176,6 @@ for (const platform of ['Steam', 'Epic']) {
         }
       }
       assert.deepEqual(broken, [], broken.join('\n'));
-    });
-  });
+    }
+  );
 }

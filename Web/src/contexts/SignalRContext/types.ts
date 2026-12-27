@@ -980,13 +980,15 @@ export interface DefaultGuestThemeChangedEvent {
  * replaced: no single flag names a clock on its own, and a listener deciding whether an active
  * guest was still following the default has to be told what the default WAS. Reading that from a
  * shared cache instead makes the answer depend on which listener the hub happened to call first.
- * Every other default is one boolean and carries only its new value.
+ * Every other default is one boolean and carries the value it replaced next to its new one so a
+ * repeat save does not overwrite a guest's own opposite choice.
  */
 export type DefaultGuestPreferencesChangedEvent =
   | { key: 'clock'; clock: ClockPreferences; previousClock: ClockPreferences }
   | {
       key: 'sharpCorners' | 'disableTooltips' | 'showDatasourceLabels' | 'showClientNicknames';
       value: boolean;
+      previousValue: boolean;
     };
 
 export interface AllowedTimeFormatsChangedEvent {

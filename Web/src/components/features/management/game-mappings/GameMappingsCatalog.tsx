@@ -132,6 +132,7 @@ function GameMappingsCatalog<TMapping extends GameMappingRow>({
   const [error, setError] = useState<string | null>(null);
   // The search in the box has no answer yet. A refresh of the same search does not set it.
   const [reading, setReading] = useState(true);
+  const [catalogLoading, setCatalogLoading] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const toggleExpanded = useCallback(() => setExpanded((prev) => !prev), []);
   useAccordionGroupItem(accordionId, expanded, toggleExpanded);
@@ -149,8 +150,10 @@ function GameMappingsCatalog<TMapping extends GameMappingRow>({
       setStats(null);
       setError(null);
       setReading(false);
+      setCatalogLoading(false);
       return;
     }
+    setCatalogLoading(true);
     try {
       // The error stays drawn until this read answers, so a Retry keeps its box and busy state.
       const [mappingsData, statsData] = await Promise.all([loadMappings(), loadStats()]);
@@ -162,6 +165,8 @@ function GameMappingsCatalog<TMapping extends GameMappingRow>({
     } catch (err) {
       if (request !== catalogRequestRef.current) return;
       setError(getErrorMessage(err));
+    } finally {
+      if (request === catalogRequestRef.current) setCatalogLoading(false);
     }
   }, [mockMode, loadMappings, loadStats]);
 
@@ -172,6 +177,7 @@ function GameMappingsCatalog<TMapping extends GameMappingRow>({
 
   // One search read; `request` is the counter value the query took, so a newer read wins.
   const searchCatalog = async (value: string, request: number): Promise<void> => {
+    setCatalogLoading(true);
     try {
       // The header counts the whole library, and a hub or reconnect refresh during a search
       // comes through here, so the count is read with the rows.
@@ -186,6 +192,8 @@ function GameMappingsCatalog<TMapping extends GameMappingRow>({
       // The rows on screen answered an earlier query, not this one.
       setMappings([]);
       setError(getErrorMessage(err));
+    } finally {
+      if (request === catalogRequestRef.current) setCatalogLoading(false);
     }
   };
 
@@ -337,6 +345,7 @@ function GameMappingsCatalog<TMapping extends GameMappingRow>({
           ? searchCatalog(searchQuery, ++catalogRequestRef.current)
           : loadData()
       }
+      retrying={catalogLoading}
     />
   );
 

@@ -483,7 +483,17 @@ public partial class SteamKit2Service : ConfigurableScheduledService, IDisposabl
             };
             if (invalidateSavedLogin)
             {
-                if (_steamAuthRepository.TryUpdateAuth(_sessionAuthVersion, update) is null) return false;
+                try
+                {
+                    if (_steamAuthRepository.TryUpdateAuth(_sessionAuthVersion, update) is null) return false;
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    // The login files stay until a later refusal or sign-out can write the folder again, so still report
+                    // the rejection and unblock any pending logon wait.
+                    _logger.LogError(ex, "Steam refused the saved sign-in, but the login files could not be cleared");
+                    return true;
+                }
             }
             else _steamAuthRepository.UpdateAuthData(update);
             return cleared;

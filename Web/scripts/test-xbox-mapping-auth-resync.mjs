@@ -104,6 +104,9 @@ const errorUtilStubUrl = moduleUrl(
 const reconnectUrl = await compileToUrl('../src/hooks/useReconnectRefetch.ts', {
   react: reactUrl
 });
+const newestReadUrl = await compileToUrl('../src/hooks/useNewestRead.ts', {
+  react: reactUrl
+});
 
 const { useXboxMappingAuth } = await import(
   await compileToUrl('../src/hooks/useXboxMappingAuth.ts', {
@@ -114,6 +117,7 @@ const { useXboxMappingAuth } = await import(
     '@contexts/notifications': notificationsStubUrl,
     './useErrorHandler': errorHandlerStubUrl,
     './useReconnectRefetch': reconnectUrl,
+    './useNewestRead': newestReadUrl,
     './useEndedAttemptAccess': await compileToUrl('../src/hooks/useEndedAttemptAccess.ts', {
       react: reactUrl
     }),
@@ -786,4 +790,26 @@ test('a refused sign-in start reports the shared reason, not a fixed sentence', 
     'Error: 502',
     'the reason under "Failed to sign in to Xbox" is the one every other failure uses'
   );
+});
+
+test('a push that replaces the deadline read decides the sign-in', async () => {
+  const server = startServer(false);
+  const xbox = await mount(true);
+  await waitForApproval(xbox);
+  const first = holdAnswers(server);
+  liveDeadlines()[0].callback();
+  await settle();
+  const second = holdAnswers(server);
+  saveAccount(server);
+  endAttempt(server, 'completed', 'signalr.xbox.mapping.completed');
+  globalThis.__emit('XboxMappingAuthStateChanged', {});
+  await settle();
+  first();
+  await settle();
+  second();
+  await settle();
+  xbox.render(true);
+  await settle();
+  const shown = xbox.render(true).state.error ?? null;
+  assert.deepEqual([xbox.failed.count, xbox.succeeded.count, shown], [0, 1, null]);
 });

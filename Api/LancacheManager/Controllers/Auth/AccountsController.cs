@@ -513,7 +513,15 @@ public class AccountsController : ControllerBase
             }
 
             context.UserAccounts.Remove(account);
-            await context.SaveChangesAsync();
+            try
+            {
+                await context.SaveChangesAsync();
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                // Another writer deleted the row between the existence check and the save.
+                return NotFoundAccount();
+            }
         }
         finally
         {

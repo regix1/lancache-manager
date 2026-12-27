@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
 import { FREE, openCodeStep, saysRunning } from './integration-sign-in-page.mjs';
 import { waitFor, waitForDialogClosed } from './tab-page.mjs';
-import { settle, translator, withBrowser } from './transpile-module.mjs';
+import { browserTest, settle, translator } from './transpile-module.mjs';
 
 /**
  * The card behind a sign-in dialog, and the setup step that starts one, say "A sign-in is already in progress" only
@@ -44,8 +43,9 @@ const ENDINGS = {
 
 for (const platform of ['Steam', 'Epic', 'Xbox']) {
   for (const place of ['integrations', 'wizard']) {
-    test(`${platform}, ${place}: an ended sign-in is not called one in progress`, async () => {
-      await withBrowser(async (browser) => {
+    browserTest(
+      `${platform}, ${place}: an ended sign-in is not called one in progress`,
+      async (browser) => {
         const broken = [];
         for (const width of [1440, 390]) {
           for (const [ending, end] of Object.entries(ENDINGS)) {
@@ -77,8 +77,8 @@ for (const platform of ['Steam', 'Epic', 'Xbox']) {
           }
         }
         assert.deepEqual(broken, [], broken.join('\n'));
-      });
-    });
+      }
+    );
   }
 }
 
@@ -98,15 +98,16 @@ const watchAccount = () => {
   note();
 };
 
-test('Steam, integrations: the card names the account of a saved sign-in before the next status read', async () => {
-  const bob = {
-    ...FREE,
-    mode: 'authenticated',
-    isAuthenticated: true,
-    canLogout: true,
-    username: 'bob'
-  };
-  await withBrowser(async (browser) => {
+browserTest(
+  'Steam, integrations: the card names the account of a saved sign-in before the next status read',
+  async (browser) => {
+    const bob = {
+      ...FREE,
+      mode: 'authenticated',
+      isAuthenticated: true,
+      canLogout: true,
+      username: 'bob'
+    };
     const broken = [];
     for (const width of [1440, 390]) {
       for (const [before, free] of [
@@ -147,11 +148,12 @@ test('Steam, integrations: the card names the account of a saved sign-in before 
       }
     }
     assert.deepEqual(broken, [], broken.join('\n'));
-  });
-});
+  }
+);
 
-test('Epic, integrations: a saved sign-in is called one in progress until its games are mapped', async () => {
-  await withBrowser(async (browser) => {
+browserTest(
+  'Epic, integrations: a saved sign-in is called one in progress until its games are mapped',
+  async (browser) => {
     for (const width of [1440, 390]) {
       const opened = await openCodeStep(browser, width, { platform: 'Epic' });
       const { context, page, hub, server } = opened;
@@ -173,5 +175,5 @@ test('Epic, integrations: a saved sign-in is called one in progress until its ga
         await context.close();
       }
     }
-  });
-});
+  }
+);

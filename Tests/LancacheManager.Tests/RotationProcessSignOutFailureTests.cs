@@ -60,7 +60,7 @@ public sealed class RotationProcessSignOutFailureTests
                     var epic = installation.Processes.EpicOver(storage);
                     StateTestMethods.SignIn(epic);
                     signedInBefore = epic.IsAuthenticated;
-                    storage.FailDelete = true;
+                    storage.DeleteFailure = new IOException("Injected delete failure");
                     answer = await installation.Rotation(ownerSession, epicMapping: epic).RegenerateApiKeyAsync();
                     signedInAfter = epic.IsAuthenticated;
                 }
@@ -71,7 +71,7 @@ public sealed class RotationProcessSignOutFailureTests
                     var xbox = installation.Processes.XboxOver(storage);
                     StateTestMethods.SignIn(xbox);
                     signedInBefore = xbox.IsAuthenticated;
-                    storage.FailDelete = true;
+                    storage.DeleteFailure = new IOException("Injected delete failure");
                     answer = await installation.Rotation(ownerSession, xboxMapping: xbox).RegenerateApiKeyAsync();
                     signedInAfter = xbox.IsAuthenticated;
                 }
@@ -104,26 +104,26 @@ public sealed class RotationProcessSignOutFailureTests
         Assert.True(wrong.Count == 0, "a key rotation whose process sign-out fails on its file write: " + string.Join("; ", wrong));
     }
 
-    private sealed class EpicStorageRefusingDeletes(IPathResolver paths, SecureStateEncryptionService encryption)
+    internal sealed class EpicStorageRefusingDeletes(IPathResolver paths, SecureStateEncryptionService encryption)
         : EpicAuthStorageService(NullLogger<EpicAuthStorageService>.Instance, paths, encryption)
     {
-        public bool FailDelete { get; set; }
+        public Exception? DeleteFailure { get; set; }
 
         protected override void DeleteFile(string path)
         {
-            if (FailDelete) throw new IOException("Injected delete failure");
+            if (DeleteFailure is { } failure) throw failure;
             base.DeleteFile(path);
         }
     }
 
-    private sealed class XboxStorageRefusingDeletes(IPathResolver paths, SecureStateEncryptionService encryption)
+    internal sealed class XboxStorageRefusingDeletes(IPathResolver paths, SecureStateEncryptionService encryption)
         : XboxAuthStorageService(NullLogger<XboxAuthStorageService>.Instance, paths, encryption)
     {
-        public bool FailDelete { get; set; }
+        public Exception? DeleteFailure { get; set; }
 
         protected override void DeleteFile(string path)
         {
-            if (FailDelete) throw new IOException("Injected delete failure");
+            if (DeleteFailure is { } failure) throw failure;
             base.DeleteFile(path);
         }
     }
