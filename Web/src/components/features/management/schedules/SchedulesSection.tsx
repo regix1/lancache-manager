@@ -2025,6 +2025,7 @@ const SchedulesSection: React.FC<SchedulesSectionProps> = ({
           <div className="flex flex-wrap items-center gap-2 min-w-0 max-sm:flex-col max-sm:items-stretch">
             {defaultModeError ? (
               <FailedReadButton
+                label={t('management.schedules.defaultNotificationStyle')}
                 error={defaultModeError}
                 onRetry={retryDefaultMode}
                 className="schedule-default-style-control"

@@ -154,7 +154,14 @@ const TimezoneSelector: React.FC<TimezoneSelectorProps> = ({ iconOnly = false })
   const effectiveAllowedFormats = getEffectiveAllowedFormats();
 
   if (unread && error !== null) {
-    return <FailedReadButton error={error} onRetry={resyncPreferences} iconOnly={iconOnly} />;
+    return (
+      <FailedReadButton
+        label={t('common.timezoneSelector.title')}
+        error={error}
+        onRetry={resyncPreferences}
+        iconOnly={iconOnly}
+      />
+    );
   }
 
   return (

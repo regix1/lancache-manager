@@ -62,7 +62,8 @@ const answers = {
 // past the screen's sides, outside the button that holds it, or over another header button. Also
 // whether the failed read shows at all: a drawn header element named by `failed` (its aria-label,
 // as a phone-width button that shortens to a glyph carries it) or a drawn text holding the words.
-const readHeaderText = (failed) => {
+const readHeaderText = ({ failed, retry, setting }) => {
+  const expectedName = `${setting}: ${failed}. ${retry}`;
   const document = globalThis.document;
   const header = document.querySelector('header');
   if (!header) return null;
@@ -120,7 +121,7 @@ const readHeaderText = (failed) => {
   const named = [...header.querySelectorAll('[aria-label]')].some((element) => {
     const box = element.getBoundingClientRect();
     return (
-      element.getAttribute('aria-label').trim() === failed &&
+      element.getAttribute('aria-label').trim() === expectedName &&
       drawn(element) &&
       box.width > 0 &&
       box.height > 0
@@ -157,22 +158,26 @@ test(
       await fakeHub(page);
       try {
         await page.goto(`${builtAppOrigin}/`);
-        const failed = translator('en')('common.failedToLoad');
+        const translate = translator('en');
+        const failed = translate('common.failedToLoad');
+        const retry = translate('common.retry');
+        const setting = translate('common.refreshRate.title');
+        const expectedName = `${setting}: ${failed}. ${retry}`;
         // The failed read reached the header, as its words or as a control named by them.
         await page.waitForFunction(
           (words) =>
             [...globalThis.document.querySelectorAll('header *')].some(
               (element) =>
                 element.getAttribute('aria-label')?.trim() === words ||
-                element.textContent.trim() === words
+                element.textContent.trim().includes(words)
             ),
-          failed
+          expectedName
         );
         for (const width of [390, 320]) {
           await page.setViewportSize({ width, height: 844 });
           await page.waitForFunction((wanted) => globalThis.innerWidth === wanted, width);
           await page.evaluate(settle);
-          const read = await page.evaluate(readHeaderText, failed);
+          const read = await page.evaluate(readHeaderText, { failed, retry, setting });
           if (!read) {
             problems.push(`${width}px: the page has no header`);
             continue;

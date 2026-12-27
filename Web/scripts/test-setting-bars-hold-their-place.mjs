@@ -281,9 +281,14 @@ browserTest(
       },
       read: async (page, translate) => {
         const problems = [];
+        const failed = translate('common.failedToLoad');
+        const retryWord = translate('common.retry');
+        const failedNames = [
+          `${translate('common.timezoneSelector.title')}: ${failed}. ${retryWord}`,
+          `${translate('common.refreshRate.title')}: ${failed}. ${retryWord}`
+        ];
         const retry = page.locator('header').getByRole('button', {
-          name: translate('common.failedToLoad'),
-          exact: true
+          name: failed
         });
         await waitFor(
           async () => (await retry.locator('visible=true').count()) === 2,
@@ -311,18 +316,16 @@ browserTest(
           before.boxes.map(({ left, right }) => [left, right]),
           'the header moved when the connection was lost'
         );
-        const reached = await page.evaluate((name) => {
+        const reached = await page.evaluate((names) => {
           const buttons = [...globalThis.document.querySelectorAll('header button')].filter(
             (button) =>
-              button.innerText.trim() === name ||
-              button.getAttribute('aria-label') === name ||
-              button.matches('.invisible')
+              names.includes(button.getAttribute('aria-label')) || button.matches('.invisible')
           );
           return buttons.map((button) => {
             button.focus();
             return globalThis.document.activeElement === button;
           });
-        }, translate('common.failedToLoad'));
+        }, failedNames);
         if (reached.length === 0) problems.push('no failed button is left in the header');
         if (reached.includes(true)) problems.push('an invisible button takes the keyboard focus');
         return problems;

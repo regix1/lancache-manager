@@ -78,7 +78,14 @@ const RefreshRateSelector: React.FC<RefreshRateSelectorProps> = ({
 
   // A failed settings read shows no rate or lock, since either would read as the saved setting.
   if (error !== null) {
-    return <FailedReadButton error={error} onRetry={reload} iconOnly={iconOnly} />;
+    return (
+      <FailedReadButton
+        label={t('common.refreshRate.title')}
+        error={error}
+        onRetry={reload}
+        iconOnly={iconOnly}
+      />
+    );
   }
 
   // If controlled by admin (guest user), show a locked indicator with tooltip

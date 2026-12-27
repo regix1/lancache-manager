@@ -449,8 +449,17 @@ test('a failed settings read shows the red chip in place of the rate, and a clic
   const failed = expand(RefreshRateSelector({}));
   assert.equal(failed.type, 'Tooltip');
   assert.equal(failed.props.content, 'HTTP 502');
+  assert.equal(failed.props.position, 'bottom');
   const retry = failed.props.children;
   assert.equal(retry.type, 'button');
+  assert.equal(
+    retry.props['aria-label'],
+    'common.refreshRate.title: common.failedToLoad. common.retry'
+  );
+  const [label] = elementsIn(retry).filter(
+    (element) => element.type === 'span' && element.props.children === 'common.refreshRate.title'
+  );
+  assert.ok(label, 'the button does not name the setting');
   const [chip] = elementsIn(retry).filter((element) => element.type === 'SectionHeaderChip');
   assert.equal(chip?.props.variant, 'error', 'the button does not hold the red chip');
   assert.equal(chip.props.children, 'common.failedToLoad');

@@ -782,7 +782,12 @@ const SessionPreferences: React.FC<SessionPreferencesProps> = ({
             )}
             <span className="user-settings-dropdown">
               {shownRate === null && rateError ? (
-                <FailedReadButton error={rateError} onRetry={reloadRate} className="w-full" />
+                <FailedReadButton
+                  label={t('user.panes.prefs.refreshRate')}
+                  error={rateError}
+                  onRetry={reloadRate}
+                  className="w-full"
+                />
               ) : (
                 <HeldControl ready={shownRate !== null} className="w-full">
                   <EnhancedDropdown

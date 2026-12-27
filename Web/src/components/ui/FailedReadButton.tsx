@@ -8,6 +8,8 @@ import { useConnectionLost } from '@hooks/useConnectionLost';
 import { useRetry } from '@hooks/useRetry';
 
 interface FailedReadButtonProps {
+  /** Name of the setting that could not be read. */
+  label: string;
   /** Why the read failed, shown in the tooltip. */
   error: string;
   /** Reads again; the button shows busy until a returned promise settles. */
@@ -23,6 +25,7 @@ interface FailedReadButtonProps {
  * any value there would read as the saved setting. A click reads again.
  */
 export const FailedReadButton: React.FC<FailedReadButtonProps> = ({
+  label,
   error,
   onRetry,
   iconOnly = false,
@@ -31,25 +34,29 @@ export const FailedReadButton: React.FC<FailedReadButtonProps> = ({
   const { t } = useTranslation();
   const connectionLost = useConnectionLost();
   const { running, retry } = useRetry(onRetry);
+  const accessibleName = `${label}: ${t('common.failedToLoad')}. ${t('common.retry')}`;
 
   return (
-    <Tooltip content={error} className={className}>
+    <Tooltip content={error} position="bottom" className={className}>
       <button
         type="button"
         // Under the outage banner, which names the reason every read fails, the place stays empty
         // until the reconnect read answers.
-        className={`ed-trigger relative flex items-center justify-center px-3 h-10 themed-border-radius-sm border border-themed-secondary cursor-pointer ${className} ${
+        className={`failed-read-button ed-trigger relative flex items-center justify-center gap-2 px-3 h-10 text-sm text-themed-primary themed-border-radius-sm border border-themed-secondary cursor-pointer ${className} ${
           connectionLost ? 'invisible' : ''
         }`}
         onClick={retry}
         aria-disabled={running || undefined}
-        aria-label={iconOnly ? t('common.failedToLoad') : undefined}
+        aria-label={accessibleName}
       >
         <span className={`contents ${running ? 'btn-busy-content' : ''}`}>
           {iconOnly ? (
             <AlertCircle className="icon-error" />
           ) : (
-            <SectionHeaderChip variant="error">{t('common.failedToLoad')}</SectionHeaderChip>
+            <>
+              <span className="whitespace-nowrap">{label}</span>
+              <SectionHeaderChip variant="error">{t('common.failedToLoad')}</SectionHeaderChip>
+            </>
           )}
         </span>
         {running && (

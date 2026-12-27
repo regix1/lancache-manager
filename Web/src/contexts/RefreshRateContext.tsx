@@ -390,16 +390,19 @@ export const RefreshRateProvider: React.FC<{ children: ReactNode }> = ({ childre
   // disabled with nothing on screen to say so. One callback: the fetches never both apply. The
   // selector's failure chip repeats the same read. A guest's or user-role account's window also reads
   // its own session's row again, whose failure the chip may be showing.
-  const reload = () => {
+  const reload = (): Promise<void> => {
+    const reads: Promise<void>[] = [];
     if (authModeRef.current === 'guest') {
-      void fetchGlobalDefaults();
+      reads.push(fetchGlobalDefaults());
     } else if (authModeRef.current === 'authenticated') {
-      void fetchSystemRate();
+      reads.push(fetchSystemRate());
     }
     if (ownRateSession) {
       rowSaveIdRef.current = null;
-      void resyncPreferences();
+      const resync = resyncPreferences();
+      if (resync !== undefined) reads.push(resync);
     }
+    return Promise.allSettled(reads).then(() => undefined);
   };
   useReconnectRefetch(isConnected, reload);
 
