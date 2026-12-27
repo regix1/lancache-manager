@@ -44,18 +44,26 @@ public sealed class DepotMappingDashboardExpiryTests
                 continue;
             }
 
-            // The dashboard's refetch, asked for as the event goes out.
+            // The dashboard's refetch, asked for as the event goes out. The event is sent twice, in full to account
+            // holders and shortened to guests; one refetch answers the question, so the guests' send starts none.
             string? problem = "its event was never sent, so this case proves nothing";
             using var services = new ServiceCollection()
                 .AddSingleton<IDashboardBatchService>(batches)
                 .BuildServiceProvider();
             var notifications = new SignalRNotificationService(
-                CacheDashboardRefreshTests.HubSending(async () =>
+                CacheDashboardRefreshTests.HubSending(async (target, _, _) =>
+                {
+                    if (target.Names.Contains(DownloadHub.GuestGroup))
+                    {
+                        return;
+                    }
+
                     problem = await CacheDashboardRefreshTests.RangedRefetchProblemAsync(
                         contexts,
                         batches,
                         "as its event went out, a 24h dashboard was handed the batch cached before the mapping ended, "
-                            + "so it kept showing the old game names")),
+                            + "so it kept showing the old game names");
+                }),
                 null!, null!, null!, null!, null!,
                 NullLogger<SignalRNotificationService>.Instance,
                 services);

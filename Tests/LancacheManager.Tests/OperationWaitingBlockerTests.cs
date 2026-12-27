@@ -2045,7 +2045,14 @@ public sealed class OperationWaitingBlockerTests : IDisposable
         var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
         while (true)
         {
-            if (tracker.GetOperation(operationId) is { } operation && reached(operation)) return operation;
+            if (tracker.GetOperation(operationId) is { } operation)
+            {
+                // The tracker writes an ending under this lock, the status before the id of the next run.
+                lock (operation)
+                {
+                    if (reached(operation)) return operation;
+                }
+            }
             Assert.True(DateTime.UtcNow < deadline, $"Operation {operationId} never reached the expected state");
             await Task.Delay(10);
         }

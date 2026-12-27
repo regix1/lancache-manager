@@ -106,8 +106,9 @@ public sealed class DefaultGuestPreferencesTests : IDisposable
         // The save starts its push before it answers, so the list is complete here.
         var announced = Assert.Single(notifications.Events);
         Assert.Equal(SignalREvents.DefaultGuestPreferencesChanged, announced.EventName);
+        Assert.Equal(nameof(ISignalRNotificationService.NotifyAllAsync), announced.Method);
 
-        Assert.Equal("clock", ReadPayload<string>(announced.Payload, "key"));
+        Assert.Equal("clock",ReadPayload<string>(announced.Payload, "key"));
 
         var clock = ReadPayload<ClockPreferences>(announced.Payload, "clock");
         Assert.True(clock.UseUtcTimezone);
@@ -152,6 +153,7 @@ public sealed class DefaultGuestPreferencesTests : IDisposable
 
         Assert.IsType<OkObjectResult>(result);
         var announced = Assert.Single(notifications.Events);
+        Assert.Equal(nameof(ISignalRNotificationService.NotifyAllAsync), announced.Method);
         Assert.Equal(key,ReadPayload<string>(announced.Payload, "key"));
     }
 
@@ -215,6 +217,7 @@ public sealed class DefaultGuestPreferencesTests : IDisposable
 
         var announced = Assert.Single(notifications.Events);
         Assert.Equal(SignalREvents.SystemRefreshRateChanged, announced.EventName);
+        Assert.Equal(nameof(ISignalRNotificationService.NotifyAllAsync), announced.Method);
         Assert.Equal("LIVE", ReadPayload<string>(announced.Payload, "refreshRate"));
         Assert.Equal("window-a-2", ReadPayload<string>(announced.Payload, "saveId"));
     }
@@ -273,11 +276,17 @@ public sealed class DefaultGuestPreferencesTests : IDisposable
 /// </summary>
 internal class HeldNotifications : DispatchProxy
 {
-    private readonly List<(string Method, CapturedEvent Event)> _delivered = new();
-    private readonly List<(string Method, CapturedEvent Sent, TaskCompletionSource Sending)> _held = new();
+    private readonly List<CapturedEvent> _delivered = new();
+    private readonly List<(CapturedEvent Sent, TaskCompletionSource Sending)> _held = new();
     private int _sends;
 
+    /// <summary>The one send the code under test may use. Any other fails the test.</summary>
     public string ExpectedMethod { get; set; } = nameof(ISignalRNotificationService.NotifyAllAsync);
+
+    /// <summary>
+    /// A second send, for a test whose saves use two. Such a test also checks which of the two each event used.
+    /// </summary>
+    public string? AlsoExpectedMethod { get; set; }
 
     public TaskCompletionSource FirstEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -293,25 +302,17 @@ internal class HeldNotifications : DispatchProxy
     {
         get
         {
-            lock (_delivered) return _delivered.Select(entry => entry.Event).ToList();
-        }
-    }
-
-    public IReadOnlyList<string> DeliveredMethods
-    {
-        get
-        {
-            lock (_delivered) return _delivered.Select(entry => entry.Method).ToList();
+            lock (_delivered) return _delivered.ToList();
         }
     }
 
     protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
     {
-        string? method = targetMethod?.Name;
+        string method = targetMethod!.Name;
         Assert.True(
-            method == ExpectedMethod,
-            $"expected notification method {ExpectedMethod}, got {method}");
-        var sent = new CapturedEvent(Assert.IsType<string>(args![0]), args[1]);
+            method == ExpectedMethod || method == AlsoExpectedMethod,
+            $"expected notification method {ExpectedMethod}{(AlsoExpectedMethod is null ? "" : $" or {AlsoExpectedMethod}")}, got {method}");
+        var sent = new CapturedEvent(method, Assert.IsType<string>(args![0]), args[1]);
         if (HoldsEverySend)
         {
             lock (_delivered)
@@ -319,12 +320,12 @@ internal class HeldNotifications : DispatchProxy
                 if (!ReleaseFirst.Task.IsCompleted)
                 {
                     var sending = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                    _held.Add((method!, sent, sending));
+                    _held.Add((sent, sending));
                     FirstEntered.TrySetResult();
                     return sending.Task;
                 }
 
-                _delivered.Add((method!, sent));
+                _delivered.Add(sent);
                 return Task.CompletedTask;
             }
         }
@@ -332,10 +333,10 @@ internal class HeldNotifications : DispatchProxy
         if (Interlocked.Increment(ref _sends) == 1)
         {
             FirstEntered.SetResult();
-            return DeliverWhenReleasedAsync(method!, sent);
+            return DeliverWhenReleasedAsync(sent);
         }
 
-        Deliver(method!, sent);
+        Deliver(sent);
         return Task.CompletedTask;
     }
 
@@ -346,7 +347,7 @@ internal class HeldNotifications : DispatchProxy
         lock (_delivered)
         {
             ReleaseFirst.TrySetResult();
-            _delivered.AddRange(_held.Select(held => (held.Method, held.Sent)));
+            _delivered.AddRange(_held.Select(held => held.Sent));
             sending = _held.Select(held => held.Sending).ToList();
             _held.Clear();
         }
@@ -354,14 +355,14 @@ internal class HeldNotifications : DispatchProxy
         sending.ForEach(held => held.TrySetResult());
     }
 
-    private async Task DeliverWhenReleasedAsync(string method, CapturedEvent sent)
+    private async Task DeliverWhenReleasedAsync(CapturedEvent sent)
     {
         await ReleaseFirst.Task;
-        Deliver(method, sent);
+        Deliver(sent);
     }
 
-    private void Deliver(string method, CapturedEvent sent)
+    private void Deliver(CapturedEvent sent)
     {
-        lock (_delivered) _delivered.Add((method, sent));
+        lock (_delivered) _delivered.Add(sent);
     }
 }

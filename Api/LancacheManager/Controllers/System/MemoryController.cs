@@ -1,5 +1,4 @@
 using LancacheManager.Models;
-using LancacheManager.Core.Interfaces;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
@@ -14,35 +13,16 @@ namespace LancacheManager.Controllers;
 [Authorize(Policy = "AccountHolder")]
 public class MemoryController : ControllerBase
 {
-    private readonly IMemoryManager _memoryManager;
-    private readonly ILogger<MemoryController> _logger;
-
-    public MemoryController(IMemoryManager memoryManager, ILogger<MemoryController> logger)
-    {
-        _memoryManager = memoryManager;
-        _logger = logger;
-    }
-
     /// <summary>
     /// Gets current memory usage for debugging memory leaks.
     /// </summary>
     /// <remarks>
     /// Requires API key authentication for security.
     /// </remarks>
-    /// <param name="forceGC">Optional: Force garbage collection before reading stats (use for diagnostics only)</param>
     [HttpGet]
     [ProducesResponseType(typeof(MemoryStatsResponse), StatusCodes.Status200OK)]
-    public ActionResult<MemoryStatsResponse> GetMemoryStats([FromQuery] bool forceGC = false)
+    public ActionResult<MemoryStatsResponse> GetMemoryStats()
     {
-        if (forceGC)
-        {
-            _logger.LogWarning("Forcing garbage collection - this should only be used for diagnostics");
-            // Use platform-specific memory manager for garbage collection
-            // On Linux, this includes malloc_trim to force glibc to return memory to OS
-            // On Windows, standard GC is sufficient
-            _memoryManager.CollectGarbage(_logger);
-        }
-
         var gcMemoryInfo = GC.GetGCMemoryInfo();
         var totalMemory = GC.GetTotalMemory(false);
 

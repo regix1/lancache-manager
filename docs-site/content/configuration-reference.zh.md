@@ -47,9 +47,9 @@
 | `Security__EnableAuthentication` | `true` | 只在尚未保存登录模式时生效。`true` 选择**API 密钥、用户名和密码**。`false` 选择**无需身份验证**。已保存的模式不会被这个变量替换。 |
 | `Security__GuestSessionDurationHours` | `6` | 默认访客会话时长（也可在 UI 中配置）。 |
 | `Security__RequireAuthForMetrics` | `false` | `/metrics` 端点是否需要 API 密钥。**管理 → 集成**中的**端点访问**，或**用户 → 登录**中的 **Prometheus 指标**，在设置后会覆盖此值。 |
-| `Security__AllowedOrigins` | （空） | 逗号分隔的 CORS 允许列表。为空表示仅允许同源访问（安全的默认值）。`*` 允许任意来源但不携带凭据；显式列表则允许所列来源并携带凭据。 |
+| `Security__AllowedOrigins` | （空） | 逗号分隔的 CORS 允许列表。为空表示仅允许同源访问（安全的默认值）。`*` 允许任意来源但不携带凭据，`GET /api/auth/hub-token` 除外：其他网站无法读取该令牌，因此无法打开实时连接。显式列表则允许所列来源并携带凭据，也包括该令牌。 |
 | `Security__ApiKeyPath` | `/data/security/api_key.txt` | 覆盖实例 API 密钥的读写文件路径。当你从 `/data` 之外绑定挂载密钥时很有用。 |
-| `Security__KnownProxyNetworks` | （空） | 用于 `X-Forwarded-For` 和 `X-Forwarded-Proto` 的可信代理网络 CIDR 列表，逗号分隔（例如 `172.16.0.0/12,10.0.0.0/8`）。当 nginx、Traefik 或其他反向代理位于 LANCache Manager 前面时设置此项，客户端 IP 才能被正确报告。回环地址始终受信任。如果代理位于另一台主机或另一个容器上而此项留空，登录速率限制会把所有客户端都算在代理的地址上，此时一个用户反复输错密码，就会使所有其他用户在一分钟内无法登录。 |
+| `Security__KnownProxyNetworks` | （空） | 用于 `X-Forwarded-For` 和 `X-Forwarded-Proto` 的可信代理 CIDR 列表，逗号分隔。填写代理自己的地址，例如代理容器的 `172.18.0.5/32`，不要填写整个 Docker 地址段：其中的每个容器都可以冒充任意客户端。只有在不开放端口时，填写网关地址或代理专用网络的子网才是安全的：请删除 `ports:` 或把端口绑定到 `127.0.0.1`，此后将无法再从本地网络直接访问。见[确定代理的地址](reverse-proxy.md#proxy-address)。当 nginx、Traefik 或其他反向代理位于 LANCache Manager 前面时设置此项，客户端 IP 才能被正确报告。回环地址始终受信任。如果代理位于另一台主机或另一个容器上而此项留空，登录速率限制会把所有客户端都算在代理的地址上，此时一个用户反复输错密码，就会使所有其他用户在一分钟内无法登录。 |
 | `Security__TrustAllProxies` | `false` | 无条件信任每一个上游代理。方便本地开发使用。**切勿在暴露于公网的主机上启用**——任何人都能伪造客户端 IP。 |
 | `Security__ForceSecureCookies` | `false` | 仅当所有用户都通过 HTTPS 打开 LANCache Manager 时，才设为 `true`。此时每个 Cookie 都标记为 `Secure`，每个请求都被视为 HTTPS，即使代理不在 `Security__KnownProxyNetworks` 中也是如此。浏览器不会保留来自纯 HTTP 地址的 `Secure` Cookie，因此打开该地址的用户将无法登录。请同时设置 `Security__KnownProxyNetworks`，这样客户端 IP 和登录速率限制才会准确。见[反向代理](reverse-proxy.md#before-you-start)。 |
 
@@ -275,7 +275,7 @@ services:
       # - Security__GuestSessionDurationHours=6
       # - Security__AllowedOrigins=               # CORS 来源列表，逗号分隔；为空 = 仅同源，* = 任意来源（不携带凭据）
       # - Security__ForceSecureCookies=false      # 仅当所有用户都通过 HTTPS 打开应用时设为 true；会阻止通过纯 HTTP 登录
-      # - Security__KnownProxyNetworks=           # 可信代理的 CIDR 列表，逗号分隔，例如 172.16.0.0/12
+      # - Security__KnownProxyNetworks=           # 可信代理的 CIDR 列表，逗号分隔，例如代理容器的 172.18.0.5/32；填写网关地址时，ports 须为 "127.0.0.1:8080:80"
       # - Security__TrustAllProxies=false         # 暴露于公网的主机上永远不要设为 true
       # - Security__ApiKeyPath=/data/security/api_key.txt
 

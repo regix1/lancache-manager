@@ -68,7 +68,7 @@ public sealed class GameImageFetchBannerNotificationTests
         var service = NewService(provider, tracker, notifications);
 
         Assert.NotNull(await service.StartFetchInBackgroundAsync(refreshEpicImageUrls: false, RunTrigger.Scheduled));
-        await WaitForPassesToFinishAsync(tracker);
+        await GameImageFetchFollowUpPassTests.WaitForPassesToFinishAsync(tracker);
 
         var recorder = (RecordingNotifications)(object)notifications;
         var emits = recorder.Events.Count(e => e.EventName == SignalREvents.GameImagesUpdated);
@@ -104,7 +104,7 @@ public sealed class GameImageFetchBannerNotificationTests
         var service = NewService(provider, tracker, notifications);
 
         Assert.NotNull(await service.StartFetchInBackgroundAsync(refreshEpicImageUrls: false, RunTrigger.Scheduled));
-        await WaitForPassesToFinishAsync(tracker);
+        await GameImageFetchFollowUpPassTests.WaitForPassesToFinishAsync(tracker);
 
         var recorder = (RecordingNotifications)(object)notifications;
         var emits = recorder.Events.Count(e => e.EventName == SignalREvents.GameImagesUpdated);
@@ -160,7 +160,7 @@ public sealed class GameImageFetchBannerNotificationTests
         finally
         {
             handler.Release();
-            await WaitForPassesToFinishAsync(tracker);
+            await GameImageFetchFollowUpPassTests.WaitForPassesToFinishAsync(tracker);
         }
     }
 
@@ -177,7 +177,7 @@ public sealed class GameImageFetchBannerNotificationTests
 
         // The Epic batch's signal is held, and the pass ends well inside the window, sending its own ending signal.
         Assert.NotNull(await service.StartFetchInBackgroundAsync(refreshEpicImageUrls: false, RunTrigger.Scheduled));
-        await WaitForPassesToFinishAsync(tracker);
+        await GameImageFetchFollowUpPassTests.WaitForPassesToFinishAsync(tracker);
         var atEnd = sent.Events.Count(e => e.EventName == SignalREvents.GameImagesUpdated);
         await Task.Delay(BannerGate + TimeSpan.FromMilliseconds(500));
         var later = sent.Events.Count(e => e.EventName == SignalREvents.GameImagesUpdated);
@@ -256,7 +256,7 @@ public sealed class GameImageFetchBannerNotificationTests
         GameImageFetchService service = NewService(services, tracker, notifications);
 
         Assert.NotNull(await service.StartFetchInBackgroundAsync(refreshEpicImageUrls: false, RunTrigger.Scheduled));
-        await WaitForPassesToFinishAsync(tracker);
+        await GameImageFetchFollowUpPassTests.WaitForPassesToFinishAsync(tracker);
 
         using (IServiceScope scope = services.CreateScope())
         {
@@ -343,7 +343,7 @@ public sealed class GameImageFetchBannerNotificationTests
             Assert.Empty(rig.Handler.SentTokens);
             Assert.Equal(0, tracker.GetOperation(operationId)!.PercentComplete);
             await container.DisposeAsync();
-            await WaitForPassesToFinishAsync(tracker);
+            await GameImageFetchFollowUpPassTests.WaitForPassesToFinishAsync(tracker);
             stages = notifications.Events.Select(sent => sent.Payload)
                 .OfType<ScheduledRunProgressEvent>().Select(progress => progress.StageKey).ToList();
         });
@@ -441,7 +441,7 @@ public sealed class GameImageFetchBannerNotificationTests
         var operationId = await service.StartFetchInBackgroundAsync(refreshEpicImageUrls: true, RunTrigger.Scheduled);
         Assert.NotNull(operationId);
         if (during is not null) await during(tracker, operationId.Value, (RecordingNotifications)(object)notifications);
-        await WaitForPassesToFinishAsync(tracker);
+        await GameImageFetchFollowUpPassTests.WaitForPassesToFinishAsync(tracker);
 
         return Assert.Single(tracker.GetRuns().Runs, run => run.OperationId == operationId);
     }
@@ -479,20 +479,6 @@ public sealed class GameImageFetchBannerNotificationTests
             notifications,
             NullProxy<IImageCacheService>(),
             tracker);
-    }
-
-    /// <summary>
-    /// Returns once every pass this test started has let go of the execution lock. See
-    /// GameImageFetchFollowUpPassTests for why the tracker is what is polled rather than the lock.
-    /// </summary>
-    private static async Task WaitForPassesToFinishAsync(UnifiedOperationTracker tracker)
-    {
-        var deadline = DateTime.UtcNow + PassTimeout;
-        while (tracker.GetActiveOperations(OperationType.GameImageFetch).Any())
-        {
-            Assert.True(DateTime.UtcNow < deadline, "a fetch pass never finished");
-            await Task.Delay(10);
-        }
     }
 
     private static T NullProxy<T>() where T : class => DispatchProxy.Create<T, NullReturningProxy>();

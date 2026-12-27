@@ -103,7 +103,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         var controller = ActivatorUtilities.CreateInstance<AuthController>(app);
         controller.ControllerContext = new ControllerContext { HttpContext = secondTab };
 
-        var started = await controller.StartGuestAsync();
+        ActionResult<LoginResponse> started = await controller.StartGuestAsync(AccountLoginTests.NewGuestBanCookie(contexts));
 
         var body = Assert.IsType<LoginResponse>(Assert.IsType<OkObjectResult>(started.Result).Value);
         Assert.Equal(SessionType.Guest, body.SessionType);
@@ -130,7 +130,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         var (token, _) = await sessions.CreateAccountSessionAsync(new DefaultHttpContext(), host.Owner);
 
         await Assert.ThrowsAsync<DbUpdateException>(async () =>
-            await (await GuestStartFromAsync(app, token)).StartGuestAsync());
+            await (await GuestStartFromAsync(app, token)).StartGuestAsync(AccountLoginTests.NewGuestBanCookie(contexts)));
 
         Assert.NotNull(await sessions.ValidateSessionAsync(token));
     }
@@ -147,7 +147,8 @@ public sealed partial class PrefillContainerOrchestrationTests
         var (thisBrowser, _) = await sessions.CreateAccountSessionAsync(new DefaultHttpContext(), host.Owner);
         var (otherDevice, _) = await sessions.CreateAccountSessionAsync(new DefaultHttpContext(), host.Owner);
 
-        var started = await (await GuestStartFromAsync(app, thisBrowser)).StartGuestAsync();
+        ActionResult<LoginResponse> started = await (await GuestStartFromAsync(app, thisBrowser))
+            .StartGuestAsync(AccountLoginTests.NewGuestBanCookie(contexts));
 
         Assert.IsType<OkObjectResult>(started.Result);
         Assert.Null(await sessions.ValidateSessionAsync(thisBrowser));
@@ -171,17 +172,19 @@ public sealed partial class PrefillContainerOrchestrationTests
         if (!pointerSaved)
             host.State.SetSharedAdminSessionId(null);
 
-        var started = await (await GuestStartFromAsync(app, sharedToken)).StartGuestAsync();
+        ActionResult<LoginResponse> started = await (await GuestStartFromAsync(app, sharedToken))
+            .StartGuestAsync(AccountLoginTests.NewGuestBanCookie(contexts));
 
         Assert.IsType<OkObjectResult>(started.Result);
         Assert.NotNull(await sessions.ValidateSessionAsync(sharedToken));
     }
 
     /// <summary>
-    /// The services a guest start runs on, over an installation that has finished setup and has an owner.
+    /// The services a guest start runs on, over an installation that has finished setup and has an owner. With
+    /// <paramref name="containers"/> every prefill service runs its containers there and reads this installation's settings.
     /// </summary>
     private async Task<(ServiceProvider App, StateService State, UserAccount Owner)> NewGuestStartAppAsync(
-        IDbContextFactory<AppDbContext> contexts, bool authenticationEnabled)
+        IDbContextFactory<AppDbContext> contexts, bool authenticationEnabled, RecordingContainerGateway? containers = null)
     {
         var history = new PrefillSessionService(contexts, NullLogger<PrefillSessionService>.Instance);
         var deps = MakeDeps(contexts, history, Config(PersistenceMode.FullPersistence, true));
@@ -196,6 +199,8 @@ public sealed partial class PrefillContainerOrchestrationTests
             .Build();
         var state = CreateStateService(root);
         state.SetSetupCompleted(true);
+        if (containers is not null)
+            deps = deps with { StateService = state };
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddSingleton<IConfiguration>(configuration);
@@ -208,11 +213,12 @@ public sealed partial class PrefillContainerOrchestrationTests
         services.AddSingleton<IPasswordHasher<UserAccount>, PasswordHasher<UserAccount>>();
         services.AddSingleton<IdentityAuditService>();
         services.AddSingleton<AccountLockout>();
-        services.AddSingleton<SteamDaemonService>(new TestSteamDaemon(deps, new RecordingContainerGateway()));
-        services.AddSingleton<EpicPrefillDaemonService>(new TestEpicDaemon(deps, new RecordingContainerGateway()));
-        services.AddSingleton<XboxPrefillDaemonService>(new TestXboxDaemon(deps, new RecordingContainerGateway()));
-        services.AddSingleton<BattleNetDaemonService>(new TestBattleNetDaemon(deps, new RecordingContainerGateway()));
-        services.AddSingleton<RiotDaemonService>(new TestRiotDaemon(deps, new RecordingContainerGateway()));
+        services.AddSingleton(AccountLoginTests.NewGuestBanCookie(contexts));
+        services.AddSingleton<SteamDaemonService>(new TestSteamDaemon(deps, containers ?? new RecordingContainerGateway()));
+        services.AddSingleton<EpicPrefillDaemonService>(new TestEpicDaemon(deps, containers ?? new RecordingContainerGateway()));
+        services.AddSingleton<XboxPrefillDaemonService>(new TestXboxDaemon(deps, containers ?? new RecordingContainerGateway()));
+        services.AddSingleton<BattleNetDaemonService>(new TestBattleNetDaemon(deps, containers ?? new RecordingContainerGateway()));
+        services.AddSingleton<RiotDaemonService>(new TestRiotDaemon(deps, containers ?? new RecordingContainerGateway()));
         var app = services.BuildServiceProvider();
 
         var owner = new UserAccount

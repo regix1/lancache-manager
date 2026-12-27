@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import ts from 'typescript';
 import { createRedrawingComponent, redrawingReactUrl } from './redrawing-react.mjs';
-import { compileToUrl, moduleUrl } from './transpile-module.mjs';
+import { compileToUrl, hubConnectionUrl, moduleUrl } from './transpile-module.mjs';
 
 /**
  * Mock mode promises that nothing reaches the server, and the socket used to ignore it because the
@@ -152,6 +152,7 @@ const compileProvider = () => {
     '@microsoft/signalr': moduleUrl(signalRStubSource),
     '@utils/constants': constantsUrl,
     '@services/auth.service': authServiceStubUrl,
+    '@services/hubConnection': hubConnectionUrl,
     '@contexts/useMockMode': mockModeStubUrl,
     './types': typesUrl,
     './SignalRContext.types': contextTypesStubUrl,

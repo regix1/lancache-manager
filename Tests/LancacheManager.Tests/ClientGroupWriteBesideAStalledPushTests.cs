@@ -107,7 +107,7 @@ public sealed class ClientGroupWriteBesideAStalledPushTests
     // The group a ClientGroupUpdated or ClientGroupCreated push names.
     private static long? GroupOf(CapturedEvent sent)
         => sent.EventName is SignalREvents.ClientGroupUpdated or SignalREvents.ClientGroupCreated
-            ? (sent.Payload as ClientGroupDto)?.Id
+            ? sent.Payload as long?
             : null;
 
     private static async Task<long?> StoredOwnerAsync(TestDatabase database)

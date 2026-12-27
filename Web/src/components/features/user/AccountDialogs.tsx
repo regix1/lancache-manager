@@ -4,8 +4,10 @@ import { Alert } from '@components/ui/Alert';
 import { Button } from '@components/ui/Button';
 import { Modal } from '@components/ui/Modal';
 import FormField from '@components/ui/FormField';
+import { PasswordField } from '@components/ui/PasswordField';
 import { ConfirmationModal } from '@components/common/ConfirmationModal';
 import { ChangedElsewhereAlert } from '@components/common/ChangedElsewhereAlert';
+import { useAuth } from '@contexts/useAuth';
 import { useErrorHandler } from '@hooks/useErrorHandler';
 import { useHeldValue } from '@hooks/useHeldValue';
 import { useRefusedSave } from '@hooks/useRefusedSave';
@@ -29,6 +31,7 @@ interface AccountDialogsProps {
   confirmation: AccountConfirmation | null;
   onConfirmationClose: () => void;
   saveAccount: UserAccountsState['saveAccount'];
+  changeOwnPassword: UserAccountsState['changeOwnPassword'];
   deleteAccount: UserAccountsState['deleteAccount'];
 }
 
@@ -40,14 +43,19 @@ const AccountDialogs: React.FC<AccountDialogsProps> = ({
   confirmation,
   onConfirmationClose,
   saveAccount,
+  changeOwnPassword,
   deleteAccount
 }) => {
   const { t } = useTranslation();
+  const { accountId } = useAuth();
   const { notifyError } = useErrorHandler();
   // Both dialogs keep drawing their account while they fade out after it is cleared.
   const shownConfirmation = useHeldValue(confirmation);
   const shownEditor = useHeldValue(editor);
+  // The server sets the reader's own password only with the current one, in a request of its own.
+  const ownAccount = shownEditor?.account != null && shownEditor.account.id === accountId;
   const [saving, setSaving] = useState(false);
+  const [savingOwnPassword, setSavingOwnPassword] = useState(false);
   const [formError, setFormError] = useState<FailureAttempt | null>(null);
   const [deleteError, setDeleteError] = useState<ChangeFailure | null>(null);
   const [busyAccountId, setBusyAccountId] = useState<string | null>(null);
@@ -64,16 +72,24 @@ const AccountDialogs: React.FC<AccountDialogsProps> = ({
     UserAccount,
     UserAccount | null
   >({
-    values: shownEditor ?? { account: null, username: '', password: '' },
+    values: shownEditor ?? { account: null, username: '', currentPassword: '', password: '' },
     send: (values: AccountEditor, from: UserAccount | null) =>
-      saveAccount({ ...values, account: from }, unansweredCreatesRef.current),
+      saveAccount(
+        { ...values, account: from, password: ownAccount ? '' : values.password },
+        unansweredCreatesRef.current
+      ),
     landed: (current: UserAccount, sent: AccountEditor) => {
       const { username: storedName } = current;
       const sentName = sent.username.trim();
-      return sent.password === '' && storedName === sentName;
+      return (ownAccount || sent.password === '') && storedName === sentName;
     },
     show: (current: UserAccount) =>
-      onEditorChange({ account: current, username: current.username, password: '' }),
+      onEditorChange({
+        account: current,
+        username: current.username,
+        currentPassword: '',
+        password: ''
+      }),
     giveBack: (typed: AccountEditor) => {
       if (shownEditor) {
         // The text of a create goes back into a create: on the account shown now, which another
@@ -102,29 +118,44 @@ const AccountDialogs: React.FC<AccountDialogsProps> = ({
   }
 
   const submitEditor = async (open: AccountEditor) => {
+    const newOwnPassword = ownAccount && open.password !== '';
     try {
       setSaving(true);
+      setSavingOwnPassword(newOwnPassword);
       const answer = await save(open.account);
       if (answer.status === 'stale') {
         setFormError(null);
         return;
       }
+      if (newOwnPassword) {
+        // The name is stored by now, so a refused password leaves the form open on that account.
+        onEditorChange({ ...open, account: answer.saved });
+        await changeOwnPassword(open.currentPassword, open.password);
+        onEditorClose();
+        return;
+      }
       // The fields stay editable while the save runs; text typed meanwhile keeps the form open, on
       // the stored account. An empty password there keeps the one that was just stored.
-      const { username, password } = latest.current;
+      const { username, currentPassword, password } = latest.current;
       const samePassword = password === open.password;
       if (samePassword && username.trim() === open.username.trim()) {
         onEditorClose();
         return;
       }
       setFormError(null);
-      onEditorChange({ account: answer.saved, username, password: samePassword ? '' : password });
+      onEditorChange({
+        account: answer.saved,
+        username,
+        currentPassword,
+        password: samePassword ? '' : password
+      });
     } catch (err: unknown) {
       // Shown in the form rather than as a notification: the refusal names the field the user is
       // looking at ("that username is already taken"), and the form stays open to be corrected.
       setFormError(failedAttempt(getChangeErrorMessage(err)));
     } finally {
       setSaving(false);
+      setSavingOwnPassword(false);
     }
   };
 
@@ -179,6 +210,7 @@ const AccountDialogs: React.FC<AccountDialogsProps> = ({
                     autoComplete="username"
                     className="w-full px-3 text-sm themed-input control-h-md"
                     value={shownEditor.username}
+                    readOnly={savingOwnPassword}
                     onChange={(event: React.ChangeEvent<HTMLInputElement>) =>
                       onEditorChange({ ...shownEditor, username: event.target.value })
                     }
@@ -187,29 +219,45 @@ const AccountDialogs: React.FC<AccountDialogsProps> = ({
               </FormField>
             </div>
 
-            <div>
-              <FormField
-                label={
-                  shownEditor.account
-                    ? t('user.accounts.form.newPassword')
-                    : t('user.accounts.form.password')
-                }
-                hint={shownEditor.account ? t('user.accounts.form.passwordHint') : undefined}
-              >
-                {(field) => (
-                  <input
-                    {...field}
-                    type="password"
-                    autoComplete="new-password"
-                    className="w-full px-3 text-sm themed-input control-h-md"
-                    value={shownEditor.password}
-                    onChange={(event: React.ChangeEvent<HTMLInputElement>) =>
-                      onEditorChange({ ...shownEditor, password: event.target.value })
-                    }
-                  />
-                )}
-              </FormField>
-            </div>
+            {ownAccount && shownEditor.account?.hasPassword !== false && (
+              <div>
+                <PasswordField
+                  label={t('user.accounts.form.currentPassword')}
+                  hint={t('user.accounts.form.currentPasswordHint')}
+                  autoComplete="current-password"
+                  inputClassName="w-full px-3 text-sm themed-input control-h-md"
+                  value={shownEditor.currentPassword}
+                  readOnly={savingOwnPassword}
+                  onChange={(event: React.ChangeEvent<HTMLInputElement>) =>
+                    onEditorChange({ ...shownEditor, currentPassword: event.target.value })
+                  }
+                  showPasswordLabel={t('aria.showPassword')}
+                  hidePasswordLabel={t('aria.hidePassword')}
+                />
+              </div>
+            )}
+
+            {(!ownAccount || shownEditor.account?.hasPassword !== false) && (
+              <div>
+                <PasswordField
+                  label={
+                    shownEditor.account
+                      ? t('user.accounts.form.newPassword')
+                      : t('user.accounts.form.password')
+                  }
+                  hint={shownEditor.account ? t('user.accounts.form.passwordHint') : undefined}
+                  autoComplete="new-password"
+                  inputClassName="w-full px-3 text-sm themed-input control-h-md"
+                  value={shownEditor.password}
+                  readOnly={savingOwnPassword}
+                  onChange={(event: React.ChangeEvent<HTMLInputElement>) =>
+                    onEditorChange({ ...shownEditor, password: event.target.value })
+                  }
+                  showPasswordLabel={t('aria.showPassword')}
+                  hidePasswordLabel={t('aria.hidePassword')}
+                />
+              </div>
+            )}
 
             {refusal && (
               <ChangedElsewhereAlert
@@ -237,7 +285,10 @@ const AccountDialogs: React.FC<AccountDialogsProps> = ({
                 loading={saving}
                 disabled={
                   shownEditor.username.trim().length === 0 ||
-                  (shownEditor.account === null && shownEditor.password.length === 0)
+                  (shownEditor.account === null && shownEditor.password.length === 0) ||
+                  (ownAccount &&
+                    shownEditor.password.length > 0 &&
+                    shownEditor.currentPassword.length === 0)
                 }
                 onClick={() => submitEditor(shownEditor)}
               >

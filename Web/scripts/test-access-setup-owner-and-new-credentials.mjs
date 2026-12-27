@@ -1,13 +1,16 @@
 import assert from 'node:assert/strict';
-import { answers, openTab, waitFor } from './tab-page.mjs';
 import {
-  browserTest,
-  builtAppOrigin,
-  server,
-  settle,
-  stripNulls,
-  translator
-} from './transpile-module.mjs';
+  FORM,
+  allowedBox,
+  nameBox,
+  onAccessSettings,
+  press,
+  sentLogin,
+  showOptional,
+  typeCredentials
+} from './access-settings-page.mjs';
+import { waitFor } from './tab-page.mjs';
+import { browserTest, settle, translator } from './transpile-module.mjs';
 
 /**
  * The access settings of the built app (run `npm run build` first), opened at `?accessSetup=1` the
@@ -19,7 +22,6 @@ import {
  */
 
 const t = translator('en');
-const FORM = '.access-setup';
 const ISSUER = 'https://login.example.test';
 const ALLOWED = ['anna-id', 'ben-id'];
 const BUTTON_NAME = 'Company sign-in';
@@ -32,56 +34,6 @@ const connected = (changes = {}) => ({
   allowedSubjects: ALLOWED,
   ...changes
 });
-
-/** Runs `steps` on the access settings of a server whose sign-in status has `status` over it. */
-const onAccessSettings = async (browser, { status, signIn }, steps) => {
-  const stub = answers();
-  const app = {
-    status: { ...stub['/api/auth/status'], ownerPasswordEnabled: true, ...status },
-    saves: []
-  };
-  const rest = server(stub);
-  const { context, page } = await openTab(browser, {
-    width: 1440,
-    language: 'en',
-    tab: 'dashboard',
-    route: async (route) => {
-      const request = route.request();
-      switch (`${request.method()} ${new URL(request.url()).pathname}`) {
-        case 'GET /api/auth/status':
-          return route.fulfill({ json: stripNulls(app.status) });
-        case 'POST /api/auth/login':
-          return signIn(route, app);
-        case 'POST /api/auth/setup':
-          app.saves.push(request.postDataJSON());
-          return route.fulfill({
-            json: {
-              success: true,
-              requiresOidcTest: true,
-              requiresLoginTest: true,
-              pendingLoginId: app.saves.at(-1).login.kind,
-              callbackUrls: []
-            }
-          });
-        default:
-          return rest(route);
-      }
-    }
-  });
-  try {
-    await page.goto(`${builtAppOrigin}/?accessSetup=1`);
-    await page.locator(FORM).waitFor();
-    await page.evaluate(settle);
-    await steps(page, app);
-  } finally {
-    await context.close();
-  }
-};
-
-const press = async (page, key) => {
-  await page.getByRole('button', { name: t(key), exact: true }).click();
-  await page.evaluate(settle);
-};
 
 // Signing in as the primary administrator
 
@@ -204,35 +156,12 @@ browserTest('the owner form goes on without a message for the primary administra
 
 // New credentials for a connected service
 
-const allowedBox = (page) => page.locator(`${FORM} textarea[name="allowed-subjects"]`);
-const nameBox = (page) => page.locator(`${FORM} input[name="connection-name"]`);
-
 /** Opens the new credentials of the connected "Other" service and types all but the optional ones. */
 const enterNewCredentials = async (page, issuer = ISSUER) => {
   await press(page, 'accessSetup.continue');
   await page.locator(`${FORM} input[name="login-kind"][value="customOidc"]`).check({ force: true });
   await press(page, 'accessSetup.reconfigure');
   await typeCredentials(page, issuer);
-};
-
-const typeCredentials = async (page, issuer) => {
-  const form = page.locator(FORM);
-  await form.locator('input[name="installation-key"]').fill('installation-key');
-  if (issuer) await form.getByLabel(t('accessSetup.issuer')).fill(issuer);
-  await form.getByLabel(t('accessSetup.clientId')).fill('new-client');
-  await form.locator('input[name="oauth-client-secret"]').fill('new-secret');
-};
-
-/** Opens the optional settings of the service when the form keeps them closed. */
-const showOptional = async (page) => {
-  if ((await nameBox(page).count()) === 0) await press(page, 'accessSetup.advanced');
-};
-
-/** Presses Test connection and gives the service settings the page sent. */
-const sentLogin = async (page, app) => {
-  await press(page, 'accessSetup.testConnection');
-  await waitFor(() => app.saves.length > 0, 'the page sent no new credentials');
-  return app.saves[0].login;
 };
 
 /** The primary administrator of an installation whose "Other" service is `service`. */
@@ -288,6 +217,48 @@ for (const [change, typed, sent] of [
     })
   );
 }
+
+// The service lost a setting it needs, such as a secret file that cannot be read, so it is not in
+// force. Its list and its name are still stored, and typing the missing setting must keep both.
+browserTest('a stored service that lacks a setting shows its list and its name', (browser) =>
+  onAccessSettings(
+    browser,
+    { status: { accountMode: 'oidc', incompleteLoginServices: [connected()] } },
+    async (page, app) => {
+      await press(page, 'accessSetup.continue');
+      assert.equal(
+        await page.getByText(t('accessSetup.environment.incomplete')).count(),
+        0,
+        'the page blames environment variables that set nothing'
+      );
+      await typeCredentials(page, ISSUER);
+      await showOptional(page);
+      assert.equal(await allowedBox(page).inputValue(), ALLOWED.join('\n'));
+      assert.equal(await nameBox(page).inputValue(), BUTTON_NAME);
+      const login = await sentLogin(page, app);
+      assert.ok(!('allowedSubjects' in login), 'the untouched list was sent as if typed');
+      assert.ok(!('displayName' in login), 'the untouched name was sent as if typed');
+    }
+  )
+);
+
+browserTest(
+  'a list and a name emptied on a service that lacks a setting are sent empty',
+  (browser) =>
+    onAccessSettings(
+      browser,
+      { status: { accountMode: 'oidc', incompleteLoginServices: [connected()] } },
+      async (page, app) => {
+        await press(page, 'accessSetup.continue');
+        await typeCredentials(page, ISSUER);
+        await showOptional(page);
+        await allowedBox(page).fill('');
+        await nameBox(page).fill('');
+        const login = await sentLogin(page, app);
+        assert.deepEqual([login.allowedSubjects, login.displayName], [[], '']);
+      }
+    )
+);
 
 /** No user of the stored list is in what the page sent. */
 const namesNobody = (login) =>

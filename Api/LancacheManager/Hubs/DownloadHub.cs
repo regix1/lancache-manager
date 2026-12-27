@@ -25,6 +25,9 @@ public class DownloadHub : Hub
     // AdminGroup holds the role "user" too; this one holds only the role Admin.
     public const string AdminRoleGroup = "AdminRoleUsers";
 
+    /// <summary>The windows of one session, for the events that session itself has to hear.</summary>
+    public static string SessionGroup(Guid sessionId) => $"Session-{sessionId}";
+
     public DownloadHub(
         ConnectionTrackingService connectionTrackingService,
         SessionService sessionService,
@@ -93,6 +96,7 @@ public class DownloadHub : Hub
             }
 
             // Add to appropriate groups
+            await Groups.AddToGroupAsync(Context.ConnectionId, SessionGroup(session.Id));
             await Groups.AddToGroupAsync(Context.ConnectionId, AuthenticatedUsersGroup);
 
             var canManage = _sessionService.CanManage(session);

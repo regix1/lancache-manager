@@ -45,10 +45,7 @@ public class AntiforgeryFilter : IAsyncAuthorizationFilter
         // A read changes nothing, so it needs nothing, which is what keeps this off the great majority
         // of the traffic.
         var method = context.HttpContext.Request.Method;
-        if (HttpMethods.IsGet(method)
-            || HttpMethods.IsHead(method)
-            || HttpMethods.IsOptions(method)
-            || HttpMethods.IsTrace(method))
+        if (ChangesNothing(method))
         {
             return;
         }
@@ -74,4 +71,11 @@ public class AntiforgeryFilter : IAsyncAuthorizationFilter
             });
         }
     }
+
+    /// <summary>Whether a request with this method only reads.</summary>
+    internal static bool ChangesNothing(string method)
+        => HttpMethods.IsGet(method)
+            || HttpMethods.IsHead(method)
+            || HttpMethods.IsOptions(method)
+            || HttpMethods.IsTrace(method);
 }

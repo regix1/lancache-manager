@@ -194,10 +194,7 @@ public sealed class AdminChangeBroadcastTests : IDisposable
             .BuildServiceProvider();
 
         SteamApiKeysController controller = ActivatorUtilities.CreateInstance<SteamApiKeysController>(controllerServices);
-        controller.ControllerContext = new ControllerContext
-        {
-            HttpContext = new DefaultHttpContext { RequestServices = controllerServices }
-        };
+        controller.ControllerContext = StateTestMethods.RequestWithSignInOff();
         return (controller, (RecordingNotificationProxy)(object)notifications);
     }
 

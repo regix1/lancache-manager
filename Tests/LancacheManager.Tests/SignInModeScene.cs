@@ -343,19 +343,7 @@ internal sealed class SignedOutProcesses : IDisposable
         _database = database;
         _http = servers is null ? new HttpClient() : new HttpClient(servers);
         _notifications = notifications ?? DispatchProxy.Create<ISignalRNotificationService, NullReturningProxy>();
-        // Only the sign-out runs, and on an empty store it reaches none of the crawl services left null here.
-        Steam = Keep(new SteamKit2Service(
-            NullLogger<SteamKit2Service>.Instance,
-            _services.GetRequiredService<IServiceScopeFactory>(),
-            steamService: null!,
-            picsDataService: null!,
-            _logins.State,
-            httpClientFactory: null!,
-            DispatchProxy.Create<ISignalRNotificationService, NullReturningProxy>(),
-            steamWebApiService: null!,
-            _logins.Storage,
-            DispatchProxy.Create<IUnifiedOperationTracker, NullReturningProxy>(),
-            prefillCache: null!));
+        Steam = SteamOver(_logins);
         Epic = EpicOver(_logins.Epic);
         Xbox = XboxOver(_logins.Xbox);
     }
@@ -363,6 +351,23 @@ internal sealed class SignedOutProcesses : IDisposable
     public SteamKit2Service Steam { get; }
     public EpicMappingService Epic { get; }
     public XboxCatalogMappingService Xbox { get; }
+
+    /// <summary>
+    /// A Steam process signed out through the store of <paramref name="logins"/>, which holds no Steam Web API key.
+    /// </summary>
+    // Only the sign-out runs, and without a key it reaches none of the services left null here.
+    public SteamKit2Service SteamOver(IntegrationFixture logins) => Keep(new SteamKit2Service(
+        NullLogger<SteamKit2Service>.Instance,
+        _services.GetRequiredService<IServiceScopeFactory>(),
+        steamService: null!,
+        picsDataService: null!,
+        logins.State,
+        httpClientFactory: null!,
+        DispatchProxy.Create<ISignalRNotificationService, NullReturningProxy>(),
+        steamWebApiService: null!,
+        logins.Storage,
+        DispatchProxy.Create<IUnifiedOperationTracker, NullReturningProxy>(),
+        prefillCache: null!));
 
     /// <summary>An Epic process signed in and out through <paramref name="storage"/>.</summary>
     public EpicMappingService EpicOver(EpicAuthStorageService storage) => Keep(new EpicMappingService(

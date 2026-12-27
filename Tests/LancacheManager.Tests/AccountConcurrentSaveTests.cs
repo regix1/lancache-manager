@@ -329,7 +329,7 @@ public sealed class AccountConcurrentSaveTests
         {
             await using AppDbContext context = await Scene.Database.Factory.CreateDbContextAsync();
             UserAccount stored = await context.UserAccounts.SingleAsync(account => account.Id == MemberId);
-            return new PasswordHasher<UserAccount>().VerifyHashedPassword(stored, stored.PasswordHash, password) != PasswordVerificationResult.Failed;
+            return RecoveryWithAReplacedKeyTests.Opens(stored, password);
         }
 
         public ValueTask DisposeAsync() => Scene.DisposeAsync();

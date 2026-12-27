@@ -132,7 +132,7 @@ public sealed class StalledAdminConnectionTests
         var leaving = await ConnectAsync(manager, DownloadHub.AdminGroup, PipeOptions.Default);
 
         await notifications.NotifyAdminAsync(Probe, "admin only");
-        await notifications.NotifyAllAsync(Probe, "everyone");
+        await notifications.NotifyAllAsync(SignalREvents.ThemesChanged, "everyone");
 
         // Writes to a connection land in send order, so the guest's first message is the admin one
         // if it received it at all.

@@ -117,8 +117,7 @@ public class UserPreferencesController : ControllerBase
                 guestRefreshRateLocked: session.SessionType == SessionType.Guest && _stateService.GetGuestRefreshRateLocked());
             if (stored != null)
             {
-                RedactForBroadcast(stored);
-                PushOrder.Send(() => _notifications.NotifyAllAsync(SignalREvents.UserPreferencesUpdated, new { sessionId, preferences = stored }));
+                await SendUpdatedAsync(sessionId, stored);
                 return Ok(MessageResponse.Ok("Preferences saved successfully"));
             }
         }
@@ -131,8 +130,20 @@ public class UserPreferencesController : ControllerBase
     }
 
     /// <summary>
+    /// Announces stored preferences to the session's own windows and to the account holders who may see the
+    /// session. Call it under <see cref="PreferencesWriteLock"/>.
+    /// </summary>
+    private async Task SendUpdatedAsync(Guid sessionId, UserPreferencesDto preferences)
+    {
+        RedactForBroadcast(preferences);
+        SessionAudience audience = await _sessionService.GetAudienceAsync(sessionId);
+        PushOrder.Send(() => _notifications.NotifySessionAsync(
+            SignalREvents.UserPreferencesUpdated, new { sessionId, preferences }, audience));
+    }
+
+    /// <summary>
     /// Takes the thread caps off preferences that are about to be announced. The announcement reaches
-    /// every connected client rather than only the session it names, and no client reads a cap from it.
+    /// account holders besides the session it names, and no client reads a cap from it.
     /// The refresh lock and the allowed time formats stay: the named session's own window applies them
     /// from this event, so leaving them out would put that window back on the defaults after its own save.
     /// </summary>
@@ -217,7 +228,9 @@ public class UserPreferencesController : ControllerBase
             if (preferences != null)
             {
                 RedactForBroadcast(preferences);
-                PushOrder.Send(() => _notifications.NotifyAllAsync(SignalREvents.UserPreferencesUpdated, new { sessionId, preferences, saveId }));
+                SessionAudience audience = await _sessionService.GetAudienceAsync(sessionId);
+                PushOrder.Send(() => _notifications.NotifySessionAsync(
+                    SignalREvents.UserPreferencesUpdated, new { sessionId, preferences, saveId }, audience));
                 return Ok(MessageResponse.Ok("Preference updated successfully"));
             }
         }
@@ -259,8 +272,7 @@ public class UserPreferencesController : ControllerBase
 
             if (preferences != null)
             {
-                RedactForBroadcast(preferences);
-                PushOrder.Send(() => _notifications.NotifyAllAsync(SignalREvents.UserPreferencesUpdated, new { sessionId, preferences }));
+                await SendUpdatedAsync(sessionId, preferences);
                 return Ok(MessageResponse.Ok("Preference updated successfully"));
             }
         }
@@ -333,8 +345,7 @@ public class UserPreferencesController : ControllerBase
                 preserveAdminFields: GetSession()!.SessionType != SessionType.Admin);
             if (stored != null)
             {
-                RedactForBroadcast(stored);
-                PushOrder.Send(() => _notifications.NotifyAllAsync(SignalREvents.UserPreferencesUpdated, new { sessionId, preferences = stored }));
+                await SendUpdatedAsync(sessionId, stored);
                 return Ok(MessageResponse.Ok("Preferences saved successfully"));
             }
         }
@@ -414,8 +425,7 @@ public class UserPreferencesController : ControllerBase
 
             if (stored != null)
             {
-                RedactForBroadcast(stored);
-                PushOrder.Send(() => _notifications.NotifyAllAsync(SignalREvents.UserPreferencesUpdated, new { sessionId, preferences = stored }));
+                await SendUpdatedAsync(sessionId, stored);
                 return Ok(MessageResponse.Ok("Preference updated successfully"));
             }
         }

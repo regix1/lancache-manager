@@ -13,8 +13,9 @@ public class SteamDaemonHub : PrefillDaemonHubBase<SteamDaemonService>
     public SteamDaemonHub(
         SteamDaemonService daemonService,
         SessionService sessionService,
+        GuestBanCookie guestBanCookie,
         ILogger<SteamDaemonHub> logger)
-        : base(daemonService, sessionService, logger)
+        : base(daemonService, sessionService, guestBanCookie, logger)
     {
     }
 

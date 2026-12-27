@@ -1281,6 +1281,7 @@ test('a hub connect that finishes after the page left stops its socket and is ne
     InfiniteBackoffRetryPolicy: class {},
     LogLevel: { Information: 1 },
     SIGNALR_BASE: '/hubs',
+    hubConnectionOptions: {},
     hubPath: '/steam-daemon',
     registerPrefillEventHandlers: () => undefined,
     applyRunProgress: () => undefined,

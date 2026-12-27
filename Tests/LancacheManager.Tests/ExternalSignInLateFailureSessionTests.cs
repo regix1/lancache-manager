@@ -4,6 +4,7 @@ using System.Text;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Models;
 using LancacheManager.Security;
+using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.OAuth;
 using Microsoft.AspNetCore.Authentication.OpenIdConnect;
 using Microsoft.EntityFrameworkCore;
@@ -92,8 +93,16 @@ public sealed class ExternalSignInLateFailureSessionTests : IDisposable
             var access = new AccessService(state, new ConfigurationBuilder().Build(), database.Factory);
             var loginId = AccessService.LoginId(kind);
             await using var app = new ServiceCollection().BuildServiceProvider();
+            // Sign-in is off, so this setup needs no main administrator beside the member's account.
+            state.UpdateAccess(settings =>
+            {
+                settings.Mode = AccountMode.Unauthenticated;
+                settings.SetupVersion = AccessSettings.RequiredSetupVersion;
+            });
             access.Apply(ExternalSignInDatabaseOutageTests.SetupRequest(kind, clientId: $"{kind}-client"), null);
             var pending = Assert.IsType<OidcSettings>(access.GetLoginSettings(loginId, setup: true));
+            AuthenticationProperties transaction = ExternalSignInDatabaseOutageTests.Transaction(loginId, pending.Revision, setup: true);
+            transaction.Items["access_sign_in_off"] = "true";
 
             // A member's password session, which the single sign-on mode this setup saves refuses.
             var member = new UserAccount { Id = Guid.NewGuid(), Username = "member", Role = SessionType.User, CreatedAtUtc = DateTime.UtcNow };
@@ -131,7 +140,7 @@ public sealed class ExternalSignInLateFailureSessionTests : IDisposable
                 reading: _ => false);
             var (callback, thrown) = await ExternalSignInDatabaseOutageTests.CallbackCatchingAsync(kind, access,
                 ExternalSignInLateCleanupFailurePageTests.SignIns(access, ExternalSignInLateCleanupFailurePageTests.Failing(database, refusal), state, notifications),
-                ExternalSignInDatabaseOutageTests.Transaction(loginId, pending.Revision, setup: true), app, cookie: null, oauth, oidc);
+                transaction, app, cookie: null, oauth, oidc);
 
             await using var check = await database.Factory.CreateDbContextAsync();
             var owner = await check.UserAccounts.AsNoTracking().SingleOrDefaultAsync(account => account.IsMainAdmin);

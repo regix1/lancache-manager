@@ -102,6 +102,7 @@ public sealed class GuestOwnRateSaveLockTests
         var announcement = Assert.Single(
             recorded.Events,
             captured => captured.EventName == SignalREvents.UserPreferencesUpdated);
+        Assert.Equal(nameof(ISignalRNotificationService.NotifySessionAsync), announcement.Method);
         var sent = JsonSerializer.SerializeToElement(announcement.Payload, _wire);
         Assert.Equal(sessionId, sent.GetProperty("sessionId").GetGuid());
         var announced = sent.GetProperty("preferences");

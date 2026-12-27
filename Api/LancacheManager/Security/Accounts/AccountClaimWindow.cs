@@ -119,6 +119,12 @@ public class AccountClaimWindow : IHostedService
     }
 
     /// <summary>
+    /// Ends an offered recovery and leaves the hour for the first account as it is. A new API key calls it, because
+    /// the recovery was opened with the old one.
+    /// </summary>
+    public void CloseRecovery() => _recoveryRequested = false;
+
+    /// <summary>
     /// Starts a new hour from now. First-admin creation checks this window, not whether the table is
     /// empty, so a wipe on a long-running process would otherwise leave the owner on that screen
     /// with every submit refused until they restart.

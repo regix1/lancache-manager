@@ -1,6 +1,7 @@
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Hubs;
 using LancacheManager.Models;
+using LancacheManager.Infrastructure.Filters;
 using LancacheManager.Infrastructure.Services;
 using LancacheManager.Core.Services.SteamKit2;
 using Microsoft.AspNetCore.Authorization;
@@ -40,9 +41,18 @@ public class SteamApiKeysController : ControllerBase
     /// </remarks>
     [HttpGet("status")]
     [ProducesResponseType(typeof(SteamApiStatusResponse), StatusCodes.Status200OK)]
-    public async Task<ActionResult<SteamApiStatusResponse>> GetStatusAsync(
-        [FromQuery] bool forceRefresh = false,
-        CancellationToken cancellationToken = default)
+    public Task<ActionResult<SteamApiStatusResponse>> GetStatusAsync(CancellationToken cancellationToken = default)
+        => ReadStatusAsync(forceRefresh: false, cancellationToken);
+
+    /// <summary>
+    /// Asks Steam again whether the Web API answers, and returns the new status.
+    /// </summary>
+    [HttpPost("status/refresh")]
+    [ProducesResponseType(typeof(SteamApiStatusResponse), StatusCodes.Status200OK)]
+    public Task<ActionResult<SteamApiStatusResponse>> RefreshStatusAsync(CancellationToken cancellationToken = default)
+        => ReadStatusAsync(forceRefresh: true, cancellationToken);
+
+    private async Task<ActionResult<SteamApiStatusResponse>> ReadStatusAsync(bool forceRefresh, CancellationToken cancellationToken)
     {
         IntegrationCaller caller = await IntegrationLease.ResolveCallerAsync(HttpContext);
         SteamWebApiService.ApiStatus status = await _steamWebApiService.GetApiStatusAsync(forceRefresh, cancellationToken);
@@ -115,6 +125,12 @@ public class SteamApiKeysController : ControllerBase
                 Message = "Steam refused this Steam Web API key. Check it at https://steamcommunity.com/dev/apikey",
                 StageKey = "errors.steam.apiKeyInvalid"
             });
+        }
+
+        // The session can have ended while Steam answered.
+        if (!await LiveSessionFilter.IsLiveAsync(HttpContext))
+        {
+            return Challenge();
         }
 
         // Save the key

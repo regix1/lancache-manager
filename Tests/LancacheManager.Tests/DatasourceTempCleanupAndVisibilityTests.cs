@@ -151,6 +151,7 @@ public sealed class DatasourceTempCleanupAndVisibilityTests
         {
             Id = daemonSessionId,
             UserId = secondarySignIn.Id,
+            IsPersistent = true,
             Status = DaemonSessionStatus.Active,
             CreatedAt = DateTime.UtcNow,
             ExpiresAt = DateTime.UtcNow.AddHours(1)

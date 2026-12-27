@@ -1,4 +1,5 @@
 using System.Reflection;
+using LancacheManager.Core.Interfaces;
 using LancacheManager.Infrastructure.Data;
 using LancacheManager.Models;
 using LancacheManager.Security;
@@ -171,7 +172,7 @@ public sealed class ApiKeySessionTests : IDisposable
             _apiKeyService,
             NullLogger<SessionService>.Instance,
             StateTestMethods.CreateStateService(_root),
-            signalR: null!,
+            DispatchProxy.Create<ISignalRNotificationService, NullReturningProxy>(),
             _configuration);
 
     /// <summary>

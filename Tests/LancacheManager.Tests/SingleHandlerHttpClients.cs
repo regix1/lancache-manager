@@ -14,7 +14,12 @@ internal sealed class SingleHandlerHttpClients : IHttpClientFactory
         _handler = handler;
     }
 
-    public HttpClient CreateClient(string name) => new(_handler, disposeHandler: false);
+    public HttpClient CreateClient(string name)
+    {
+        // Only a running banner pass asks for this client.
+        if (name == "SteamImages") GameImageFetchFollowUpPassTests.MarkLastLineAhead();
+        return new HttpClient(_handler, disposeHandler: false);
+    }
 }
 
 /// <summary>

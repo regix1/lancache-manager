@@ -4,7 +4,7 @@ import test from 'node:test';
 import typescript from 'typescript';
 import { createRedrawingComponent, redrawingReactUrl } from './redrawing-react.mjs';
 import { reply } from './sign-out-auth-service.mjs';
-import { moduleUrl } from './transpile-module.mjs';
+import { hubConnectionUrl, moduleUrl } from './transpile-module.mjs';
 
 /**
  * Two windows of one browser share one session cookie. When a sign-in in window B ends the session
@@ -54,6 +54,7 @@ const pump = async (turns = 12) => {
 /** Modules that stand in for the browser edge, keyed by the source path they replace. */
 const sourceStubs = (windowId) => ({
   i18n: moduleUrl(`export default { t: (key) => key, language: 'en', on: () => undefined };`),
+  'services/hubConnection': hubConnectionUrl,
   'contexts/useMockMode': moduleUrl(
     `export const useMockMode = () => ({ mockMode: false, setMockMode: () => undefined });`
   ),

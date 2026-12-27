@@ -1,6 +1,7 @@
 using LancacheManager.Core.Services;
 using LancacheManager.Core.Services.SteamPrefill;
 using LancacheManager.Core.Interfaces;
+using LancacheManager.Infrastructure.Filters;
 using LancacheManager.Infrastructure.Services.ScheduledPrefill;
 using LancacheManager.Infrastructure.Services;
 using LancacheManager.Infrastructure.Utilities;
@@ -179,13 +180,14 @@ public class PersistentPrefillController : ControllerBase
     /// <c>GET {service}/sessions/{id}/games</c> route: that route enforces
     /// <c>ValidateSessionOwnership</c> (session.UserId == caller), which always 403s for persistent
     /// system-owned sessions whose owner is the derived system user, not the admin's session id.
-    /// Bypassing ownership is safe here because the endpoint is <c>[Authorize(Policy = "AccountHolder")]</c>
+    /// Bypassing ownership is safe here because the endpoint is <c>[Authorize(Roles = "admin")]</c>
     /// and is hard-restricted to sessions whose <see cref="DaemonSession.IsPersistent"/> is true.
     /// Reuses the exact same daemon method the user route calls
     /// (<see cref="PrefillDaemonServiceBase.GetOwnedGamesAsync(string, CancellationToken)"/>) so there
     /// is no game-list duplication.
     /// </remarks>
     [HttpGet("games")]
+    [Authorize(Roles = "admin")]
     [ProducesResponseType(typeof(PersistentPrefillGamesDto), StatusCodes.Status200OK)]
     public async Task<ActionResult<PersistentPrefillGamesDto>> GetGamesAsync(
         [FromQuery] PrefillPlatform service,
@@ -418,6 +420,7 @@ public class PersistentPrefillController : ControllerBase
     }
 
     [HttpGet("runs")]
+    [Authorize(Roles = "admin")]
     public ActionResult<IReadOnlyList<DaemonRunStatus>> GetRuns(
         [FromQuery] PrefillPlatform service, [FromQuery] string? sessionId = null)
     {
@@ -427,6 +430,7 @@ public class PersistentPrefillController : ControllerBase
     }
 
     [HttpGet("runs/{runId:guid}/failed-games")]
+    [Authorize(Roles = "admin")]
     [ProducesResponseType(typeof(IReadOnlyList<PrefillRunFailedGame>), StatusCodes.Status200OK)]
     public async Task<ActionResult<IReadOnlyList<PrefillRunFailedGame>>> GetRunFailedGamesAsync(
         Guid runId, [FromQuery] PrefillPlatform service, CancellationToken cancellationToken)
@@ -766,6 +770,7 @@ public class PersistentPrefillController : ControllerBase
     /// forget a login for a service with no running container at all.
     /// </remarks>
     [HttpPost("clear-logins")]
+    [MainAdminOnly]
     [ProducesResponseType(typeof(ClearPersistentLoginsResponseDto), StatusCodes.Status200OK)]
     public async Task<ActionResult<ClearPersistentLoginsResponseDto>> ClearLoginsAsync()
     {

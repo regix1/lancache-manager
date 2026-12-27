@@ -59,7 +59,12 @@ public sealed class AccessController : ControllerBase
         {
             return Unauthorized(ApiResponse.Error("A valid API key is required"));
         }
+        if (await ClaimWindowRefusalAsync() is { } refused)
+        {
+            return refused;
+        }
 
+        bool signInWasOff = !_accessService.IsAuthenticationEnabled();
         var session = HttpContext.GetUserSession();
         var recovery = request.Recovery
             && _accessService.AllowsKeyRecovery()
@@ -68,10 +73,12 @@ public sealed class AccessController : ControllerBase
         // for the switch to unauthenticated access, and an account left from an earlier mode with no main
         // admin would otherwise block the wipe for good. The confirm with the count still gates the delete.
         var wipeWithSignInOff = request.Mode == AccountMode.Unauthenticated && !_accessService.IsAuthenticationEnabled();
+        // The session was read before the body arrived, and the owner can have ended it since.
         if (!recovery
             && !wipeWithSignInOff
             && await _accessService.RequiresMainAdminAsync()
-            && !await _accessService.IsMainAdminAsync(session))
+            && (!await _accessService.IsMainAdminAsync(session)
+                || (_sessionService is not null && await _sessionService.GetLiveSessionAsync(session!.Id) is null)))
         {
             return StatusCode(StatusCodes.Status403Forbidden, ApiResponse.Error("The main administrator must authorize this change"));
         }
@@ -108,11 +115,21 @@ public sealed class AccessController : ControllerBase
             }
             if (accountIds.Count > 0)
             {
+                // Deleted accounts cannot be put back, so a key replaced since the check above is seen here.
+                if (!_apiKeyService.ValidateApiKey(request.ApiKey))
+                {
+                    return Unauthorized(ApiResponse.Error("A valid API key is required"));
+                }
                 sessionsKept = (await _accessService.DeleteEveryAccountAsync(session?.AccountId, session?.Id, HttpContext.RequestServices)).SessionsKept;
             }
         }
 
-        var response = _accessService.Apply(request, session?.AccountId);
+        // Asked inside the save, so a key replaced since the check above changes nothing.
+        if (_accessService.Apply(request, session?.AccountId, () => _apiKeyService.ValidateApiKey(request.ApiKey))
+            is not { } response)
+        {
+            return Unauthorized(ApiResponse.Error("A valid API key is required"));
+        }
         // An account that a sign-in or a create saved between the delete and the mode save still exists. Every
         // account write reads the mode again after it saves and takes itself back once sign-in reads off, so a
         // write this load misses is one that saw sign-in off.
@@ -157,8 +174,10 @@ public sealed class AccessController : ControllerBase
             await _sessionService.EndSessionsTheModeRefusesAsync(_accessService, HttpContext.RequestServices, session?.Id);
         }
         // Sign-in back on with no account: the first-admin wizard comes next, and the hour it may create the
-        // account in has usually passed since the start or since the accounts were deleted.
+        // account in has usually passed since the start or since the accounts were deleted. Any other save leaves
+        // the hour as it is, or the key alone could open it again at any time.
         if (!response.RequiresLoginTest
+            && signInWasOff
             && _accessService.IsAuthenticationEnabled()
             && !await _accessService.RequiresMainAdminAsync())
         {
@@ -213,11 +232,17 @@ public sealed class AccessController : ControllerBase
             return Conflict(ApiResponse.Error("Login service settings are not available"));
         }
 
+        string? shownKeyHash = null;
         if (request.Setup)
         {
             if (!_apiKeyService.ValidateApiKey(request.ApiKey))
             {
                 return Unauthorized(ApiResponse.Error("A valid pending login setup and API key are required"));
+            }
+            shownKeyHash = ApiKeyService.HashOf(request.ApiKey);
+            if (await ClaimWindowRefusalAsync() is { } refused)
+            {
+                return refused;
             }
 
             var recovery = request.Recovery
@@ -243,10 +268,13 @@ public sealed class AccessController : ControllerBase
 
             var keyRequired = _accessService.RequiresApiKeyForOidc()
                 || (ownerSignIn && _accessService.RequiresApiKeyForPassword());
-            if (keyRequired
-                && !_apiKeyService.ValidateApiKey(request.ApiKey))
+            if (keyRequired)
             {
-                return Unauthorized(ApiResponse.Error("A valid API key is required"));
+                if (!_apiKeyService.ValidateApiKey(request.ApiKey))
+                {
+                    return Unauthorized(ApiResponse.Error("A valid API key is required"));
+                }
+                shownKeyHash = ApiKeyService.HashOf(request.ApiKey);
             }
         }
 
@@ -269,7 +297,7 @@ public sealed class AccessController : ControllerBase
 
         var scheme = AccessService.GetScheme(settings.Kind, request.Setup);
         ClearOptions(scheme);
-        var token = _challenges.Create(settings.Revision, request.Setup, request.Owner, settings.Id);
+        string token = _challenges.Create(settings.Revision, request.Setup, request.Owner, settings.Id, shownKeyHash);
         if (request.Setup
             && request.Recovery
             && _accessService.AllowsKeyRecovery()
@@ -292,7 +320,10 @@ public sealed class AccessController : ControllerBase
         var settings = challenge is null
             ? null
             : _accessService.GetLoginSettings(challenge.LoginId, challenge.Setup);
-        if (challenge is null || settings is null || settings.Revision != challenge.Revision)
+        if (challenge is null
+            || settings is null
+            || settings.Revision != challenge.Revision
+            || !_apiKeyService.IsCurrentKey(challenge.ShownKeyHash))
         {
             return BadRequest(ApiResponse.Error("OIDC sign-in request expired"));
         }
@@ -310,6 +341,10 @@ public sealed class AccessController : ControllerBase
         // A setup that started with sign-in off is the only sign-in that may finish while sign-in is off.
         properties.Items["access_sign_in_off"] = _accessService.IsAuthenticationEnabled() ? "false" : "true";
         properties.Items["login_id"] = challenge.LoginId;
+        if (challenge.ShownKeyHash is not null)
+        {
+            properties.Items[ExternalSignInService.ShownKeyItem] = challenge.ShownKeyHash;
+        }
         return Challenge(properties, AccessService.GetScheme(settings.Kind, challenge.Setup));
     }
 
@@ -349,7 +384,32 @@ public sealed class AccessController : ControllerBase
         ClearOptions();
         await HttpContext.RequestServices.GetRequiredService<ISignalRNotificationService>()
             .NotifyAllAsync(SignalREvents.SignInConnectionsChanged);
+        // The people of the removed service can no longer sign in. While the access step waits for a mode there is
+        // none to judge the sessions by; saving the mode ends them.
+        if (_accessService.IsAuthenticationEnabled()
+            && !_accessService.IsSetupRequired()
+            && _sessionService is not null)
+        {
+            await _sessionService.EndSessionsTheModeRefusesAsync(
+                _accessService, HttpContext.RequestServices, HttpContext.GetUserSession()?.Id);
+        }
         return NoContent();
+    }
+
+    /// <summary>
+    /// The refusal for an installation that has sign-in on and no account once the hour for making the first one
+    /// is over, or null. Until then the API key alone sets it up; afterwards a restart opens the hour again.
+    /// </summary>
+    private async Task<ObjectResult?> ClaimWindowRefusalAsync()
+    {
+        if (_claimWindow.IsOpen
+            || !_accessService.IsAuthenticationEnabled()
+            || await _accessService.RequiresMainAdminAsync())
+        {
+            return null;
+        }
+
+        return StatusCode(StatusCodes.Status403Forbidden, AccountSetupRefusalResponse.AfterClaimWindow());
     }
 
     private void ClearOptions(string? scheme = null)

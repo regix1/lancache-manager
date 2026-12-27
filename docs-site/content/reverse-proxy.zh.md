@@ -8,7 +8,7 @@
 
 | 变量 | 何时设置 | 作用 |
 |---|---|---|
-| `Security__KnownProxyNetworks` | 始终设置，除非代理从环回地址连接。填写代理所在网络的 CIDR，例如 Docker 桥接网络使用 `172.16.0.0/12`。 | LANCache Manager 会信任代理转发的请求头。客户端 IP 正确，登录速率限制按每个客户端单独计数，通过 HTTPS 到达的请求会得到 `Secure` Cookie。 |
+| `Security__KnownProxyNetworks` | 始终设置，除非 LANCache Manager 不在容器中运行，并且与代理在同一台机器上。填写 LANCache Manager 所看到的代理的单个地址，例如 `172.18.0.5/32`。获取方法见[确定代理的地址](#proxy-address)。 | LANCache Manager 会信任代理转发的请求头。客户端 IP 正确，登录速率限制按每个客户端单独计数，通过 HTTPS 到达的请求会得到 `Secure` Cookie。 |
 | `Security__ForceSecureCookies=true` | 仅当所有用户都通过 HTTPS 打开 LANCache Manager 时。 | 每个 Cookie 都标记为 `Secure`，每个请求都被视为 HTTPS，即使代理不在 `Security__KnownProxyNetworks` 中也是如此。 |
 
 !!! warning "`Security__ForceSecureCookies=true` 会阻止通过纯 HTTP 登录"
@@ -18,6 +18,39 @@
     如果已无法登录，请通过 HTTPS 地址打开 LANCache Manager，或把该变量改回 `false` 并重新创建容器。
 
 代理还必须传递原始的 `Host` 请求头，下面两份配置都已包含。单点登录的回调 URL 基于它生成。
+
+### 确定代理的地址 { #proxy-address }
+
+任何从 `Security__KnownProxyNetworks` 中的地址连接的程序，都可以冒充任意客户端。不要填写整个 Docker 地址段（例如 `172.16.0.0/12`），因为其他所有容器的地址都在其中。
+
+**代理直接运行在 Docker 主机上**
+
+LANCache Manager 看到的代理地址是其 Docker 网络的网关地址，而不是 `127.0.0.1`。
+
+1. 显示网关地址：
+
+    ```bash
+    docker inspect -f '{{range .NetworkSettings.Networks}}{{println .Gateway}}{{end}}' lancache-manager
+    ```
+
+2. 填写该地址并加上 `/32`，例如 `Security__KnownProxyNetworks=172.18.0.1/32`。
+3. 对外映射端口的其他客户端也可能从同一个网关地址到达 LANCache Manager。请只在主机的环回地址上映射端口，这样只有代理能访问它。此后将无法再从本地网络直接访问（例如 `http://<主机>:8080`）：
+
+    ```yaml
+    ports:
+      - "127.0.0.1:8080:80"
+    ```
+
+**代理运行在容器中**
+
+从下面两种做法中选一种：
+
+- **固定地址（推荐）。** 在代理与 LANCache Manager 共用的 Docker 网络中，用 `ipv4_address` 为代理指定固定地址，并填写该地址加 `/32`，例如 `Security__KnownProxyNetworks=172.18.0.5/32`。用户仍可从本地网络直接打开 LANCache Manager。
+- **单独的网络，且不开放端口。** 让代理和 LANCache Manager 单独使用一个 Docker 网络，并填写该网络的子网。该子网也包含网关地址，而开放端口的其他客户端可能从网关地址到达。请从 LANCache Manager 中删除 `ports:`，或像上面那样把端口绑定到 `127.0.0.1`。此后将无法再从本地网络直接访问。
+
+**代理运行在另一台机器上**
+
+填写该机器的地址并加上 `/32`。
 
 ### 单一来源（推荐）
 

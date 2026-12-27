@@ -8,7 +8,8 @@ namespace LancacheManager.Infrastructure.Filters;
 /// <summary>
 /// Tracks every browser hub connection by its authenticated session and rechecks the special shared
 /// management session before each invocation. A saved secure mode can therefore close all browsers
-/// that shared anonymous management access without disturbing account-backed connections.
+/// that shared anonymous management access without disturbing account-backed connections. A guest whose
+/// time is over is refused the same way.
 /// </summary>
 public sealed class SessionHubFilter : IHubFilter
 {
@@ -87,7 +88,11 @@ public sealed class SessionHubFilter : IHubFilter
                     session.Id,
                     ConnectionTrackingService.GetAuthSequence(invocationContext.Context.Items))
                 || session is { SessionType: SessionType.Admin, AccountId: null }
-                    && !_sessions.CanManage(session)))
+                    && !_sessions.CanManage(session)
+                // The session is the one of the handshake. Once a guest's time in it is over, the stored one answers.
+                || session.SessionType == SessionType.Guest
+                    && session.ExpiresAtUtc <= DateTime.UtcNow
+                    && await _sessions.GetLiveSessionAsync(session.Id) is null))
         {
             _logger.LogWarning(
                 "SignalR invocation rejected after its session ended: ConnectionId={ConnectionId}",

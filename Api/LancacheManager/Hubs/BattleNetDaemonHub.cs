@@ -13,8 +13,9 @@ public class BattleNetDaemonHub : PrefillDaemonHubBase<BattleNetDaemonService>
     public BattleNetDaemonHub(
         BattleNetDaemonService daemonService,
         SessionService sessionService,
+        GuestBanCookie guestBanCookie,
         ILogger<BattleNetDaemonHub> logger)
-        : base(daemonService, sessionService, logger)
+        : base(daemonService, sessionService, guestBanCookie, logger)
     {
     }
 

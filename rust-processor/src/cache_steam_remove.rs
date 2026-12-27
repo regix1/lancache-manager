@@ -138,6 +138,7 @@ async fn get_game_urls_from_db(
     pool: &PgPool,
     steam_app_id: u32,
     safe_depot_ids: &HashSet<u32>,
+    datasource: &str,
 ) -> Result<(
     HashMap<String, (String, i64, HashSet<u32>)>,
     HashMap<String, Vec<String>>,
@@ -162,7 +163,8 @@ async fn get_game_urls_from_db(
     // purge protects, so the two halves of the cross-game guard would disagree. Both NOT IN clauses
     // below keep cache-file scope == log-purge scope. (Query 3 below, the Downloads-FK path, remains
     // fully AppId-scoped and is the correct delisted-app/Aion route — it returns this game's OWN
-    // urls and is intentionally NOT narrowed by the shared-depot filter.)
+    // urls and is intentionally NOT narrowed by the shared-depot filter. It leaves out the single
+    // URLs another download still holds.)
     //
     // That exclusion is applied as the caller's already-computed safe set rather than as two NOT IN
     // subqueries. The subqueries read every mapping and every download belonging to any other app,
@@ -227,6 +229,10 @@ async fn get_game_urls_from_db(
     // Mirrors GameCacheDetectionService.ResolveUnknownGamesInCacheAsync (C# line 1033/1086).
     // Uses Option A (DownloadId FK) - no .sqlx offline cache present, DownloadId FK is populated
     // by the log processor for all ingest paths; runtime sqlx::query() used throughout this crate.
+    //
+    // Steam can give a depot to another game after this one downloaded it. A request whose cache file
+    // another download in the swept datasource uses is left out, so the file stays; in a depot only
+    // this game has, Query 1 has already returned its URLs.
     let downloads_fk_rows = sqlx::query(
         "SELECT DISTINCT le.\"Service\", le.\"Url\", le.\"DepotId\", le.\"BytesServed\", le.\"HttpRange\"
          FROM \"LogEntries\" le
@@ -236,10 +242,22 @@ async fn get_game_urls_from_db(
     .bind(steam_app_id as i64)
     .fetch_all(pool)
     .await?;
+    let shared = removal_core::shared_with_other_downloads(
+        pool,
+        "LOWER(le2.\"Service\") = ANY($1) AND d2.\"SteamAppId\"::text IS DISTINCT FROM $2",
+        None,
+        &steam_app_id.to_string(),
+        datasource,
+        &downloads_fk_rows,
+    )
+    .await?;
 
     for row in downloads_fk_rows {
         let service: String = row.get("Service");
         let url: String = row.get("Url");
+        if shared.holds(&service, &url) {
+            continue;
+        }
         let depot_id_opt: Option<i64> = row.get("DepotId");
         let bytes_served: i64 = row.get("BytesServed");
         let http_range: Option<String> = row.get("HttpRange");
@@ -482,7 +500,7 @@ async fn main() -> Result<()> {
 
     // Query database directly for URLs - much faster than scanning logs!
     removal_core::write_progress(&progress_path, &reporter, "querying_database", "signalr.gameRemove.db.collectingUrls", json!({}), 8.0, 0, 0)?;
-    let (url_data, logged_ranges) = get_game_urls_from_db(&pool, steam_app_id, &safe_depot_ids).await?;
+    let (url_data, logged_ranges) = get_game_urls_from_db(&pool, steam_app_id, &safe_depot_ids, &args.datasource).await?;
     let key_index = args
         .key_index
         .as_deref()
@@ -495,9 +513,9 @@ async fn main() -> Result<()> {
     if args.count_only {
         // The same (service, bytes) projection the delete phase feeds to the shared tail; cache
         // paths are purely (service, url), and the depot set plays no part in either.
-        let url_data_for_count: HashMap<String, (String, i64)> = url_data
+        let url_data_for_count: HashMap<(String, String), i64> = url_data
             .iter()
-            .map(|(url, (service, bytes, _depots))| (url.clone(), (service.clone(), *bytes)))
+            .map(|(url, (service, bytes, _depots))| ((service.clone(), url.clone()), *bytes))
             .collect();
         let collection_progress = removal_core::CollectionProgress {
             progress_path: &progress_path,
@@ -568,9 +586,9 @@ async fn main() -> Result<()> {
         // (service, bytes) view of its (service, bytes, depots) map and uses the Steam
         // cadence (percent-advance OR every 8th probe). The depot set rides along in the
         // report below; cache-file deletion is purely (service, url) based.
-        let url_data_for_delete: HashMap<String, (String, i64)> = url_data
+        let url_data_for_delete: HashMap<(String, String), i64> = url_data
             .iter()
-            .map(|(url, (service, bytes, _depots))| (url.clone(), (service.clone(), *bytes)))
+            .map(|(url, (service, bytes, _depots))| ((service.clone(), url.clone()), *bytes))
             .collect();
         cache_repair::prepare_receipt(&cache_dir, args.operation_id.as_deref())?;
         let outcome = removal_core::remove_cache_files(
@@ -667,7 +685,7 @@ async fn main() -> Result<()> {
     }
 
     // A URL a download logged during the sweep requested keeps its lines for that download.
-    let kept_urls = late_holders()?;
+    let kept_urls: HashSet<String> = late_holders()?.into_iter().map(|(_, url)| url).collect();
     let report = RemovalReport {
         steam_app_id,
         game_name: game_name.clone(),
@@ -874,7 +892,8 @@ mod tests {
                 "Url" text NOT NULL,
                 "DepotId" bigint,
                 "BytesServed" bigint NOT NULL,
-                "HttpRange" text
+                "HttpRange" text,
+                "Datasource" text NOT NULL DEFAULT 'default'
             );
             INSERT INTO "SteamDepotMappings" ("AppId", "DepotId") VALUES (440, 441);
             INSERT INTO "Downloads" ("Id", "SteamAppId") VALUES (1, 440), (2, 373680);
@@ -892,9 +911,10 @@ mod tests {
 
         // Mapped-depot query collects HttpRange.
         let safe_depots = set(&[441]);
-        let (mapped_urls, mapped_ranges) = get_game_urls_from_db(&pool, 440, &safe_depots)
-            .await
-            .expect("query mapped steam urls");
+        let (mapped_urls, mapped_ranges) =
+            get_game_urls_from_db(&pool, 440, &safe_depots, "default")
+                .await
+                .expect("query mapped steam urls");
         assert!(mapped_urls.contains_key("/depot/441/chunk/mapped"));
         assert_eq!(
             mapped_ranges.get("/depot/441/chunk/mapped"),
@@ -904,7 +924,7 @@ mod tests {
         // Delisted app (no SteamDepotMappings row, reached only via Downloads-FK query) gets its
         // logged range collected and probed by Fast mode behind a 9+ slice gap.
         let (delisted_urls, delisted_ranges) =
-            get_game_urls_from_db(&pool, 373680, &HashSet::new())
+            get_game_urls_from_db(&pool, 373680, &HashSet::new(), "default")
                 .await
                 .expect("query delisted steam urls");
         assert!(delisted_urls.contains_key("/depot/373681/chunk/delisted"));
@@ -922,9 +942,9 @@ mod tests {
         fs::create_dir_all(slice_12_path.parent().unwrap()).unwrap();
         fs::write(&slice_12_path, format!("KEY: {slice_12_key}\nbody")).unwrap();
 
-        let urls_for_collect: HashMap<String, (String, i64)> = delisted_urls
+        let urls_for_collect: HashMap<(String, String), i64> = delisted_urls
             .iter()
-            .map(|(url, (service, bytes, _))| (url.clone(), (service.clone(), *bytes)))
+            .map(|(url, (service, bytes, _))| ((service.clone(), url.clone()), *bytes))
             .collect();
         let collected = removal_core::collect_cache_digests(
             &root,

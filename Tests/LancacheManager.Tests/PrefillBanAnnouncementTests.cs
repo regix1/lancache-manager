@@ -26,6 +26,7 @@ public sealed class PrefillBanAnnouncementTests
             Id = Guid.NewGuid(),
             SessionType = SessionType.Admin
         };
+        controller.HttpContext.RequestServices = new DaemonLookup();
 
         ActionResult<BannedPrefillUserDto> answer = await controller.BanByUsernameAsync(
             new BanByUsernameRequest { Username = "banned-player" });
@@ -59,6 +60,7 @@ public sealed class PrefillBanAnnouncementTests
             Id = Guid.NewGuid(),
             SessionType = SessionType.Admin
         };
+        controller.HttpContext.RequestServices = new DaemonLookup();
 
         ActionResult<BannedPrefillUserDto> answer = await controller.BanByUsernameAsync(
             new BanByUsernameRequest { Username = "banned-player" });

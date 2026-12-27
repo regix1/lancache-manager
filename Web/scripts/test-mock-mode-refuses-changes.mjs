@@ -7,9 +7,8 @@ import { declaredValue, loadApi, make } from './transpile-module.mjs';
 
 /**
  * While demo mode is on, `ApiService.getFetchOptions` refuses every request that changes something
- * on the server, and every read whose caller marks it with `startsWork`. A plain read is still sent.
- * The Steam Web API box shows both kinds: its first read is plain, its Refresh and Retry force a
- * check on the server.
+ * on the server. A read is still sent. The Steam Web API box shows both kinds: its first request is a
+ * read, its Refresh and Retry post a check to the server.
  */
 
 const STEAM_CARD = 'src/components/features/management/steam/SteamWebApiStatus.tsx';
@@ -18,12 +17,9 @@ const IMPORT_FORM = 'src/components/features/management/data/DatabaseImportForm.
 const NOTIFICATIONS = 'src/components/common/UniversalNotificationBar.tsx';
 const REFUSED = /management\.sections\.settings\.mockModeActive/;
 
-test('demo mode refuses a change and a read that starts work, and lets a plain read through', async () => {
+test('demo mode refuses a change and lets a read through', async () => {
   const api = await loadApi('mock-mode-refuses');
-  const requests = [
-    ...['POST', 'put', 'PATCH', 'DELETE'].map((method) => ({ method })),
-    { startsWork: true }
-  ];
+  const requests = ['POST', 'put', 'PATCH', 'DELETE'].map((method) => ({ method }));
   for (const request of requests) assert.doesNotThrow(() => api.getFetchOptions(request));
 
   api.mockMode = true;
@@ -31,7 +27,6 @@ test('demo mode refuses a change and a read that starts work, and lets a plain r
     assert.throws(() => api.getFetchOptions(request), REFUSED, JSON.stringify(request));
   }
   assert.doesNotThrow(() => api.getFetchOptions());
-  assert.doesNotThrow(() => api.getFetchOptions({ startsWork: false }));
   const sent = api.getFetchOptions({ method: 'POST', allowedInMockMode: true });
   assert.equal(sent.method, 'POST');
   assert.equal('allowedInMockMode' in sent, false, 'the mark itself went into the fetch options');
@@ -41,8 +36,9 @@ test('the Steam Web API status is read in demo mode, and a forced check is not s
   const api = await loadApi('mock-mode-steam-status');
   const shippedFetch = globalThis.fetch;
   const sent = [];
-  globalThis.fetch = async (url) => {
-    sent.push(url);
+  globalThis.fetch = async (url, { method = 'GET', signal }) => {
+    sent.push(`${method} ${url}`);
+    assert.equal(signal ?? null, null, 'a check that can take longer than a save has a time limit');
     return new Response(JSON.stringify({ message: 'down' }), { status: 500 });
   };
   try {
@@ -69,7 +65,7 @@ test('the Steam Web API status is read in demo mode, and a forced check is not s
       draw(useStatus);
       await turns(4);
       const read = draw(useStatus);
-      assert.deepEqual(sent, ['/api/steam-api-keys/status?forceRefresh=false']);
+      assert.deepEqual(sent, ['GET /api/steam-api-keys/status']);
       assert.equal(read.error, 'down');
 
       await read.refresh();
@@ -77,7 +73,7 @@ test('the Steam Web API status is read in demo mode, and a forced check is not s
 
       api.mockMode = false;
       await draw(useStatus).refresh();
-      assert.equal(sent[1], '/api/steam-api-keys/status?forceRefresh=true');
+      assert.equal(sent[1], 'POST /api/steam-api-keys/status/refresh');
     });
   } finally {
     globalThis.fetch = shippedFetch;

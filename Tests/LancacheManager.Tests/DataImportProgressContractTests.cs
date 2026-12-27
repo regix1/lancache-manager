@@ -103,7 +103,8 @@ public class DataImportProgressContractTests
         var controller = new DataMigrationController(NullLogger<DataMigrationController>.Instance,
             notifications, tracker, queue,
             new ConfigurationBuilder().AddInMemoryCollection(settings).Build(),
-            OperationConflictTestServices.Create(tracker, NullLogger<OperationConflictChecker>.Instance), null!);
+            OperationConflictTestServices.Create(tracker, NullLogger<OperationConflictChecker>.Instance), null!)
+        { ControllerContext = StateTestMethods.RequestWithSignInOff() };
 
         await controller.ImportLancacheManagerAsync(HistoryImportStoredRowsTests.RequestFor(source));
 
@@ -153,7 +154,8 @@ public class DataImportProgressContractTests
         var controller = new DataMigrationController(NullLogger<DataMigrationController>.Instance,
             notifications, tracker, queue,
             new ConfigurationBuilder().AddInMemoryCollection(settings).Build(),
-            OperationConflictTestServices.Create(tracker, NullLogger<OperationConflictChecker>.Instance), null!);
+            OperationConflictTestServices.Create(tracker, NullLogger<OperationConflictChecker>.Instance), null!)
+        { ControllerContext = StateTestMethods.RequestWithSignInOff() };
 
         await controller.ImportLancacheManagerAsync(HistoryImportStoredRowsTests.RequestFor(source));
 

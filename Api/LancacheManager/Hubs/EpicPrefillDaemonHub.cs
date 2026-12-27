@@ -13,8 +13,9 @@ public class EpicPrefillDaemonHub : PrefillDaemonHubBase<EpicPrefillDaemonServic
     public EpicPrefillDaemonHub(
         EpicPrefillDaemonService daemonService,
         SessionService sessionService,
+        GuestBanCookie guestBanCookie,
         ILogger<EpicPrefillDaemonHub> logger)
-        : base(daemonService, sessionService, logger)
+        : base(daemonService, sessionService, guestBanCookie, logger)
     {
     }
 

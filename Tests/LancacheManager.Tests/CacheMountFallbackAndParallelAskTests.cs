@@ -138,6 +138,8 @@ public sealed class CacheMountFallbackAndParallelAskTests
             Assert.Equal(CacheMountNotAnswering, ended.FailureReason!.StageKey);
             Assert.Equal(cachePath, Assert.IsType<string>(ended.FailureReason.Context["path"]));
 
+            // The ending event goes out after the tracker shows the run as ended.
+            await harness.Notifications.WhenEventAsync(SignalREvents.CacheSizeScanComplete).WaitAsync(AnswerWindow);
             CacheSizeScanComplete complete = Assert.Single(
                 harness.Notifications.PayloadsFor<CacheSizeScanComplete>(SignalREvents.CacheSizeScanComplete));
             Assert.False(complete.Success);

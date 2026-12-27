@@ -13,8 +13,9 @@ public class RiotDaemonHub : PrefillDaemonHubBase<RiotDaemonService>
     public RiotDaemonHub(
         RiotDaemonService daemonService,
         SessionService sessionService,
+        GuestBanCookie guestBanCookie,
         ILogger<RiotDaemonHub> logger)
-        : base(daemonService, sessionService, logger)
+        : base(daemonService, sessionService, guestBanCookie, logger)
     {
     }
 

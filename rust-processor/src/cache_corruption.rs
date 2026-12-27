@@ -345,7 +345,6 @@ fn expected_paths_for_candidate(
         cache_dir,
         &candidate.service,
         raw_url,
-        normalized_uri,
         key_scheme,
         slice_sizes,
     )
@@ -374,7 +373,6 @@ fn expected_paths_for_candidate(
         cache_dir,
         &candidate.service,
         raw_url,
-        normalized_uri,
         cache_slice,
         key_scheme,
     );
@@ -436,7 +434,6 @@ fn validate_observation(
         cache_dir,
         &candidate.service,
         raw_url,
-        normalized_uri,
         key_scheme,
         slice_sizes,
     )
@@ -461,7 +458,6 @@ fn validate_observation(
         cache_dir,
         &candidate.service,
         raw_url,
-        normalized_uri,
         cache_slice,
         key_scheme,
     );
@@ -469,7 +465,6 @@ fn validate_observation(
         cache_dir,
         &candidate.service,
         &observation.raw_url,
-        &mapping.normalized_uri,
         cache_slice,
         key_scheme,
     );
@@ -2522,7 +2517,6 @@ mod tests {
         let mapped = cache_corruption_detector::repeated_miss_cache_paths(
             &cache_dir,
             "steam",
-            "/depot/1/chunk/abcdef",
             "/depot/1/chunk/abcdef",
             &CacheSliceKind::Ranged {
                 start: 0,

@@ -34,6 +34,8 @@ export interface UserAccountsState {
     editor: AccountEditor,
     unansweredCreates: UnansweredCreate<AccountEditor, string>[]
   ) => Promise<SaveResult<UserAccount, UserAccount>>;
+  /** Changes the password of the account the reader is signed in as. Throws the server's refusal. */
+  changeOwnPassword: (currentPassword: string, newPassword: string) => Promise<void>;
   /** Reports its own failure; a repeat call for an account whose request is out is ignored. */
   setAccountDisabled: (account: UserAccount, disabled: boolean) => void;
   /** Throws the server's refusal. */
@@ -261,6 +263,20 @@ export const useUserAccounts = (): UserAccountsState => {
     }
   };
 
+  const changeOwnPassword = async (currentPassword: string, newPassword: string): Promise<void> => {
+    const response = await fetch(
+      `${API_BASE}/auth/password`,
+      ApiService.getJsonFetchOptions(
+        { currentPassword, newPassword },
+        { method: 'POST', signal: AbortSignal.timeout(SAVE_TIMEOUT_MS) }
+      )
+    );
+    await ApiService.handleResponse(response);
+    // The answer holds no account, and the new password changed the fingerprint of the listed one.
+    accountsWriteRef.current += 1;
+    void loadAccounts(false);
+  };
+
   const setAccountDisabled = async (account: UserAccount, disabled: boolean): Promise<void> => {
     if (setDisabledInProgressRef.current.has(account.id)) {
       return;
@@ -317,6 +333,7 @@ export const useUserAccounts = (): UserAccountsState => {
     loaded,
     reload,
     saveAccount,
+    changeOwnPassword,
     setAccountDisabled: (account: UserAccount, disabled: boolean) =>
       void setAccountDisabled(account, disabled),
     deleteAccount,

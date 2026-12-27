@@ -15,6 +15,9 @@ namespace LancacheManager.Core.Services;
 /// gets an individual create-time report, so without this pass the registry would never learn it exists
 /// and every "is this session present" consumer would treat it as permanently absent.
 ///
+/// Each pass also closes the live connections of sessions that are over. A guest's time runs out without
+/// any call that could close them.
+///
 /// A plain <see cref="BackgroundService"/> on purpose, not ScheduledBackgroundService or
 /// ConfigurableScheduledService: ServiceScheduleRegistry auto-registers any IHostedService of either of
 /// those types as a user-facing card on the Schedules page, which is wrong for an internal reconciliation
@@ -27,15 +30,18 @@ public class UserSessionActivityReconciler : BackgroundService
 
     private readonly IDbContextFactory<AppDbContext> _dbContextFactory;
     private readonly IActivityRegistry _activityRegistry;
+    private readonly ConnectionTrackingService _connections;
     private readonly ILogger<UserSessionActivityReconciler> _logger;
 
     public UserSessionActivityReconciler(
         IDbContextFactory<AppDbContext> dbContextFactory,
         IActivityRegistry activityRegistry,
+        ConnectionTrackingService connections,
         ILogger<UserSessionActivityReconciler> logger)
     {
         _dbContextFactory = dbContextFactory;
         _activityRegistry = activityRegistry;
+        _connections = connections;
         _logger = logger;
     }
 
@@ -52,6 +58,19 @@ public class UserSessionActivityReconciler : BackgroundService
 
         while (!stoppingToken.IsCancellationRequested)
         {
+            try
+            {
+                await CloseEndedConnectionsAsync(stoppingToken);
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                break;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Failed to close the live connections of ended sessions");
+            }
+
             try
             {
                 await ReconcileOnceAsync(_dbContextFactory, _activityRegistry, stoppingToken);
@@ -75,6 +94,23 @@ public class UserSessionActivityReconciler : BackgroundService
                 break;
             }
         }
+    }
+
+    private async Task CloseEndedConnectionsAsync(CancellationToken cancellationToken)
+    {
+        // Read before the database, so a session that starts in between is not taken for an ended one.
+        Guid[] connected = _connections.GetSessionIds();
+        if (connected.Length == 0)
+            return;
+
+        DateTime now = DateTime.UtcNow;
+        await using AppDbContext context = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
+        List<Guid> live = await context.UserSessions
+            .Where(s => connected.Contains(s.Id) && !s.IsRevoked && s.ExpiresAtUtc > now)
+            .Select(s => s.Id)
+            .ToListAsync(cancellationToken);
+        foreach (Guid ended in connected.Except(live))
+            _connections.AbortConnections(ended);
     }
 
     /// <summary>

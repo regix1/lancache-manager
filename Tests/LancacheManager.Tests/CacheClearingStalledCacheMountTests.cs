@@ -44,7 +44,7 @@ public sealed class CacheClearingStalledCacheMountTests
             while (DateTime.UtcNow < deadline)
             {
                 operation = host.Tracker.GetOperation(operationId);
-                if (operation?.Status.IsTerminal() == true)
+                if (operation is not null && CacheScanDetectionPhaseTests.HasEnded(operation))
                 {
                     break;
                 }

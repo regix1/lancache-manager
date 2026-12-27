@@ -190,7 +190,7 @@ public sealed class RustLogProcessorRefreshContractTests
         var source = ReadSource("Infrastructure", "Services", "SignalRNotificationService.cs");
 
         var invalidate = source.IndexOf("InvalidateLiveCache()", StringComparison.Ordinal);
-        var hubSend = source.IndexOf("ClientsFor(eventName).SendAsync(eventName, data)", StringComparison.Ordinal);
+        int hubSend = source.IndexOf("await SendToAudienceAsync(eventName, data)", StringComparison.Ordinal);
         Assert.True(invalidate >= 0, "NotifyAllAsync must invalidate the live dashboard cache");
         Assert.True(hubSend > invalidate, "cache invalidation must precede the hub send");
     }

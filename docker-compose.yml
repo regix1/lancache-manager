@@ -130,7 +130,7 @@ services:
       # false = /metrics endpoint is publicly accessible
       # - Security__RequireAuthForMetrics=false
 
-      # Comma-separated list of allowed CORS origins (empty = allow all)
+      # Comma-separated list of allowed CORS origins (empty = same-origin only)
       # Example: http://localhost:3000,https://mysite.com
       # - Security__AllowedOrigins=
 

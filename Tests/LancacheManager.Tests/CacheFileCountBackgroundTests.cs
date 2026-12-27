@@ -294,11 +294,13 @@ public sealed class CacheFileCountBackgroundTests
 
         harness.Tracker.CompleteOperation(removalBlocker, success: true);
         await countEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        // The queue links the waiting card to the count it started, and then ends the card.
+        await CacheScanDetectionPhaseTests.WaitForTerminalAsync(harness.Tracker, waitingId);
 
-        var promoted = harness.Tracker.GetOperation(waitingId, followHandoff: true);
+        OperationInfo? promoted = harness.Tracker.GetOperation(waitingId, followHandoff: true);
         Assert.NotNull(promoted);
         Assert.NotEqual(waitingId, promoted!.Id);
-        var promotedRow = Assert.Single(harness.Tracker.GetRuns().Runs, run => run.OperationId == promoted.Id);
+        OperationRun promotedRow = Assert.Single(harness.Tracker.GetRuns().Runs, run => run.OperationId == promoted.Id);
         Assert.Equal(RunVisibility.Hidden, promotedRow.Visibility);
         Assert.Equal("Valorant", promotedRow.Target);
 
@@ -448,6 +450,8 @@ public sealed class CacheFileCountBackgroundTests
         {
             harness.Tracker.CompleteOperation(removalBlocker, success: true);
             await countEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            // The queue links the waiting card to the count it started, and then ends the card.
+            await CacheScanDetectionPhaseTests.WaitForTerminalAsync(harness.Tracker, waitingId);
 
             Assert.False(parkedTargets.ContainsKey(waitingId));
             var promoted = harness.Tracker.GetOperation(waitingId, followHandoff: true);
@@ -645,6 +649,8 @@ public sealed class CacheFileCountBackgroundTests
         // Once the queue promotes the count, the route accepts the original waiting id.
         harness.Tracker.CompleteOperation(removalBlocker, success: true);
         await countEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        // The queue links the waiting card to the count it started, and then ends the card.
+        await CacheScanDetectionPhaseTests.WaitForTerminalAsync(harness.Tracker, waitingId);
 
         var promoted = harness.Tracker.GetOperation(waitingId, followHandoff: true);
         Assert.NotNull(promoted);

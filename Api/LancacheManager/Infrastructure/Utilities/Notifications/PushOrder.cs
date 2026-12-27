@@ -6,7 +6,7 @@ namespace LancacheManager.Infrastructure.Utilities;
 /// Each window receives them in that order: the download hub hands the message to every connection's write queue
 /// before the send returns (<c>DownloadHubLifetimeManager.SendAllAsync</c>), and a connection writes its queue in
 /// the order the messages reached it. The send must reach the hub with no await before it, as
-/// <c>NotifyAllAsync</c> does for every event sent this way.
+/// <c>NotifyAllAsync</c> and <c>NotifySessionAsync</c> do for every event sent this way.
 /// </summary>
 internal static class PushOrder
 {

@@ -7,8 +7,10 @@ using LancacheManager.Core.Services.StatusCheck;
 using LancacheManager.Hubs;
 using LancacheManager.Infrastructure.Data;
 using LancacheManager.Infrastructure.Services;
+using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Models;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 
 namespace LancacheManager.Security;
 
@@ -829,7 +831,14 @@ public class SessionService
         return true;
     }
 
-    public async Task<bool> RevokeSessionAsync(Guid sessionId, bool signedOut = false)
+    /// <summary>
+    /// Ends a session, tells the windows that run on it and closes their live connections. The windows are told
+    /// before the close, because a page that only loses its connection tries to connect again. They are not told
+    /// with sign-in off, where the next request gives them the shared session, nor when
+    /// <paramref name="replaced"/> says that the same browser holds a new session, which they move to by themselves.
+    /// The caller tells the account holders who may see the session.
+    /// </summary>
+    public async Task<bool> RevokeSessionAsync(Guid sessionId, bool signedOut = false, bool replaced = false)
     {
         using var context = _dbContextFactory.CreateDbContext();
         var session = await context.UserSessions.FindAsync(sessionId);
@@ -845,6 +854,17 @@ public class SessionService
             session.SignedOut = signedOut;
             await context.SaveChangesAsync();
             _logger.LogWarning("Revoked session {SessionId} (signed out: {SignedOut})", sessionId, signedOut);
+
+            if (!replaced && IsAuthenticationEnabled())
+            {
+                // Not awaited: the message is in each window's queue once this returns, and a window that reads
+                // nothing must not hold up the close.
+                PushOrder.Send(() => _signalR.NotifyGroupAsync(DownloadHub.SessionGroup(sessionId), SignalREvents.UserSessionRevoked, new
+                {
+                    sessionId = sessionId.ToString(),
+                    sessionType = session.SessionType
+                }));
+            }
         }
 
         _connectionTrackingService?.DisconnectSession(sessionId);
@@ -867,8 +887,10 @@ public class SessionService
         try
         {
             // An open Users page reloads its list on this event, as it does when a guest signs out.
-            if (await RevokeSessionAsync(guestSessionId))
-                await _signalR.NotifyAllAsync(SignalREvents.UserSessionRevoked, new { sessionId = guestSessionId.ToString(), sessionType = "guest" });
+            if (await RevokeSessionAsync(guestSessionId, replaced: true))
+                await _signalR.NotifySessionAsync(SignalREvents.UserSessionRevoked,
+                    new { sessionId = guestSessionId.ToString(), sessionType = "guest" },
+                    new SessionAudience(guestSessionId, MainAdminOnly: false, OwnGroup: false));
         }
         finally
         {
@@ -897,14 +919,14 @@ public class SessionService
             return;
 
         // An open Users page reloads its list on this event, as it does when the session signs out.
-        if (await RevokeSessionAsync(replaced.Id))
+        if (await RevokeSessionAsync(replaced.Id, replaced: true))
         {
             _logger.LogWarning("Ended session {SessionId}: replaced by a new sign-in in this browser", replaced.Id);
-            await _signalR.NotifyAllAsync(SignalREvents.UserSessionRevoked, new
+            await _signalR.NotifySessionAsync(SignalREvents.UserSessionRevoked, new
             {
                 sessionId = replaced.Id.ToString(),
                 sessionType = replaced.SessionType
-            });
+            }, await GetAudienceAsync(replaced.Id) with { OwnGroup = false });
         }
 
         // After the revoke, so a prefill start still finishing for this session finds it revoked and ends itself.
@@ -949,14 +971,14 @@ public class SessionService
         var guest = held.SessionType == SessionType.Guest;
 
         // An open Users page reloads its list on this event, as it does when the session signs out.
-        if (await RevokeSessionAsync(held.Id))
+        if (await RevokeSessionAsync(held.Id, replaced: true))
         {
             _logger.LogWarning("Ended session {SessionId}: replaced by the shared session's cookie", held.Id);
-            await _signalR.NotifyAllAsync(SignalREvents.UserSessionRevoked, new
+            await _signalR.NotifySessionAsync(SignalREvents.UserSessionRevoked, new
             {
                 sessionId = held.Id.ToString(),
                 sessionType = held.SessionType
-            });
+            }, await GetAudienceAsync(held.Id) with { OwnGroup = false });
         }
 
         _ = Task.Run(async () =>
@@ -1018,13 +1040,13 @@ public class SessionService
     }
 
     /// <summary>
-    /// Ends every live account session the current sign-in mode refuses, after the mode changed: a
+    /// Ends every live account session the current sign-in settings refuse, after they changed: a
     /// password session unless the mode uses passwords or the account is the primary administrator, who
-    /// may always sign in with a password, and a single sign-on session unless the mode uses single
-    /// sign-on or the account is the primary administrator while a login has an owner subject, the rule
-    /// that lets the owner start single sign-on in a password mode. A session with no recorded sign-in
-    /// method was created before the method was stored and is kept. <paramref name="keepSessionId"/>
-    /// names the session that saved the change, which stays signed in.
+    /// may always sign in with a password, and a single sign-on session unless
+    /// <see cref="AccessService.AllowsExternalSession"/> still allows the account. A session with no recorded
+    /// sign-in method was created before the method was stored. It came from single sign-on when its account
+    /// has no password, and is kept otherwise or when it is the primary administrator's.
+    /// <paramref name="keepSessionId"/> names the session that saved the change, which stays signed in.
     /// </summary>
     public async Task<int> EndSessionsTheModeRefusesAsync(AccessService access, IServiceProvider requestServices, Guid? keepSessionId)
     {
@@ -1032,7 +1054,6 @@ public class SessionService
         using var context = _dbContextFactory.CreateDbContext();
         var sessions = await context.UserSessions
             .Where(s => s.AccountId != null
-                && s.SignInMethod != null
                 && !s.IsRevoked
                 && s.ExpiresAtUtc > now
                 && (keepSessionId == null || s.Id != keepSessionId))
@@ -1040,16 +1061,21 @@ public class SessionService
             .ToListAsync();
 
         var refused = sessions
-            .Where(row => row.SignInMethod == SignInMethod.Password
-                ? !access.UsesPassword() && !access.AllowsOwnerPassword(row.Account)
-                : !access.UsesOidc() && !(row.Account.IsMainAdmin && access.HasOidcOwner()))
+            .Where(row => row.SignInMethod switch
+            {
+                SignInMethod.Password => !access.UsesPassword() && !access.AllowsOwnerPassword(row.Account),
+                SignInMethod.External => !access.AllowsExternalSession(row.Account),
+                _ => !row.Account.IsMainAdmin
+                    && string.IsNullOrEmpty(row.Account.PasswordHash)
+                    && !access.AllowsExternalSession(row.Account)
+            })
             .Select(row => row.Id)
             .ToList();
 
-        var ended = await EndSessionsAsync(refused, requestServices, "Sign-in mode changed");
+        int ended = await EndSessionsAsync(refused, requestServices, "Sign-in settings changed");
         if (ended > 0)
         {
-            _logger.LogWarning("Ended {Count} sessions the new sign-in mode refuses", ended);
+            _logger.LogWarning("Ended {Count} sessions the new sign-in settings refuse", ended);
         }
         return ended;
     }
@@ -1285,6 +1311,71 @@ public class SessionService
         return target is null || (target.AccountId is { } accountId && accountId == caller.AccountId);
     }
 
+    /// <summary>
+    /// Whose browsers an event about this session reaches: the account holders who may see it, the same rule as
+    /// <see cref="CallerMaySeeSessionAsync"/>, and a guest's own windows. Ask before the row is deleted. When the row is gone or
+    /// cannot be read, only the main administrator and the session's own windows are told.
+    /// </summary>
+    public async Task<SessionAudience> GetAudienceAsync(Guid sessionId)
+    {
+        List<SessionAudience> stored = [];
+        try
+        {
+            await using AppDbContext context = _dbContextFactory.CreateDbContext();
+            stored = await StoredAudiences(context, [sessionId]).ToListAsync();
+        }
+        catch (Exception ex)
+        {
+            LogUnreadAudience(ex);
+        }
+
+        return stored.Count == 1 ? stored[0] : HiddenAudience(sessionId);
+    }
+
+    /// <summary>
+    /// <see cref="GetAudienceAsync"/> for several sessions in one read, for a caller that runs without awaiting.
+    /// Every given session has one entry.
+    /// </summary>
+    public IReadOnlyList<SessionAudience> GetAudiences(IReadOnlyCollection<Guid> sessionIds)
+    {
+        Dictionary<Guid, SessionAudience> stored = [];
+        try
+        {
+            using AppDbContext context = _dbContextFactory.CreateDbContext();
+            stored = StoredAudiences(context, sessionIds).ToDictionary(audience => audience.SessionId);
+        }
+        catch (Exception ex)
+        {
+            LogUnreadAudience(ex);
+        }
+
+        return sessionIds
+            .Select(id => stored.TryGetValue(id, out SessionAudience audience) ? audience : HiddenAudience(id))
+            .ToList();
+    }
+
+    private static IQueryable<SessionAudience> StoredAudiences(AppDbContext context, IReadOnlyCollection<Guid> sessionIds)
+        => context.UserSessions
+            .AsNoTracking()
+            .Where(s => sessionIds.Contains(s.Id))
+            .Select(s => new SessionAudience(
+                s.Id,
+                context.UserAccounts.Any(a => a.Id == s.AccountId && a.IsMainAdmin),
+                s.SessionType == SessionType.Guest));
+
+    private static SessionAudience HiddenAudience(Guid sessionId)
+        => new(sessionId, MainAdminOnly: true, OwnGroup: true);
+
+    private void LogUnreadAudience(Exception ex)
+        => _logger.LogWarning(ex, "Could not read who may hear of a session; only the main administrator and the session itself are told");
+
+    /// <summary>
+    /// Whether the API key a sign-in showed is still the key, asked with <see cref="ApiKeyService.HashOf"/> of it.
+    /// Null stands for a sign-in that had to show none.
+    /// </summary>
+    public bool IsCurrentKey(string? shownKeyHash)
+        => shownKeyHash is null || _apiKeyService.IsCurrentKey(shownKeyHash);
+
     public async Task<UserSession?> GetSessionByIdAsync(Guid sessionId)
     {
         using var context = _dbContextFactory.CreateDbContext();
@@ -1326,12 +1417,13 @@ public class SessionService
 
         session.LastSeenAtUtc = now;
 
-        // Broadcast SessionLastSeenUpdated (already throttled to 60s)
-        _signalR.NotifyAllFireAndForget(SignalREvents.SessionLastSeenUpdated, new
+        // At most once a minute for each session, to the account holders whose Users page lists it
+        SessionAudience audience = await GetAudienceAsync(session.Id);
+        PushOrder.Send(() => _signalR.NotifyAdminAsync(SignalREvents.SessionLastSeenUpdated, new
         {
             sessionId = session.Id.ToString(),
             lastSeenAt = now
-        });
+        }, audience.MainAdminOnly));
     }
 
     /// <summary>
@@ -1605,42 +1697,54 @@ public class SessionService
     // --- Per-Session Prefill Grants ---
 
     /// <summary>
-    /// Grant-only: active guest sessions with null or expired prefill for the given service.
-    /// Never revokes and never modifies an unexpired grant.
+    /// Grant-only: active guest sessions with null or expired prefill for the given services, all in one transaction.
+    /// Never revokes and never modifies an unexpired grant. <paramref name="store"/> runs before the commit, so no guest
+    /// holds a right whose default is not stored; a retry runs it again. <paramref name="grants"/> names the guests also
+    /// when the commit's answer is lost and this throws.
     /// </summary>
-    public async Task<IReadOnlyList<GuestPrefillGrantResult>> GrantDefaultPrefillToEligibleGuestSessionsAsync(
-        PrefillPlatform service,
-        int durationHours)
+    public async Task GrantDefaultPrefillToEligibleGuestSessionsAsync(
+        IReadOnlyList<(PrefillPlatform Service, int DurationHours)> services,
+        HashSet<(PrefillPlatform Service, GuestPrefillGrantResult Guest)> grants,
+        Action? store = null)
     {
+        // One moment for every try, so a guest whose right a lost commit did store is named once.
         var now = DateTime.UtcNow;
-        var expiresAt = now.AddHours(durationHours);
 
-        using var context = _dbContextFactory.CreateDbContext();
-        var guests = await context.UserSessions
-            .Where(s => s.SessionType == SessionType.Guest
-                     && !s.IsRevoked
-                     && s.ExpiresAtUtc > now)
-            .ToListAsync();
-
-        var grants = new List<GuestPrefillGrantResult>();
-        foreach (var session in guests)
+        await using AppDbContext context = await _dbContextFactory.CreateDbContextAsync();
+        await context.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
         {
-            var current = GetPrefillExpiresAt(session, service);
-            if (current != null && current > now)
-                continue;
+            context.ChangeTracker.Clear();
+            await using IDbContextTransaction transaction = await context.Database.BeginTransactionAsync();
+            List<UserSession> guests = await context.UserSessions
+                .Where(s => s.SessionType == SessionType.Guest
+                         && !s.IsRevoked
+                         && s.ExpiresAtUtc > now)
+                .ToListAsync();
 
-            SetPrefillExpiresAt(session, service, expiresAt);
-            grants.Add(new GuestPrefillGrantResult(session.Id, expiresAt));
-        }
+            foreach ((PrefillPlatform service, int durationHours) in services)
+            {
+                DateTime expiresAt = now.AddHours(durationHours);
+                foreach (UserSession session in guests)
+                {
+                    if (GetPrefillExpiresAt(session, service) > now)
+                        continue;
 
-        if (grants.Count > 0)
+                    SetPrefillExpiresAt(session, service, expiresAt);
+                    grants.Add((service, new GuestPrefillGrantResult(session.Id, expiresAt)));
+                }
+            }
+
             await context.SaveChangesAsync();
+            store?.Invoke();
+            await transaction.CommitAsync();
+        });
 
-        _logger.LogInformation(
-            "Default {Service} prefill granted to {Count} eligible guest session(s), duration={Hours}h",
-            service, grants.Count, durationHours);
-
-        return grants;
+        foreach ((PrefillPlatform service, int durationHours) in services)
+        {
+            _logger.LogInformation(
+                "Default {Service} prefill granted to {Count} eligible guest session(s), duration={Hours}h",
+                service, grants.Count(grant => grant.Service == service), durationHours);
+        }
     }
 
     internal static DateTime? GetPrefillExpiresAt(UserSession session, PrefillPlatform service) =>

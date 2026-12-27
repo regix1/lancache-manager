@@ -21,7 +21,7 @@ namespace LancacheManager.Tests;
 /// switch. Other accounts' password sessions end when single sign-on becomes the only way in, and single
 /// sign-on sessions end when it is turned off. The primary administrator keeps the sessions that account
 /// may always use, the session that saves the change stays signed in, and a session created before the
-/// sign-in method was recorded is kept.
+/// sign-in method was recorded is kept when its account has a password.
 /// </summary>
 // Ending sessions touches the process-wide shared session (SessionService._authDisabledAdminSession).
 [Collection(nameof(EndpointAuthorizationCollection))]
@@ -103,10 +103,10 @@ public sealed class SessionsFollowTheSignInModeTests
     {
         var (installation, owner, member) = await InstallationAsync(AccountMode.ApiKeyPassword, ownerSubject: null, withLogin: false);
         await using var _ = installation;
-        var saving = await PasswordSessionAsync(installation, owner);
+        (string savingToken, UserSession saving) = await installation.Sessions.CreateAccountSessionAsync(new DefaultHttpContext(), owner);
         var memberSession = await PasswordSessionAsync(installation, member);
 
-        var saved = await installation.Controller<AccessController>(await SessionAsync(installation, saving)).SetUpAsync(new AccessSetupRequest
+        ActionResult<AccessSetupResponse> saved = await installation.Controller<AccessController>(await SessionAsync(installation, saving.Id)).SetUpAsync(new AccessSetupRequest
         {
             Mode = AccountMode.Oidc,
             ApiKey = installation.ApiKey.GetApiKey(),
@@ -125,6 +125,7 @@ public sealed class SessionsFollowTheSignInModeTests
         var callback = new DefaultHttpContext { RequestServices = installation.App };
         callback.Request.Scheme = Uri.UriSchemeHttp;
         callback.Request.Host = new HostString("localhost");
+        callback.Request.Headers.Cookie = $"LancacheManager.Session={savingToken}";
         var scheme = new AuthenticationScheme(AccessService.GitHubSetupScheme, AccessService.GitHubSetupScheme, typeof(OAuthHandler<OAuthOptions>));
         var principal = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, OwnerSubject)], scheme.Name));
         await new GitHubEvents(installation.Access, SignIns(installation), new OptionsCache<OAuthOptions>(), TimeProvider.System, NullLogger<GitHubEvents>.Instance)
@@ -207,17 +208,15 @@ public sealed class SessionsFollowTheSignInModeTests
     [Fact]
     public async Task TheOwnerSavingAPasswordModeFromASingleSignOnSession_StaysSignedInAsync()
     {
-        var (installation, _, member) = await InstallationAsync(AccountMode.Oidc, ownerSubject: null);
+        (SignInModeScene installation, UserAccount owner, UserAccount member) = await InstallationAsync(AccountMode.Oidc, ownerSubject: null);
         await using var _ = installation;
-        var settings = Assert.IsType<OidcSettings>(installation.Access.GetLoginSettings("github", setup: false));
-        var ownerSignIn = Assert.IsType<ExternalSignInResult>(
-            await SignIns(installation).TryCreateSessionAsync(settings, owner: true, GitHubIssuer, OwnerSubject, new DefaultHttpContext()));
+        Guid ownerExternal = await ExternalSessionAsync(installation, owner);
         var memberExternal = await ExternalSessionAsync(installation, member);
 
-        await SaveAsync(installation, ownerSignIn.SessionId, AccountMode.ApiKeyPassword);
+        await SaveAsync(installation, ownerExternal, AccountMode.ApiKeyPassword);
 
         Assert.True(await RevokedAsync(installation, memberExternal), "a member's single sign-on session outlived the switch to a password mode");
-        Assert.False(await RevokedAsync(installation, ownerSignIn.SessionId), "the session that saved the change was signed out");
+        Assert.False(await RevokedAsync(installation, ownerExternal), "the session that saved the change was signed out");
     }
 
     /// <summary>

@@ -3,10 +3,8 @@ using System.ComponentModel.DataAnnotations;
 namespace LancacheManager.Models;
 
 /// <summary>
-/// Tracks banned prefill users. A ban keys on either the game <see cref="Username"/>
-/// (Steam/Epic, captured at credential time) or, for anonymous services with no login
-/// such as Battle.net, the shared lancache-manager auth-session <see cref="BannedUserId"/> GUID.
-/// Exactly one of the two identity columns is populated per ban.
+/// Tracks banned prefill users. A ban holds the game <see cref="Username"/>, the person
+/// (<see cref="BannedUserId"/>), or both; whichever matches first refuses the prefill.
 /// </summary>
 public class BannedPrefillUser
 {
@@ -15,14 +13,15 @@ public class BannedPrefillUser
 
     /// <summary>
     /// The game username that was banned (stored lowercase for case-insensitive matching).
-    /// Null for UserId-based bans (anonymous services like Battle.net have no username).
+    /// Null when the banned session had none (anonymous services like Battle.net have no username).
     /// </summary>
     [MaxLength(100)]
     public string? Username { get; set; }
 
     /// <summary>
-    /// The lancache-manager auth-session id (UserSession.Id / DaemonSession.UserId GUID) that was banned.
-    /// Used for anonymous services (e.g. Battle.net) that issue no game username. Null for username-based bans.
+    /// The banned person: the account id (UserAccount.Id), or for a guest the auth-session id
+    /// (UserSession.Id / DaemonSession.UserId GUID). It stays on that session; the browser's ban cookie names the
+    /// guest's earlier sessions. Null for a ban of a username alone.
     /// </summary>
     public Guid? BannedUserId { get; set; }
 

@@ -99,6 +99,7 @@ public sealed class CacheRemovalModeTests : IDisposable
         Assert.Equal(CacheRemovalMode.Fast, Assert.IsType<CacheRemovalModeResponse>(after.Value).Mode);
         var announced = Assert.Single(((RecordingNotifications)(object)notifications).Events);
         Assert.Equal("CacheRemovalModeChanged", announced.EventName);
+        Assert.Equal(nameof(ISignalRNotificationService.NotifyAllAsync), announced.Method);
         Assert.Null(announced.Payload);
     }
 
@@ -155,6 +156,7 @@ public sealed class CacheRemovalModeTests : IDisposable
         Assert.True(Directory.Exists(undeletableIndexDir));
         var announced = Assert.Single(((RecordingNotifications)(object)notifications).Events);
         Assert.Equal("CacheRemovalModeChanged", announced.EventName);
+        Assert.Equal(nameof(ISignalRNotificationService.NotifyAllAsync), announced.Method);
     }
 
     [Fact]

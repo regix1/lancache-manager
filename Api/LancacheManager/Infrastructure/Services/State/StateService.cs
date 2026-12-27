@@ -42,6 +42,8 @@ public class StateService : IStateService
     private TaskCompletionSource<bool> _setupCompletedSignal = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private TaskCompletionSource<bool> _logsProcessedSignal = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private AppState? _cachedState;
+    // The copy an update works on, until its updater returns.
+    private AppState? _updating;
     private List<OperationState>? _cachedOperationStates;
     private List<CacheClearOperation>? _cachedCacheClearOperations;
     private List<OperationRepair>? _cachedOperationRepairs;
@@ -329,16 +331,31 @@ public class StateService : IStateService
     }
 
     /// <summary>
-    /// Updates a specific part of the state
+    /// Updates a specific part of the state. An update made inside <paramref name="updater"/> joins this one, so both
+    /// are saved in one write or not at all.
     /// </summary>
     public void UpdateState(Action<AppState> updater)
     {
         lock (_lock)
         {
+            if (_updating is not null)
+            {
+                updater(_updating);
+                return;
+            }
+
             // A full copy, so an updater that edits a nested collection leaves the cached state as it was
             // when the save below fails.
             var state = JsonSerializer.Deserialize<AppState>(JsonSerializer.Serialize(GetState()))!;
-            updater(state);
+            _updating = state;
+            try
+            {
+                updater(state);
+            }
+            finally
+            {
+                _updating = null;
+            }
             SaveState(state);
         }
     }
@@ -2930,14 +2947,9 @@ public class StateService : IStateService
         settings.PrivateKey = _encryption.Decrypt(settings.PrivateKey);
         settings.AllowedSubjects ??= [];
         settings.AccountIds ??= [];
-        if (settings.IdentityVersion < 1
-            && (settings.AccountIds.Count == 0 || !string.IsNullOrWhiteSpace(settings.OwnerIssuer)))
+        if (settings.AccountIds.Count == 0 || !string.IsNullOrWhiteSpace(settings.OwnerIssuer))
         {
-            settings.AccountIds = settings.AccountIds.ToDictionary(
-                entry => AccessService.IdentityKey(settings.OwnerIssuer ?? settings.Authority, entry.Key),
-                entry => entry.Value,
-                StringComparer.Ordinal);
-            settings.IdentityVersion = 1;
+            AccessService.KeyAccountLinks(settings, settings.OwnerIssuer ?? settings.Authority);
         }
         return settings;
     }

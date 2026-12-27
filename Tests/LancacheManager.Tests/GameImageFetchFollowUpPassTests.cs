@@ -53,6 +53,16 @@ public sealed class GameImageFetchFollowUpPassTests
     /// </summary>
     private static readonly TimeSpan TickTimeout = TimeSpan.FromSeconds(10);
 
+    /// <summary>The request for one more pass. It is process-wide, and a pass empties it in its last line.</summary>
+    private static readonly FieldInfo FollowUpPassWanted =
+        typeof(GameImageFetchService).GetField("_followUpPassWanted", BindingFlags.Static | BindingFlags.NonPublic)!;
+
+    /// <summary>
+    /// Stands in <see cref="FollowUpPassWanted"/> while a pass runs that nobody asked to repeat. The pass
+    /// starts another one only for a 1, so its last line removes this value and does nothing else.
+    /// </summary>
+    private const int LastLineAhead = 2;
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -210,15 +220,19 @@ public sealed class GameImageFetchFollowUpPassTests
         var service = NewService(services, tracker, notifications.Service);
         var queue = services.GetRequiredService<IOperationWaitlist>();
 
-        var running = await service.StartFetchInBackgroundAsync(refreshEpicImageUrls: false, RunTrigger.Scheduled);
+        // What StartFetchInBackgroundAsync calls, with the pass it started.
+        (Guid? running, Task? firstPass) = await (Task<(Guid? OperationId, Task? Pass)>)typeof(GameImageFetchService)
+            .GetMethod("StartPassAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .Invoke(service, [false, RunTrigger.Scheduled, null])!;
         Assert.NotNull(running);
+        notifications.HoldSecondCompletionUntilEnded(firstPass!);
         Assert.True(await notifications.WaitForHeldProgressAsync(Arrival), "the running pass never reported progress");
 
         var refill = await ParkRefillAsync(service, queue);
 
         notifications.ReleaseProgress();
 
-        await AssertTheRefillRanNextWithTheEpicRefreshAsync(passes, tracker, refill);
+        await AssertTheRefillRanNextWithTheEpicRefreshAsync(passes, tracker, refill, notifications);
         Assert.Equal(OperationStatus.Completed, tracker.GetOperation(running.Value)!.Status);
     }
 
@@ -253,11 +267,12 @@ public sealed class GameImageFetchFollowUpPassTests
         // canceled pass's ending broadcast until the queue has handed the refill on makes that the
         // order on every run instead of a thread-pool race.
         notifications.HoldFirstCompletionUntil(() => tracker.GetOperation(refill)?.Status != OperationStatus.Queued);
+        notifications.HoldSecondCompletionUntilEnded(scheduledRun);
 
         await stopping.CancelAsync();
         notifications.ReleaseProgress();
 
-        await AssertTheRefillRanNextWithTheEpicRefreshAsync(passes, tracker, refill);
+        await AssertTheRefillRanNextWithTheEpicRefreshAsync(passes, tracker, refill, notifications);
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => scheduledRun);
         Assert.Equal(OperationStatus.Canceled, tracker.GetOperation(canceledPass)!.Status);
     }
@@ -389,9 +404,9 @@ public sealed class GameImageFetchFollowUpPassTests
         Assert.True(SpinWait.SpinUntil(() => passes.Snapshot().Length == 1, Arrival), "the waiting pass never ran");
         await WaitForPassesToFinishAsync(tracker);
 
-        var card = tracker.GetOperation(waiting.Id)!;
+        OperationInfo card = tracker.GetOperation(waiting.Id)!;
         Assert.Equal(OperationStatus.Completed, card.Status);
-        var run = tracker.GetOperation(card.NextOperationId!.Value)!;
+        OperationInfo run = tracker.GetOperation(card.NextOperationId!.Value)!;
         Assert.Equal(run.Id, notice.OperationId);
         // The schedule history row the run's end writes, read the way the schedule registry reads it.
         var row = new ScheduleExecutionService(null!, NullLogger<ScheduleExecutionService>.Instance)
@@ -426,7 +441,7 @@ public sealed class GameImageFetchFollowUpPassTests
         Assert.True(SpinWait.SpinUntil(() => passes.Snapshot().Length == 1, Arrival), "the waiting pass never ran");
         await WaitForPassesToFinishAsync(tracker);
 
-        var card = tracker.GetOperation(waiting.Id)!;
+        OperationInfo card = tracker.GetOperation(waiting.Id)!;
         Assert.Equal(OperationStatus.Completed, card.Status);
         var row = new ScheduleExecutionService(null!, NullLogger<ScheduleExecutionService>.Instance)
             .Capture(tracker.GetOperation(card.NextOperationId!.Value)!, "gameImageFetch");
@@ -579,8 +594,7 @@ public sealed class GameImageFetchFollowUpPassTests
         await service.StartFetchThroughQueueAsync().WaitAsync(TickTimeout);
 
         Assert.Empty(tracker.GetWaitingOperations());
-        var followUp = typeof(GameImageFetchService).GetField("_followUpPassWanted", BindingFlags.Static | BindingFlags.NonPublic)!;
-        Assert.Equal(1, (int)followUp.GetValue(null)!);
+        Assert.Equal(1, (int)FollowUpPassWanted.GetValue(null)!);
 
         httpClients.Release();
         Assert.True(await httpClients.WaitForCallAsync(Arrival), "the follow-up pass never ran");
@@ -782,14 +796,17 @@ public sealed class GameImageFetchFollowUpPassTests
     }
 
     private static async Task AssertTheRefillRanNextWithTheEpicRefreshAsync(
-        PassRecorder passes, UnifiedOperationTracker tracker, Guid refill)
+        PassRecorder passes, UnifiedOperationTracker tracker, Guid refill, HoldingNotifications notifications)
     {
         Assert.True(SpinWait.SpinUntil(() => passes.Snapshot().Length >= 2, Arrival), "no pass ran after the first");
         var first = passes.Snapshot();
         Assert.False(first[0]);
         Assert.True(first[1], "a pass without the Epic URL refresh ran before the refill");
 
+        await notifications.SecondCompletionReached.WaitAsync(Arrival);
         await WaitForPassesToFinishAsync(tracker);
+        // The queue ends the waiting card after it started the pass, so a short pass can end first.
+        await CacheScanDetectionPhaseTests.WaitForTerminalAsync(tracker, refill);
         Assert.Equal(OperationStatus.Completed, tracker.GetOperation(refill)!.Status);
     }
 
@@ -811,7 +828,7 @@ public sealed class GameImageFetchFollowUpPassTests
     }
 
     /// <summary>
-    /// Returns once every pass this test started has let go of the execution lock.
+    /// Returns once every pass this test started has let go of the execution lock and run its last line.
     /// </summary>
     /// <remarks>
     /// The lock is static and shared by every test in this class, so a pass still unwinding when a
@@ -821,14 +838,29 @@ public sealed class GameImageFetchFollowUpPassTests
     /// (the background pass's `finally` in `GameImageFetchService.StartPassAsync`), so an empty active list means the lock is already free.
     /// Reaching into the semaphore instead would take a permit the finishing pass is about to give
     /// back.
+    /// After that the pass still reads the request for a follow-up, which is static too: it would take the
+    /// next test's request and ask for that pass from this test's closed services.
     /// </remarks>
-    private static async Task WaitForPassesToFinishAsync(UnifiedOperationTracker tracker)
+    internal static async Task WaitForPassesToFinishAsync(UnifiedOperationTracker tracker)
     {
         var deadline = DateTime.UtcNow + Arrival;
-        while (tracker.GetActiveOperations(OperationType.GameImageFetch).Any())
+        while (tracker.GetActiveOperations(OperationType.GameImageFetch).Any()
+            || (int)FollowUpPassWanted.GetValue(null)! == LastLineAhead)
         {
             Assert.True(DateTime.UtcNow < deadline, "a fetch pass never finished");
             await Task.Delay(10);
+        }
+    }
+
+    /// <summary>
+    /// Called while a pass runs, so that <see cref="WaitForPassesToFinishAsync"/> can see its last line.
+    /// A request that is already there stays: that pass starts a follow-up, which is marked in its turn.
+    /// </summary>
+    internal static void MarkLastLineAhead()
+    {
+        if ((int)FollowUpPassWanted.GetValue(null)! == 0)
+        {
+            FollowUpPassWanted.SetValue(null, LastLineAhead);
         }
     }
 
@@ -855,6 +887,7 @@ public sealed class GameImageFetchFollowUpPassTests
         public HttpClient CreateClient(string name)
         {
             Interlocked.Increment(ref _calls);
+            MarkLastLineAhead();
             _entered.Release();
             _release.Wait(TimeSpan.FromSeconds(30));
             return new HttpClient();
@@ -1010,6 +1043,7 @@ public sealed class GameImageFetchFollowUpPassTests
 
         public HttpClient CreateClient(string name)
         {
+            MarkLastLineAhead();
             lock (_sync)
             {
                 _refreshedEpicUrls.Add(_epicRefreshRequested);
@@ -1030,7 +1064,11 @@ public sealed class GameImageFetchFollowUpPassTests
 
         public string[] Snapshot() => _urls.ToArray();
 
-        public HttpClient CreateClient(string name) => new(this, disposeHandler: false);
+        public HttpClient CreateClient(string name)
+        {
+            MarkLastLineAhead();
+            return new HttpClient(this, disposeHandler: false);
+        }
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
@@ -1053,7 +1091,9 @@ public sealed class GameImageFetchFollowUpPassTests
     {
         private readonly TaskCompletionSource _progressHeld = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly TaskCompletionSource _progressReleased = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _secondCompletionReached = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private Func<bool>? _completionHeldUntil;
+        private Task? _firstPass;
         private int _progressSends;
         private int _completionSends;
 
@@ -1069,6 +1109,24 @@ public sealed class GameImageFetchFollowUpPassTests
 
         public void HoldFirstCompletionUntil(Func<bool> condition) => Volatile.Write(ref _completionHeldUntil, condition);
 
+        /// <summary>
+        /// The second pass starts before the first one's last line, which then removes the second one's
+        /// mark. Holding the second run-ended broadcast until the first pass has returned leaves a new
+        /// mark to the second pass alone.
+        /// </summary>
+        public void HoldSecondCompletionUntilEnded(Task firstPass) => Volatile.Write(ref _firstPass, firstPass);
+
+        /// <summary>Ends once the first pass has returned and the second one is marked again.</summary>
+        public Task SecondCompletionReached => _secondCompletionReached.Task;
+
+        private async Task MarkAfterAsync(Task firstPass)
+        {
+            // A canceled pass ends with an exception, which its own test reads.
+            await Task.WhenAny(firstPass);
+            MarkLastLineAhead();
+            _secondCompletionReached.TrySetResult();
+        }
+
         protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
         {
             if (targetMethod!.Name == nameof(ISignalRNotificationService.NotifyAllAsync))
@@ -1080,11 +1138,18 @@ public sealed class GameImageFetchFollowUpPassTests
                     return _progressReleased.Task;
                 }
 
-                if (eventName == SignalREvents.GameImageFetchComplete
-                    && Interlocked.Increment(ref _completionSends) == 1
-                    && Volatile.Read(ref _completionHeldUntil) is { } condition)
+                if (eventName == SignalREvents.GameImageFetchComplete)
                 {
-                    return Task.Run(() => SpinWait.SpinUntil(condition, Arrival));
+                    int send = Interlocked.Increment(ref _completionSends);
+                    if (send == 1 && Volatile.Read(ref _completionHeldUntil) is { } condition)
+                    {
+                        return Task.Run(() => SpinWait.SpinUntil(condition, Arrival));
+                    }
+
+                    if (send == 2 && Volatile.Read(ref _firstPass) is { } firstPass)
+                    {
+                        return MarkAfterAsync(firstPass);
+                    }
                 }
             }
 

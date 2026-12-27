@@ -205,6 +205,8 @@ public sealed class SteamGameRemovalCacheSweepTests : IDisposable
         Assert.Equal(OperationRepairPhase.Completed, repair.Phase);
         Assert.Equal(9, repair.Removal!.FilesDeleted);
         Assert.Equal(200L, repair.Removal.BytesFreed);
+        // The ending event goes out after the tracker shows the run as ended.
+        await harness.WaitForCompleteMessageAsync();
         var complete = Assert.IsType<SignalRNotifications.GameRemovalComplete>(
             Assert.Single(
                 harness.ReadMessages(),

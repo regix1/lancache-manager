@@ -128,6 +128,7 @@ curl -b jar.txt http://cache.lan:8080/api/dashboard/batch
 | `PUT /api/depots/rebuild/config/interval`、`PUT /api/epic/game-mappings/schedule/interval` | `400` | 间隔为负数或大于 `8760`。 |
 | 同上两个路由 | `404` | 映射计划未在运行，因此间隔没有保存。 |
 | `PATCH /api/logs/position`、`PATCH /api/logs/position/{datasourceName}` | `503` | 无法读取某个数据源的日志（`stageKey: "errors.logs.countFailed"`，名称见 `context.datasource`）。所有位置保持不变。 |
+| `PUT /api/accounts/{id}` | `403` | 请求为你自己的账户设置新密码（`stageKey: "errors.accounts.ownPassword"`）。请改用 `POST /api/auth/password`，它会要求输入当前密码。 |
 | `POST /api/{platform}-daemon/sessions/{sessionId}/login` | `400` | 缺少 `loginId` 或其值为空。每次登录都应发送一个新的 GUID。 |
 
 预填充封禁没有结束日期，在你解除之前一直有效。封禁路由会忽略 `expiresAt` 字段。
@@ -140,7 +141,7 @@ docker exec lancache-manager cat /data/security/api_key.txt
 
 - **管理 → 设置**中的**重新生成**会替换密钥，旧密钥立即失效。
 - 完整密钥只在创建或轮换时出现在容器日志中，之后的启动只打印提示。
-- 如果主管理员密码丢失，请在主机上运行 `./data/scripts/reset-main-admin-password.sh`。见[密码恢复](password-recovery.md)。
+- 如果主管理员密码丢失，请在主机上重启容器，然后运行 `docker exec -it lancache-manager /scripts/reset-main-admin-password.sh`。见[密码恢复](password-recovery.md)。
 
 !!! warning "重新生成密钥还会重置访问权限"
 
@@ -176,7 +177,7 @@ curl -b jar.txt http://cache.lan:8080/api/dashboard/batch
 curl http://cache.lan:8080/api/system/setup
 ```
 
-预填充、缓存扫描和日志处理不会阻塞请求，而是立即返回操作 ID。可以轮询对应的状态端点，或订阅界面所使用的 SignalR hub。
+预填充、缓存扫描和日志处理不会阻塞请求，而是立即返回操作 ID。可以轮询对应的状态端点，或订阅界面所使用的 SignalR hub。只带会话 Cookie 会被 hub 拒绝：每次连接前，请从 `GET /api/auth/hub-token` 读取 `token`，并通过 `X-Hub-Token` 请求头或地址中的 `access_token` 发送。
 
 !!! note "API 不单独进行版本管理"
 

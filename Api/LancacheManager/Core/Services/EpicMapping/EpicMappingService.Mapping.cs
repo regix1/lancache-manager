@@ -1,3 +1,4 @@
+using LancacheManager.Controllers;
 using LancacheManager.Hubs;
 using LancacheManager.Infrastructure.Services;
 using LancacheManager.Infrastructure.Utilities;
@@ -169,6 +170,22 @@ public partial class EpicMappingService
 
         if (resolvedCount > 0)
         {
+            // The picture list leaves out an Epic game nobody downloaded here, so an open page has to
+            // read it again when a game whose picture is already stored gets its first download.
+            List<string> namedAppIds = unresolvedDownloads
+                .Where(download => !string.IsNullOrEmpty(download.EpicAppId))
+                .Select(download => download.EpicAppId!.ToLowerInvariant())
+                .Distinct()
+                .ToList();
+            bool picturesToList = await db.GameImages.AnyAsync(
+                image => image.Service == "epicgames"
+                    && namedAppIds.Contains(image.AppId.ToLower())
+                    && !db.Downloads
+                        .Where(download => download.EpicAppId != null)
+                        .Select(download => download.EpicAppId!.ToLower())
+                        .Contains(image.AppId.ToLower()),
+                cancellationToken);
+
             while (true)
             {
                 try
@@ -200,6 +217,14 @@ public partial class EpicMappingService
             // Notify frontend to refresh downloads so resolved game names appear in the UI
             await _notifications.NotifyAllAsync(SignalREvents.DownloadsRefresh, new SignalRNotifications.HistoryRefresh());
             await _notifications.NotifyAllAsync(SignalREvents.DownloadHistoryChanged);
+            if (picturesToList)
+            {
+                GameImagesController.IncrementCacheGeneration();
+                await _notifications.NotifyAllAsync(SignalREvents.GameImagesUpdated, new
+                {
+                    cacheGeneration = GameImagesController.CacheGeneration
+                });
+            }
         }
         else
         {

@@ -1,8 +1,10 @@
 using System.Text.Json;
 using LancacheManager.Core.Interfaces;
+using LancacheManager.Infrastructure.Data;
 using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Middleware;
 using LancacheManager.Models;
+using Microsoft.EntityFrameworkCore;
 
 namespace LancacheManager.Infrastructure.Services;
 
@@ -21,6 +23,8 @@ public abstract class AuthFileStorageServiceBase<TAuthData, TPersistedAuthData>
     private readonly ILogger _logger;
     private readonly IPathResolver _pathResolver;
     private readonly SecureStateEncryptionService _encryption;
+    // Optional so tests that construct a store directly need no database; at runtime DI always supplies it.
+    private readonly IDbContextFactory<AppDbContext>? _contexts;
     private readonly string _authDirectory;
     private readonly string _authFilePath;
     private readonly object _lock = new object();
@@ -43,21 +47,23 @@ public abstract class AuthFileStorageServiceBase<TAuthData, TPersistedAuthData>
     /// <summary>The version <see cref="GetIntegrationSnapshot"/> answers, without a read of the login file.</summary>
     public long IntegrationVersion { get { lock (_lock) return _version; } }
 
-    /// <summary>Raised under this store's lock when an account delete removed the active login, so the service that holds
-    /// it in memory drops it before another sign-in can be saved.</summary>
+    /// <summary>Raised under this store's lock when a sign-out or an account delete removed the active login, so the
+    /// service that holds it in memory drops it before another sign-in can be saved.</summary>
     internal event Action? ActiveLoginRemoved;
 
-    /// <summary>Raised after that delete left the lock and the admission gate, for telling open pages.</summary>
+    /// <summary>Raised after an account delete left the lock and the admission gate, for telling open pages.</summary>
     internal event Action? ActiveLoginRemovalEnded;
 
     protected AuthFileStorageServiceBase(
         ILogger logger,
         IPathResolver pathResolver,
-        SecureStateEncryptionService encryption)
+        SecureStateEncryptionService encryption,
+        IDbContextFactory<AppDbContext>? contexts = null)
     {
         _logger = logger;
         _pathResolver = pathResolver;
         _encryption = encryption;
+        _contexts = contexts;
 
         var securityDir = _pathResolver.GetSecurityDirectory();
         _authDirectory = Path.Combine(securityDir, AuthDirectoryName);
@@ -180,6 +186,14 @@ public abstract class AuthFileStorageServiceBase<TAuthData, TPersistedAuthData>
         await _admissionGate.WaitAsync(cancellationToken);
         try
         {
+            // Asked while the gate is held: a delete clears the logins once more after the account is gone, and that clear
+            // waits for the gate and ends this sign-in.
+            if (_contexts is not null && caller is { AuthenticationEnabled: true, AccountId: { } accountId })
+            {
+                await using AppDbContext context = await _contexts.CreateDbContextAsync(cancellationToken);
+                if (!await context.UserAccounts.AnyAsync(account => account.Id == accountId, cancellationToken))
+                    IntegrationLease.Refuse("account-required");
+            }
             lock (_lock)
             {
                 var access = GetIntegrationAccess(caller);
@@ -593,13 +607,28 @@ public abstract class AuthFileStorageServiceBase<TAuthData, TPersistedAuthData>
         catch { _admissionGate.Release(); throw; }
     }
 
+    /// <summary>
+    /// Removes the login in force. The process signs out even when the file write fails, so a kept file never keeps the
+    /// old account collecting until a restart. A sign-out that covers everybody's logins, which are the app's own, the
+    /// main administrator's and any with sign-in off, also deletes the kept damaged file, whose owner nobody knows.
+    /// </summary>
     public void CompleteIntegrationRelease(IntegrationLease lease, Action<TAuthData>? clear = null)
     {
         lock (_lock)
         {
-            ValidateIntegrationLease(lease);
-            if (clear is null) ClearAuthData();
-            else UpdateAuthData(clear, saveSavedLogin: false);
+            try
+            {
+                ValidateIntegrationLease(lease);
+                if (clear is null) ClearAuthData();
+                else UpdateAuthData(clear, saveSavedLogin: false);
+            }
+            finally
+            {
+                ActiveLoginRemoved?.Invoke();
+            }
+
+            if (lease.Caller is null or { AuthenticationEnabled: false } or { OwnsInstallation: true })
+                DeleteFileIfThere(DamagedCopyPath);
         }
     }
 
@@ -774,12 +803,14 @@ public abstract class AuthFileStorageServiceBase<TAuthData, TPersistedAuthData>
         }
     }
 
+    private string DamagedCopyPath => _authFilePath + ".damaged";
+
     /// <summary>
     /// Keeps the damaged text beside the credentials file before a save replaces that file.
     /// </summary>
     private void KeepDamagedCopy()
     {
-        string copy = _authFilePath + ".damaged";
+        string copy = DamagedCopyPath;
         File.Copy(_authFilePath, copy, overwrite: true);
         _logger.LogWarning("Kept a copy of the damaged {AuthDataLabel} login file at {Copy}", AuthDataLabel, copy);
     }
@@ -924,8 +955,12 @@ public abstract class AuthFileStorageServiceBase<TAuthData, TPersistedAuthData>
         lock (_lock)
         {
             _savedLogins.Remove(accountId);
-            try { DeleteFile(GetSavedLoginPath(accountId)); }
-            catch (DirectoryNotFoundException) { }
+            try
+            {
+                DeleteFileIfThere(GetSavedLoginPath(accountId));
+                // Left by a save that was cut off
+                DeleteFileIfThere(GetSavedLoginPath(accountId) + ".tmp");
+            }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 _logger.LogWarning(ex, "The account's saved {AuthDataLabel} login could not be deleted, so it is marked as replaced", AuthDataLabel);
@@ -944,33 +979,69 @@ public abstract class AuthFileStorageServiceBase<TAuthData, TPersistedAuthData>
         }
     }
 
+    private string SavedLoginsFolder => Path.Combine(_authDirectory, "saved");
+
     private string GetSavedLoginPath(Guid accountId)
-        => Path.Combine(_authDirectory, "saved", $"{accountId:N}.json");
+        => Path.Combine(SavedLoginsFolder, $"{accountId:N}.json");
 
     /// <summary>An empty file outside the folder of the copies, which is the folder that refused the delete.</summary>
     private string GetReplacedMarkerPath(Guid accountId)
         => Path.Combine(_authDirectory, $"{accountId:N}.replaced");
 
-    public async Task ClearAccountLoginsAsync(IReadOnlySet<Guid> accountIds, CancellationToken cancellationToken)
+    /// <summary>
+    /// Removes the logins these accounts stored and ends a sign-in they have open. Without
+    /// <paramref name="accountIds"/> it removes every account's: every saved copy, also one of an account the database
+    /// does not hold, and the damaged files, whose owner nobody knows.
+    /// </summary>
+    public Task ClearAccountLoginsAsync(IReadOnlySet<Guid>? accountIds, CancellationToken cancellationToken)
+        => ClearAccountLoginsAsync(accountIds, accountsGone: false, cancellationToken);
+
+    /// <summary>
+    /// With <paramref name="accountsGone"/> the accounts are deleted already, so a file that cannot be removed does not
+    /// keep the login in use: the app forgets it, and the next start tries the file again. Before the delete a clear that
+    /// fails leaves the login in use, because the account stays.
+    /// </summary>
+    public async Task ClearAccountLoginsAsync(
+        IReadOnlySet<Guid>? accountIds, bool accountsGone, CancellationToken cancellationToken)
     {
-        if (accountIds.Count == 0) return;
+        if (accountIds is { Count: 0 }) return;
         bool activeLoginRemoved = false;
         await _admissionGate.WaitAsync(cancellationToken);
         try
         {
             lock (_lock)
             {
-                foreach (var accountId in accountIds.Order())
+                // Ended before the files, or a file that cannot be removed would let it save its login afterwards.
+                if (_pendingLogin?.AccountId is { } pendingAccount && Clears(pendingAccount))
                 {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    var path = GetSavedLoginPath(accountId);
-                    foreach (var file in new[] { path, path + ".tmp", GetReplacedMarkerPath(accountId) })
+                    _pendingLogin = null;
+                    _generation++;
+                }
+
+                if (accountIds is null)
+                {
+                    foreach (string file in FilesIn(SavedLoginsFolder, "*")
+                        .Concat(FilesIn(_authDirectory, "*.replaced"))
+                        .Append(DamagedCopyPath)
+                        .Append(_authFilePath + ".tmp"))
                     {
-                        try { DeleteFile(file); }
-                        catch (FileNotFoundException) { }
-                        catch (DirectoryNotFoundException) { }
+                        cancellationToken.ThrowIfCancellationRequested();
+                        DeleteFileIfThere(file);
                     }
-                    _savedLogins.Remove(accountId);
+                    _savedLogins.Clear();
+                }
+                else
+                {
+                    foreach (Guid accountId in accountIds.Order())
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        string path = GetSavedLoginPath(accountId);
+                        foreach (string file in new[] { path, path + ".tmp", GetReplacedMarkerPath(accountId) })
+                        {
+                            DeleteFileIfThere(file);
+                        }
+                        _savedLogins.Remove(accountId);
+                    }
                 }
 
                 cancellationToken.ThrowIfCancellationRequested();
@@ -978,7 +1049,9 @@ public abstract class AuthFileStorageServiceBase<TAuthData, TPersistedAuthData>
                 try { persisted = ReadFile(_authFilePath); }
                 catch (JsonException) when (IsDamaged(_authFilePath))
                 {
-                    // No sign-in can come from a damaged file, so it stays for the main administrator to replace.
+                    // No sign-in can come from a damaged file, so after the delete of single accounts it stays for the
+                    // main administrator to replace.
+                    if (accountIds is null) DeleteFileIfThere(_authFilePath);
                 }
                 TPersistedAuthData? scratch = null;
                 try { scratch = ReadFile(_authFilePath + ".tmp"); }
@@ -987,17 +1060,17 @@ public abstract class AuthFileStorageServiceBase<TAuthData, TPersistedAuthData>
                     // Left by a save that was cut off, as on a full disk; the credentials file itself was not touched.
                     DeleteFile(_authFilePath + ".tmp");
                 }
-                if (scratch is not null && GetOwnerAccountId(scratch) is { } scratchOwner && accountIds.Contains(scratchOwner))
+                if (scratch is not null && GetOwnerAccountId(scratch) is { } scratchOwner && Clears(scratchOwner))
                     DeleteFile(_authFilePath + ".tmp");
 
-                if (persisted is not null && GetOwnerAccountId(persisted) is { } owner && accountIds.Contains(owner))
+                if (persisted is not null && GetOwnerAccountId(persisted) is { } owner && Clears(owner))
                 {
                     var retained = ClearStoredLogin(persisted);
                     if (retained is null) DeleteFile(_authFilePath);
                     else
                     {
                         if (scratch is not null
-                            && (GetOwnerAccountId(scratch) is not { } pendingOwner || !accountIds.Contains(pendingOwner))
+                            && (GetOwnerAccountId(scratch) is not { } pendingOwner || !Clears(pendingOwner))
                             && JsonSerializer.Serialize(scratch) != JsonSerializer.Serialize(retained))
                             throw new IOException("Authentication scratch file belongs to a preserved login; resolve it before retrying the account reset.");
                         WriteFile(_authFilePath, retained);
@@ -1007,24 +1080,84 @@ public abstract class AuthFileStorageServiceBase<TAuthData, TPersistedAuthData>
                     _releaseVersion++;
                     activeLoginRemoved = true;
                 }
-                else if (_cachedData is not null && GetOwnerAccountId(_cachedData) is { } cachedOwner && accountIds.Contains(cachedOwner))
+                else if (_cachedData is not null && GetOwnerAccountId(_cachedData) is { } cachedOwner && Clears(cachedOwner))
                 {
                     _cachedData = null;
                     _version++;
+                    _releaseVersion++;
                     activeLoginRemoved = true;
-                }
-
-                if (_pendingLogin?.AccountId is { } pendingAccount && accountIds.Contains(pendingAccount))
-                {
-                    _pendingLogin = null;
-                    _generation++;
                 }
 
                 if (activeLoginRemoved) ActiveLoginRemoved?.Invoke();
             }
         }
-        finally { _admissionGate.Release(); }
-        if (activeLoginRemoved) ActiveLoginRemovalEnded?.Invoke();
+        catch when (accountsGone)
+        {
+            lock (_lock)
+            {
+                TAuthData active = ReadAuth(repair: false);
+                if (GetOwnerAccountId(active) is { } goneOwner && Clears(goneOwner))
+                {
+                    // An empty record and not null, or the next read would load the login from the file again.
+                    _cachedData = new TAuthData();
+                    MergeCredentials(_cachedData, active);
+                    _version++;
+                    _releaseVersion++;
+                    activeLoginRemoved = true;
+                    ActiveLoginRemoved?.Invoke();
+                }
+            }
+            throw;
+        }
+        finally
+        {
+            _admissionGate.Release();
+            if (activeLoginRemoved) ActiveLoginRemovalEnded?.Invoke();
+        }
+
+        bool Clears(Guid accountId) => accountIds is null || accountIds.Contains(accountId);
+    }
+
+    /// <summary>
+    /// Removes the logins whose account is not among <paramref name="existingAccountIds"/>, left by a delete that could not
+    /// remove their files. A login without an owner stays.
+    /// </summary>
+    public async Task ClearMissingAccountLoginsAsync(IReadOnlySet<Guid> existingAccountIds, CancellationToken cancellationToken)
+    {
+        var owners = new HashSet<Guid>();
+        lock (_lock)
+        {
+            // Read one by one: a folder of the copies that cannot be listed must not keep the active login in use.
+            try
+            {
+                if (ReadFile(_authFilePath) is { } persisted && GetOwnerAccountId(persisted) is { } owner) owners.Add(owner);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+            {
+                _logger.LogError(ex, "The owner of the stored {AuthDataLabel} login could not be read", AuthDataLabel);
+            }
+            try
+            {
+                foreach (string file in FilesIn(SavedLoginsFolder, "*.json"))
+                {
+                    if (Guid.TryParseExact(Path.GetFileNameWithoutExtension(file), "N", out Guid accountId)) owners.Add(accountId);
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _logger.LogError(ex, "The accounts' saved {AuthDataLabel} logins could not be listed", AuthDataLabel);
+            }
+        }
+
+        owners.ExceptWith(existingAccountIds);
+        await ClearAccountLoginsAsync(owners, accountsGone: true, cancellationToken);
+    }
+
+    private static string[] FilesIn(string folder, string pattern)
+    {
+        // Not asked with Directory.Exists first: it answers false for a folder the app may not enter.
+        try { return Directory.GetFiles(folder, pattern); }
+        catch (DirectoryNotFoundException) { return []; }
     }
 
     protected virtual TPersistedAuthData? ClearStoredLogin(TPersistedAuthData persisted) => null;
@@ -1138,10 +1271,9 @@ public abstract class AuthFileStorageServiceBase<TAuthData, TPersistedAuthData>
             _releaseVersion++;
             try
             {
-                // Not asked with File.Exists first: it answers false for a folder the app may not enter, and the
-                // sign-out would be reported as done while the login stays on the disk.
-                try { DeleteFile(_authFilePath); }
-                catch (DirectoryNotFoundException) { }
+                // Left by a save that was cut off; it can hold the login too
+                DeleteFileIfThere(_authFilePath + ".tmp");
+                DeleteFileIfThere(_authFilePath);
 
                 _cachedData = new TAuthData();
                 _version++;
@@ -1179,6 +1311,15 @@ public abstract class AuthFileStorageServiceBase<TAuthData, TPersistedAuthData>
     public string GetCredentialsFilePath() => _authFilePath;
 
     public string GetAuthDirectory() => _authDirectory;
+
+    // Not asked with File.Exists first: it answers false for a folder the app may not enter, and the sign-out would be
+    // reported as done while the login stays on the disk.
+    private void DeleteFileIfThere(string path)
+    {
+        try { DeleteFile(path); }
+        catch (FileNotFoundException) { }
+        catch (DirectoryNotFoundException) { }
+    }
 
     protected virtual void DeleteFile(string path) => File.Delete(path);
 }

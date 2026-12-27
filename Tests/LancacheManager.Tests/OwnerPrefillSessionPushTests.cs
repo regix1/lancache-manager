@@ -82,8 +82,9 @@ public sealed class OwnerPrefillSessionPushTests
 
         var sessionEvents = new[] { SignalREvents.CredentialChallenge, SignalREvents.AuthStateChanged, SignalREvents.DaemonSessionUpdated };
         var pushes = sends.Where(send => sessionEvents.Contains(send.EventName)).ToList();
-        Assert.True(pushes.Any(push => push.EventName == SignalREvents.CredentialChallenge),
-            "The owner's challenge was not pushed on the download hub at all, so the owner's own page never gets it");
+        Assert.Contains(pushes, push => push.EventName == SignalREvents.AuthStateChanged);
+        Assert.False(pushes.Any(push => push.EventName == SignalREvents.CredentialChallenge),
+            "The owner's challenge went out on the download hub, though the owner's page gets it over the prefill hub");
         var toEveryHolder = pushes
             .Where(push => push.Target.Member is "get_All" or "AllExcept"
                            || push.Target.Names.Contains(DownloadHub.AdminGroup)

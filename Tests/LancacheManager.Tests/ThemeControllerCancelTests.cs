@@ -3,6 +3,7 @@ using LancacheManager.Controllers;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
 using LancacheManager.Infrastructure.Data;
+using LancacheManager.Security;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -79,6 +80,10 @@ public sealed class ThemeControllerCancelTests : IDisposable
             .AddSingleton(notifications ?? DispatchProxy.Create<ISignalRNotificationService, NullReturningProxy>())
             .AddSingleton(new UserPreferencesService(
                 NullLogger<UserPreferencesService>.Instance, contexts ?? new ThrowingDbContextFactory()))
+            // Asked only whose session a changed choice belongs to.
+            .AddSingleton(new SessionService(
+                contexts ?? new ThrowingDbContextFactory(), apiKeyService: null!, NullLogger<SessionService>.Instance,
+                stateService: null!, signalR: null!, configuration: null!))
             .BuildServiceProvider();
         return ActivatorUtilities.CreateInstance<ThemeController>(services);
     }

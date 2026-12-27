@@ -682,7 +682,7 @@ const UserTab: React.FC = () => {
 
   const accountActions: AccountActions = {
     onEdit: (account: UserAccount) =>
-      setEditor({ account, username: account.username, password: '' }),
+      setEditor({ account, username: account.username, currentPassword: '', password: '' }),
     onSetDisabled: accountsState.setAccountDisabled,
     onDelete: (account: UserAccount) => setConfirmation({ account }),
     disablingAccountId: accountsState.disablingAccountId
@@ -962,7 +962,14 @@ const UserTab: React.FC = () => {
                       size="md"
                       fullWidth
                       disabled={mockMode}
-                      onClick={() => setEditor({ account: null, username: '', password: '' })}
+                      onClick={() =>
+                        setEditor({
+                          account: null,
+                          username: '',
+                          currentPassword: '',
+                          password: ''
+                        })
+                      }
                     >
                       {t('user.accounts.actions.create')}
                     </Button>
@@ -1016,6 +1023,7 @@ const UserTab: React.FC = () => {
         confirmation={confirmation}
         onConfirmationClose={() => setConfirmation(null)}
         saveAccount={accountsState.saveAccount}
+        changeOwnPassword={accountsState.changeOwnPassword}
         deleteAccount={accountsState.deleteAccount}
       />
     </div>

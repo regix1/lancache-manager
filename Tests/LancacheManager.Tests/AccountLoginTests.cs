@@ -1,11 +1,14 @@
 using System.Reflection;
 using LancacheManager.Controllers;
 using LancacheManager.Core.Interfaces;
+using LancacheManager.Core.Services;
 using LancacheManager.Hubs;
+using LancacheManager.Infrastructure.Data;
 using LancacheManager.Infrastructure.Services;
 using LancacheManager.Middleware;
 using LancacheManager.Models;
 using LancacheManager.Security;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
@@ -332,7 +335,7 @@ public sealed class AccountLoginTests : IDisposable
         await NewAccountAsync(database, "operator");
         var sign = NewSignIn(database, state);
 
-        var result = await sign.Controller.StartGuestAsync();
+        ActionResult<LoginResponse> result = await sign.Controller.StartGuestAsync(NewGuestBanCookie(database.Factory));
 
         var body = Assert.IsType<LoginResponse>(Assert.IsType<OkObjectResult>(result.Result).Value);
         Assert.True(body.Success);
@@ -390,7 +393,7 @@ public sealed class AccountLoginTests : IDisposable
         state.SetSetupCompleted(true);
         var sign = NewSignIn(database, state);
 
-        await Assert.ThrowsAsync<ForbiddenException>(() => sign.Controller.StartGuestAsync());
+        await Assert.ThrowsAsync<ForbiddenException>(() => sign.Controller.StartGuestAsync(NewGuestBanCookie(database.Factory)));
 
         await using var context = database.Factory.CreateDbContext();
         Assert.Empty(await context.UserSessions.ToListAsync());
@@ -409,7 +412,7 @@ public sealed class AccountLoginTests : IDisposable
         state.SetSetupCompleted(true);
         var sign = NewSignIn(database, state, authenticationEnabled: false);
 
-        var result = await sign.Controller.StartGuestAsync();
+        ActionResult<LoginResponse> result = await sign.Controller.StartGuestAsync(NewGuestBanCookie(database.Factory));
 
         var body = Assert.IsType<LoginResponse>(Assert.IsType<OkObjectResult>(result.Result).Value);
         Assert.Equal(SessionType.Guest, body.SessionType);
@@ -943,6 +946,12 @@ public sealed class AccountLoginTests : IDisposable
         DefaultHttpContext Request,
         SessionService Sessions,
         AccountLockout Lockout);
+
+    /// <summary>The cookie that keeps a banned guest banned, for the tests that call the guest start directly.</summary>
+    internal static GuestBanCookie NewGuestBanCookie(IDbContextFactory<AppDbContext> contexts) => new(
+        new ProtectedSessionIds(new EphemeralDataProtectionProvider()),
+        new PrefillSessionService(contexts, NullLogger<PrefillSessionService>.Instance),
+        new ConfigurationBuilder().Build());
 
     private SignIn NewSignIn(
         TestDatabase database,

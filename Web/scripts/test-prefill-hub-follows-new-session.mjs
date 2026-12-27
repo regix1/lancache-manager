@@ -5,7 +5,7 @@ import typescript from 'typescript';
 import { signInPushes, signInStore } from './prefill-page.mjs';
 import { createRedrawingComponent, redrawingReactUrl } from './redrawing-react.mjs';
 import { reply } from './sign-out-auth-service.mjs';
-import { moduleUrl } from './transpile-module.mjs';
+import { hubConnectionUrl, moduleUrl } from './transpile-module.mjs';
 
 /**
  * Two windows of one browser share one session cookie. Window A has a prefill page open, so it holds
@@ -56,6 +56,7 @@ const pump = async (turns = 12) => {
  */
 const sourceStubs = (windowId) => ({
   i18n: moduleUrl(`export default { t: (key) => key, language: 'en', on: () => undefined };`),
+  'services/hubConnection': hubConnectionUrl,
   'contexts/useMockMode': moduleUrl(
     `export const useMockMode = () => ({ mockMode: false, setMockMode: () => undefined });`
   ),

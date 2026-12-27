@@ -44,7 +44,7 @@ public sealed class PreferenceSaveBesideAStalledPushTests : IDisposable
             state.SetGuestRefreshRateLocked(false);
             var notifier = DispatchProxy.Create<ISignalRNotificationService, HeldNotifications>();
             var held = (HeldNotifications)(object)notifier;
-            held.ExpectedMethod = nameof(ISignalRNotificationService.NotifyAllAsync);
+            held.ExpectedMethod = nameof(ISignalRNotificationService.NotifySessionAsync);
             held.HoldsEverySend = true;
             var preferences = new UserPreferencesService(NullLogger<UserPreferencesService>.Instance, database.Factory);
             await using var app = new ServiceCollection().AddSingleton(preferences).BuildServiceProvider();

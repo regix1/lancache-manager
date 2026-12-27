@@ -4,6 +4,7 @@ using LancacheManager.Configuration;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace LancacheManager.Tests;
@@ -393,7 +394,7 @@ public sealed class DatasourceServiceAutoDiscoveryTests
         }
     }
 
-    private static void CreatePair(Fixture fixture, string cacheLeaf, string logsLeaf)
+    internal static void CreatePair(Fixture fixture, string cacheLeaf, string logsLeaf)
     {
         CreateHashBucket(Path.Combine(fixture.CachePath, cacheLeaf), "00");
         CreateAccessLog(Path.Combine(fixture.LogPath, logsLeaf));
@@ -410,7 +411,7 @@ public sealed class DatasourceServiceAutoDiscoveryTests
         Directory.CreateDirectory(Path.Combine(dir, hex));
     }
 
-    private sealed class Fixture : IDisposable
+    internal sealed class Fixture : IDisposable
     {
         public Fixture()
         {
@@ -425,7 +426,10 @@ public sealed class DatasourceServiceAutoDiscoveryTests
         public string CachePath { get; }
         public string LogPath { get; }
 
-        public DatasourceService BuildService(bool autoDiscover = true, IDictionary<string, string?>? extra = null)
+        public DatasourceService BuildService(
+            bool autoDiscover = true,
+            IDictionary<string, string?>? extra = null,
+            ILogger<DatasourceService>? logger = null)
         {
             var settings = new Dictionary<string, string?>
             {
@@ -446,7 +450,7 @@ public sealed class DatasourceServiceAutoDiscoveryTests
             var pathResolver = DispatchProxy.Create<IPathResolver, PathResolverProxy>();
             ((PathResolverProxy)(object)pathResolver).Root = Root;
 
-            return new DatasourceService(configuration, pathResolver, NullLogger<DatasourceService>.Instance);
+            return new DatasourceService(configuration, pathResolver, logger ?? NullLogger<DatasourceService>.Instance);
         }
 
         public void Dispose()

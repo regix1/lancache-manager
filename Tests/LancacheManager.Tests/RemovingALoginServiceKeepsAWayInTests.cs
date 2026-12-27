@@ -250,7 +250,8 @@ public sealed class RemovingALoginServiceKeepsAWayInTests : IDisposable
         ExternalSignInService signIns = SocialLoginTests.NewSignIns(installation.Access, installation.Database.Factory, installation.Sessions);
         OidcSettings google = Assert.IsType<OidcSettings>(installation.Access.GetLoginSettings("google", setup: true));
         ExternalSignInResult owner = Assert.IsType<ExternalSignInResult>(
-            await signIns.TryCreateSessionAsync(google, owner: true, GoogleIssuer, "owner-subject", new DefaultHttpContext()));
+            await signIns.TryCreateSessionAsync(
+                google, owner: true, GoogleIssuer, "owner-subject", new DefaultHttpContext(), setup: true));
         if (modeFromEnvironment)
         {
             Assert.True(await signIns.CompleteSetupAsync(
@@ -266,7 +267,7 @@ public sealed class RemovingALoginServiceKeepsAWayInTests : IDisposable
         return (installation, owner);
     }
 
-    private static async Task<bool> SignsInAsync(SignInModeScene process, string username, string password, string apiKey)
+    internal static async Task<bool> SignsInAsync(SignInModeScene process, string username, string password, string apiKey)
     {
         ActionResult<LoginResponse> answer = await process.Controller<AuthController>(null)
             .LoginAsync(new LoginRequest { Username = username, Password = password, ApiKey = apiKey });

@@ -158,7 +158,7 @@ public sealed class AccountWriteDuringSignInOffSwitchTests
     }
 
     /// <summary>The shipped hasher, with the switch run to its end while the password is hashed.</summary>
-    private sealed class SwitchWhileHashing(Func<Task<IActionResult?>> runSwitch) : IPasswordHasher<UserAccount>
+    internal sealed class SwitchWhileHashing(Func<Task<IActionResult?>> runSwitch) : IPasswordHasher<UserAccount>
     {
         private readonly PasswordHasher<UserAccount> _hasher = new();
 

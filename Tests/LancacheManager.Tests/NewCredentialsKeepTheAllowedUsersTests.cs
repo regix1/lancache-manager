@@ -202,7 +202,7 @@ public sealed class NewCredentialsKeepTheAllowedUsersTests : IDisposable
     internal static string SectionOf(LoginKind kind) => kind == LoginKind.CustomOidc ? "Oidc" : kind.ToString();
 
     /// <summary>New credentials that name exactly the users in <paramref name="allowed"/>.</summary>
-    private LoginSetupRequest Credentials(LoginKind kind, string secret, params string[] allowed)
+    internal LoginSetupRequest Credentials(LoginKind kind, string secret, params string[] allowed)
     {
         LoginSetupRequest request = Credentials(kind, secret);
         request.AllowedSubjects = [.. allowed];
@@ -240,6 +240,6 @@ public sealed class NewCredentialsKeepTheAllowedUsersTests : IDisposable
         return access.IdentityAllowed(login.Id, login.Revision, setup: false, ownerOnly: false, IssuerOf(login), subject);
     }
 
-    private static string IssuerOf(OidcSettings login)
+    internal static string IssuerOf(OidcSettings login)
         => login.Kind == LoginKind.GitHub ? GitHubEvents.Issuer : login.Authority;
 }

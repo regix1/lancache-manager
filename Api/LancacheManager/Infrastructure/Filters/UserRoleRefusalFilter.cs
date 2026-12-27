@@ -26,11 +26,7 @@ public sealed class UserRoleRefusalFilter : IAuthorizationFilter
             return;
         }
 
-        var method = context.HttpContext.Request.Method;
-        if (HttpMethods.IsGet(method)
-            || HttpMethods.IsHead(method)
-            || HttpMethods.IsOptions(method)
-            || HttpMethods.IsTrace(method))
+        if (AntiforgeryFilter.ChangesNothing(context.HttpContext.Request.Method))
         {
             return;
         }

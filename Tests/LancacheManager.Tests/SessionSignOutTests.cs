@@ -1,5 +1,7 @@
+using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using LancacheManager.Core.Interfaces;
 using LancacheManager.Models;
 using LancacheManager.Security;
 using Microsoft.AspNetCore.Http;
@@ -122,7 +124,7 @@ public sealed class SessionSignOutTests : IDisposable
             _apiKeyService,
             NullLogger<SessionService>.Instance,
             stateService: null!,
-            signalR: null!,
+            DispatchProxy.Create<ISignalRNotificationService, NullReturningProxy>(),
             _configuration);
 
     public void Dispose() => Directory.Delete(_root, recursive: true);

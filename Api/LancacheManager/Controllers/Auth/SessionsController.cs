@@ -227,12 +227,13 @@ public class SessionsController : ControllerBase
             if (!guest)
                 cleanup = PrefillDaemonServiceBase.TerminateGuestSessionsAsync(PrefillDaemonServiceBase.ResolveAllDaemons(scope.ServiceProvider),
                     id, "Session access revoked", PrefillDaemonServiceBase.AccessEndedReasonKey, currentSession?.Id.ToString());
+            // The revoke told the session's own windows and closed them.
             if (!target.IsRevoked)
-                await _signalR.NotifyAllAsync(SignalREvents.UserSessionRevoked, new
+                await _signalR.NotifySessionAsync(SignalREvents.UserSessionRevoked, new
                 {
                     sessionId = id.ToString(),
                     sessionType = target.SessionType.ToString().ToLowerInvariant()
-                });
+                }, await _sessionService.GetAudienceAsync(id) with { OwnGroup = false });
         }
         finally
         {
@@ -289,12 +290,14 @@ public class SessionsController : ControllerBase
             if (!guest)
                 cleanup = PrefillDaemonServiceBase.TerminateGuestSessionsAsync(PrefillDaemonServiceBase.ResolveAllDaemons(scope.ServiceProvider),
                     id, "Session deleted", PrefillDaemonServiceBase.AccessEndedReasonKey, currentSession?.Id.ToString());
+            // Asked while the row is there. The revoke told the session's own windows and closed them.
+            SessionAudience audience = await _sessionService.GetAudienceAsync(id) with { OwnGroup = false };
             if (!target.IsRevoked)
-                await _signalR.NotifyAllAsync(SignalREvents.UserSessionRevoked, new
+                await _signalR.NotifySessionAsync(SignalREvents.UserSessionRevoked, new
                 {
                     sessionId = id.ToString(),
                     sessionType = target.SessionType.ToString().ToLowerInvariant()
-                });
+                }, audience);
             var stopped = await cleanup;
             if (!stopped.Success)
             {
@@ -305,11 +308,11 @@ public class SessionsController : ControllerBase
             }
             if (!await _sessionService.DeleteSessionAsync(id))
                 return NotFound(ApiResponse.NotFound("Session"));
-            await _signalR.NotifyAllAsync(SignalREvents.UserSessionDeleted, new
+            await _signalR.NotifySessionAsync(SignalREvents.UserSessionDeleted, new
             {
                 sessionId = id.ToString(),
                 sessionType = target.SessionType.ToString().ToLowerInvariant()
-            });
+            }, audience);
             return Ok(MessageResponse.Ok("Session permanently deleted"));
         }
         finally
@@ -374,11 +377,12 @@ public class SessionsController : ControllerBase
 
             // The stored rate, not the request text: the store reads the text case-insensitively and keeps
             // null for an empty or unknown one, and the session's window applies exactly what is stored.
-            PushOrder.Send(() => _signalR.NotifyAllAsync(SignalREvents.GuestRefreshRateUpdated, new
+            SessionAudience audience = await _sessionService.GetAudienceAsync(id);
+            PushOrder.Send(() => _signalR.NotifySessionAsync(SignalREvents.GuestRefreshRateUpdated, new
             {
                 sessionId = id.ToString(),
                 refreshRate = result.RefreshRate
-            }));
+            }, audience));
         }
         finally
         {
@@ -480,9 +484,9 @@ public class SessionsController : ControllerBase
                 }
                 catch (Exception ex) { failures.Add(ex); }
             }
-            // A guest can sign in while this runs; naming the ended sessions keeps that window signed in.
+            // Each revoke told its guest. An open Users page reloads its list on this event.
             if (ended.Count != 0)
-                await _signalR.NotifyAllAsync(SignalREvents.UserSessionsCleared, new { clearedCount = ended.Count, sessionType = "guest", sessionIds = ended });
+                await _signalR.NotifyAdminAsync(SignalREvents.UserSessionsCleared, new { clearedCount = ended.Count, sessionType = "guest", sessionIds = ended });
         }
         finally
         {

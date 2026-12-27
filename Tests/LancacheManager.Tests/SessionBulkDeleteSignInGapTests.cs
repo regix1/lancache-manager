@@ -101,13 +101,8 @@ public sealed class SessionBulkDeleteSignInGapTests
                 .WaitAsync(TimeSpan.FromSeconds(60));
 
             Assert.Equal(OperationStatus.Completed, tracker.GetOperation(operationId)!.Status);
-            var cleared = sent.Invocations
-                .Where(call => call.Method == nameof(ISignalRNotificationService.NotifyAllAsync)
-                    && Equals(call.Args[0], SignalREvents.UserSessionsCleared))
-                .Select(call => call.Args[1])
-                .LastOrDefault();
-            var named = (cleared?.GetType().GetProperty("sessionIds")?.GetValue(cleared) as IEnumerable<string>)?.ToHashSet()
-                ?? [];
+            // The main administrator's windows hear of every ended session.
+            HashSet<string> named = DatabaseResetSessionsClearedTests.SessionsNamedTo(sent, DownloadHub.MainAdminGroup).ToHashSet();
             broken.AddRange(await MismatchesAsync(database, presence, moment, signedIn, named));
         }
 

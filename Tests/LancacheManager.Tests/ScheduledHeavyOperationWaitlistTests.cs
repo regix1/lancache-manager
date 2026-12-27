@@ -355,7 +355,7 @@ public sealed class ScheduledHeavyOperationWaitlistTests
         var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
         while (true)
         {
-            if (tracker.GetOperation(operationId) is { } operation && operation.Status.IsTerminal()) return operation;
+            if (tracker.GetOperation(operationId) is { } operation && CacheScanDetectionPhaseTests.HasEnded(operation)) return operation;
             Assert.True(DateTime.UtcNow < deadline, $"Operation {operationId} never ended");
             await Task.Delay(10);
         }

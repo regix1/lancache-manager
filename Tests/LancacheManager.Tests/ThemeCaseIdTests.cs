@@ -216,7 +216,7 @@ public sealed class ThemeCaseIdTests : IDisposable
         IPathResolver paths = DispatchProxy.Create<IPathResolver, PathResolverProxy>();
         ((PathResolverProxy)(object)paths).Root = Path.GetDirectoryName(_themes.ThemesDirectory)!;
         ThemeController controller = new(
-            new ConfigurationBuilder().Build(), log, paths, null!, Quiet(), null!);
+            new ConfigurationBuilder().Build(), log, paths, null!, Quiet(), null!, null!);
         controller.ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() };
 
         ThemeInfo listed = Assert.Single(await ListAsync(controller));

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Reflection;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
@@ -93,7 +94,10 @@ public sealed partial class PrefillContainerOrchestrationTests
             Assert.Equal("signalr.scheduledPrefill.skippedOverlap", card.GetProperty("stageKey").GetString());
             Assert.Equal(1, ((RunClient)(object)client).StartCount);
 
-            var tick = typeof(ScheduledPrefillService).GetMethod("ExecuteWorkAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            // The refused start frees its schedule after its ending is sent, and the tick restores no run before that.
+            var claimed = (ConcurrentDictionary<Guid, Guid>)CacheScanGateHarness.GetField(scheduler, "_runningSchedules")!;
+            await WaitUntilAsync(() => claimed.IsEmpty);
+            MethodInfo tick = typeof(ScheduledPrefillService).GetMethod("ExecuteWorkAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
             await ((Task)tick.Invoke(scheduler, [CancellationToken.None])!).WaitAsync(TestTimeout);
             await WaitUntilAsync(() => tracker.GetOperation(runId) is not null);
             Assert.Equal(OperationStatus.Running, tracker.GetOperation(runId)!.Status);

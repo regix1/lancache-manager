@@ -765,6 +765,7 @@ public sealed class PrefillTrafficSeparationTests : IDisposable
         Assert.Equal(
             [SignalREvents.DownloadsRefresh, SignalREvents.PrefillTrafficSettingChanged],
             recorder.Events.Select(item => item.EventName));
+        Assert.All(recorder.Events, item => Assert.Equal(nameof(ISignalRNotificationService.NotifyAllAsync), item.Method));
     }
 
     [Fact]
@@ -1353,6 +1354,7 @@ public sealed class PrefillTrafficSeparationTests : IDisposable
             (_, _) => Task.FromResult(new Dictionary<string, ClientGroupAssignment>())));
         CacheScanGateHarness.SetField(controller, "_clientHostnameService", CacheScanGateHarness.CreateProxy<IClientHostnameService>(
             (_, _) => Task.FromResult(new ClientHostnameLookupOutcome(new Dictionary<string, string>(), ClientHostnamesReason.None))));
+        controller.ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() };
 
         ActionResult<List<ClientStatsWithGroup>> result = await controller.GetClientsAsync(includeExcluded: includeExcluded, cancellationToken: CancellationToken.None);
         return Assert.IsType<List<ClientStatsWithGroup>>(Assert.IsType<OkObjectResult>(result.Result).Value);

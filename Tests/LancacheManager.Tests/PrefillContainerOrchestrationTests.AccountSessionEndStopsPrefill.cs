@@ -140,7 +140,8 @@ public sealed partial class PrefillContainerOrchestrationTests
 
         var answer = signIn == "password"
             ? await controller.LoginAsync(new LoginRequest { Username = "colleague", Password = ColleaguePassword, ApiKey = scene.ApiKey })
-            : await controller.StartGuestAsync();
+            : await controller.StartGuestAsync(
+                AccountLoginTests.NewGuestBanCookie(app.GetRequiredService<IDbContextFactory<AppDbContext>>()));
 
         Assert.IsType<OkObjectResult>(answer.Result);
         Assert.True(

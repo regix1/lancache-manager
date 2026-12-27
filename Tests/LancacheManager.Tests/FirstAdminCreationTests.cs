@@ -361,6 +361,26 @@ public sealed class FirstAdminCreationTests : IDisposable
         Assert.Equal("midnight", Assert.Single(context.UserPreferences).SelectedTheme);
     }
 
+    /// <summary>
+    /// With sign-in on and no account, the API key alone saves the access settings within the hour. If a save
+    /// started the hour anew, the key could keep it open for good.
+    /// </summary>
+    [Fact]
+    public async Task AccessSettingsSavedWithinTheHourDoNotMoveItsEndAsync()
+    {
+        await using SignInModeScene scene = await SignInModeScene.SignedInInstallationAsync();
+        AccountClaimWindow window = scene.App.GetRequiredService<AccountClaimWindow>();
+        DateTime soon = DateTime.UtcNow.AddMinutes(5);
+        Deadline().SetValue(window, soon);
+
+        ActionResult<AccessSetupResponse> saved = await scene.Controller<AccessController>(null).SetUpAsync(
+            new AccessSetupRequest { Mode = AccountMode.Password, ApiKey = scene.ApiKey.GetApiKey() });
+
+        Assert.IsType<OkObjectResult>(saved.Result);
+        Assert.Equal(AccountMode.Password, scene.Access.GetMode());
+        Assert.Equal(soon, Deadline().GetValue(window));
+    }
+
     public void Dispose() => Directory.Delete(_root, recursive: true);
 
     private IConfiguration NewConfiguration(bool authenticationEnabled) =>
@@ -378,14 +398,11 @@ public sealed class FirstAdminCreationTests : IDisposable
     /// Moves the deadline into the past, which is the one thing a test cannot do by waiting: the
     /// window is an hour long and is fixed when the instance is built.
     /// </summary>
-    private static void CloseWindow(AccountClaimWindow window)
-    {
-        var deadline = typeof(AccountClaimWindow)
-            .GetField("_closesAtUtc", BindingFlags.NonPublic | BindingFlags.Instance)
-            ?? throw new InvalidOperationException("AccountClaimWindow no longer has a _closesAtUtc field.");
+    private static void CloseWindow(AccountClaimWindow window) => Deadline().SetValue(window, DateTime.UtcNow.AddMinutes(-1));
 
-        deadline.SetValue(window, DateTime.UtcNow.AddMinutes(-1));
-    }
+    private static FieldInfo Deadline()
+        => typeof(AccountClaimWindow).GetField("_closesAtUtc", BindingFlags.NonPublic | BindingFlags.Instance)
+            ?? throw new InvalidOperationException("AccountClaimWindow no longer has a _closesAtUtc field.");
 
     private static AccountSetupController NewController(
         IDbContextFactory<AppDbContext> dbContextFactory,

@@ -129,7 +129,8 @@ public class AuthController : ControllerBase
         // disabled-authentication session all leave AccountId null (UserSession.cs:29).
         var isMainAdmin = false;
         var ownerPasswordEnabled = false;
-        bool noAccountExists = false;
+        // Null while the server cannot tell.
+        bool? accountExists = null;
         if (session?.AccountId is { } accountId)
         {
             try
@@ -145,14 +146,11 @@ public class AuthController : ControllerBase
             try { ownerPasswordEnabled = await _accessService.HasOwnerPasswordAsync(); }
             catch (Exception ex) { _logger.LogWarning(ex, "Failed to check if the main admin has local credentials"); }
 
-            // While sign-in is off and no account exists, nobody is the main administrator, yet the setup
-            // takes new credentials for a stored service. The caller gets the allowed users with them, so
-            // the setup shows the list it would replace.
-            if (!authenticationEnabled)
-            {
-                try { noAccountExists = !await _accessService.RequiresMainAdminAsync(); }
-                catch (Exception ex) { _logger.LogWarning(ex, "Failed to check if an account exists"); }
-            }
+            // While no account exists nobody is the main administrator, yet the setup takes new credentials for
+            // a stored service. It then says that a list of allowed users is stored, and with sign-in off it
+            // shows the list it would replace.
+            try { accountExists = await _accessService.RequiresMainAdminAsync(); }
+            catch (Exception ex) { _logger.LogWarning(ex, "Failed to check if an account exists"); }
         }
 
         // Determine per-service prefill access
@@ -237,10 +235,14 @@ public class AuthController : ControllerBase
         var modeState = _accessService?.GetModeState();
         var showsEnvironment = session?.SessionType.IsAccountHolder() == true
             || (modeState?.SetupRequired ?? false);
-        List<LoginServiceResponse> loginServices = _accessService?.GetLoginServices(includeAllowedSubjects: isMainAdmin || noAccountExists) ?? [];
+        bool namesAllowedSubjects = isMainAdmin || (!authenticationEnabled && accountExists == false);
+        bool mayConfigure = isMainAdmin || accountExists != true;
+        List<LoginServiceResponse> loginServices = _accessService?.GetLoginServices(namesAllowedSubjects, mayConfigure) ?? [];
+        List<LoginServiceResponse> incompleteLoginServices =
+            _accessService?.GetIncompleteLoginServices(namesAllowedSubjects, mayConfigure, showsEnvironment) ?? [];
         if (!showsEnvironment)
         {
-            foreach (var loginService in loginServices)
+            foreach (LoginServiceResponse loginService in loginServices.Concat(incompleteLoginServices))
             {
                 loginService.EnvironmentFields = [];
             }
@@ -260,7 +262,7 @@ public class AuthController : ControllerBase
             OwnerPasswordEnabled = ownerPasswordEnabled,
             SignInModeFromEnvironment = showsEnvironment && (modeState?.ModeFromEnvironment ?? false),
             LoginServices = loginServices,
-            IncompleteLoginServices = showsEnvironment ? _accessService?.GetIncompleteLoginServices() ?? [] : [],
+            IncompleteLoginServices = incompleteLoginServices,
             OwnerLoginServices = _accessService?.GetOwnerLoginServices() ?? [],
             LoginSetupPending = _accessService?.HasPendingOidc() ?? false,
             PendingLoginKind = _accessService?.GetPendingLoginKind(),
@@ -288,6 +290,24 @@ public class AuthController : ControllerBase
             RiotPrefillExpiresAt = riotPrefillExpiresAt,
             XboxPrefillEnabled = xboxPrefillEnabled,
             XboxPrefillExpiresAt = xboxPrefillExpiresAt
+        });
+    }
+
+    /// <summary>
+    /// Returns the token a page sends with each live connection it opens.
+    /// </summary>
+    /// <remarks>
+    /// The live connections under /hubs refuse a caller who sends the session cookie alone. The token
+    /// belongs to the session of this request, so a page asks for a new one before each connection.
+    /// </remarks>
+    [HttpGet("hub-token")]
+    [ProducesResponseType(typeof(HubTokenResponse), StatusCodes.Status200OK)]
+    public ActionResult<HubTokenResponse> GetHubToken([FromServices] ProtectedSessionIds sessionIds)
+    {
+        Response.Headers.CacheControl = "no-store";
+        return Ok(new HubTokenResponse
+        {
+            Token = sessionIds.Protect(HubTokenMiddleware.Purpose, HttpContext.GetRequiredSessionId())
         });
     }
 
@@ -413,11 +433,13 @@ public class AuthController : ControllerBase
             // existed, and every other session already existed for that sweep. So only this session is
             // read against the sweep's rule again, and it ends here when the saved mode refuses it. A new
             // password is stored before the account's sessions are ended, so a password replaced since the
-            // check above either ended this session already or is seen by the stamp.
+            // check above either ended this session already or is seen by the stamp. A new API key is stored
+            // before the sessions are cleared in the same way, so the key is asked again here.
             bool refusedByMode = _accessService is not null
                 && !_accessService.UsesPassword()
                 && !_accessService.AllowsOwnerPassword(account);
             if (refusedByMode
+                || (keyRequired && !_apiKeyService.ValidateApiKey(request.ApiKey))
                 || !await StampSignInAsync(
                     account.Id,
                     account.PasswordHash,
@@ -450,11 +472,11 @@ public class AuthController : ControllerBase
         _sessionService.SetSessionCookie(HttpContext, rawToken, session.ExpiresAtUtc);
 
         // Broadcast session created
-        await _signalR.NotifyAllAsync(SignalREvents.UserSessionCreated, new
+        await _signalR.NotifySessionAsync(SignalREvents.UserSessionCreated, new
         {
             sessionId = session.Id.ToString(),
             sessionType = session.SessionType
-        });
+        }, new SessionAudience(session.Id, account.IsMainAdmin, OwnGroup: false));
 
         return Ok(new LoginResponse
         {
@@ -619,7 +641,7 @@ public class AuthController : ControllerBase
     [EnableRateLimiting("auth")]
     [HttpPost("guest")]
     [ProducesResponseType(typeof(LoginResponse), StatusCodes.Status200OK)]
-    public async Task<ActionResult<LoginResponse>> StartGuestAsync()
+    public async Task<ActionResult<LoginResponse>> StartGuestAsync([FromServices] GuestBanCookie guestBanCookie)
     {
         if (!_sessionService.IsGuestAccessEnabled())
         {
@@ -708,6 +730,9 @@ public class AuthController : ControllerBase
                 await _sessionService.GrantXboxPrefillAccessAsync(session.Id, _stateService.GetXboxGuestPrefillDurationHours());
             }
 
+            await guestBanCookie.RememberAsync(HttpContext, session.Id,
+                existingSession is { SessionType: SessionType.Guest } ? existingSession.Id : null);
+
             await _sessionService.EndReplacedSessionAsync(existingSession, HttpContext.RequestServices);
         }
         catch
@@ -719,11 +744,11 @@ public class AuthController : ControllerBase
         _sessionService.SetSessionCookie(HttpContext, rawToken, session.ExpiresAtUtc);
 
         // Broadcast session created
-        await _signalR.NotifyAllAsync(SignalREvents.UserSessionCreated, new
+        await _signalR.NotifySessionAsync(SignalREvents.UserSessionCreated, new
         {
             sessionId = session.Id.ToString(),
             sessionType = session.SessionType
-        });
+        }, new SessionAudience(session.Id, MainAdminOnly: false, OwnGroup: true));
 
         return Ok(new LoginResponse
         {
@@ -820,13 +845,13 @@ public class AuthController : ControllerBase
                         cleanup = PrefillDaemonServiceBase.TerminateGuestSessionsAsync(PrefillDaemonServiceBase.ResolveAllDaemons(HttpContext.RequestServices),
                             session.Id, "Signed out", PrefillDaemonServiceBase.AccessEndedReasonKey, session.Id.ToString());
 
-                    // Broadcast session revoked
+                    // Broadcast session revoked. The revoke told the session's own windows and closed them.
                     if (revoked)
-                        await _signalR.NotifyAllAsync(SignalREvents.UserSessionRevoked, new
+                        await _signalR.NotifySessionAsync(SignalREvents.UserSessionRevoked, new
                         {
                             sessionId = session.Id.ToString(),
                             sessionType = session.SessionType
-                        });
+                        }, await _sessionService.GetAudienceAsync(session.Id) with { OwnGroup = false });
                 }
                 finally
                 {
@@ -1632,32 +1657,27 @@ public class AuthController : ControllerBase
                 enabled = request.Enabled,
                 prefillExpiresAt
             };
-            PushOrder.Send(() => _signalR.NotifyAllAsync(SignalREvents.GuestPrefillPermissionChanged, announced));
+            SessionAudience audience = await _sessionService.GetAudienceAsync(sessionId);
+            PushOrder.Send(() => _signalR.NotifySessionAsync(SignalREvents.GuestPrefillPermissionChanged, announced, audience));
         }
         finally
         {
             _guestConfigWriteLock.Release();
         }
 
+        // Extending the right moves the end of a prefill that already runs.
+        if (request.Enabled && PrefillDaemonServiceBase.ResolveDaemon(HttpContext.RequestServices, platform) is { } daemon)
+            await daemon.MoveGuestEndAsync(sessionId);
+
         // A start still under way ends itself: the prefill hub reads the stored access again once its container is up.
         if (!request.Enabled && updatedSession?.SessionType == SessionType.Guest
-            && PrefillDaemonServiceBase.ResolveDaemon(HttpContext.RequestServices, platform) is { } daemon)
+            && await StopGuestPrefillsAsync(sessionId, platform) is > 0 and int unfinished)
         {
-            Task[] stops = daemon.GetAllSessions(includeTerminating: true)
-                .Where((DaemonSession prefill) => prefill.UserId == sessionId && PrefillSessionService.IsTerminatableByAdmin(prefill))
-                .Select((DaemonSession prefill) => daemon.TerminateSessionAsync(prefill.Id, "Guest prefill access turned off", force: true,
-                    HttpContext.GetUserSession()?.Id.ToString(), reasonKey: PrefillDaemonServiceBase.AccessEndedReasonKey))
-                .ToArray();
-            try { await Task.WhenAll(stops); }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "Prefill cleanup for session {SessionId} is incomplete; unfinished stages remain available for retry", sessionId);
-                ErrorResponse error = ApiResponse.Error("Prefill access is off, but the running prefill could not be stopped.",
-                    $"{stops.Count((Task stop) => !stop.IsCompletedSuccessfully)} sessions still require cleanup.");
-                error.StatusCode = StatusCodes.Status503ServiceUnavailable;
-                error.StageKey = "errors.prefill.accessOffCleanupIncomplete";
-                return StatusCode(StatusCodes.Status503ServiceUnavailable, error);
-            }
+            ErrorResponse error = ApiResponse.Error("Prefill access is off, but the running prefill could not be stopped.",
+                $"{unfinished} sessions still require cleanup.");
+            error.StatusCode = StatusCodes.Status503ServiceUnavailable;
+            error.StageKey = "errors.prefill.accessOffCleanupIncomplete";
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, error);
         }
 
         return Ok(new GuestPrefillToggleResponse
@@ -1767,46 +1787,104 @@ public class AuthController : ControllerBase
 
     /// <summary>
     /// Stores guest prefill defaults and gives the signed-in guests every service in <paramref name="turnedOn"/>.
-    /// The grants run first: one that fails refuses the request with nothing stored, so saving again still counts
-    /// as turning the service on, and a guest who has the right already is passed over. Returns the number of
-    /// guests granted per service.
+    /// The rights are written first and committed after the defaults are stored: a failure before that refuses the
+    /// request with neither, so saving again still counts as turning the service on, and a guest who has the right
+    /// already is passed over. A failure after it no longer refuses the request, because the defaults are in force; the
+    /// second grant then gives the right to the guests still without it. The guests' pages hear of a right only once it
+    /// is surely stored. Returns the number of guests granted per service.
     /// </summary>
     private async Task<Dictionary<PrefillPlatform, int>> StoreGuestPrefillDefaultsAsync(
         List<(PrefillPlatform Service, int DurationHours)> turnedOn,
         Action store)
     {
         var grantCounts = new Dictionary<PrefillPlatform, int>();
-        foreach ((PrefillPlatform service, int durationHours) in turnedOn)
+        if (turnedOn.Count == 0)
         {
-            await GrantAsync(service, durationHours);
+            StoreInOneWrite();
+            return grantCounts;
         }
 
-        store();
+        var granted = new HashSet<(PrefillPlatform Service, GuestPrefillGrantResult Guest)>();
+        bool stored = false;
+        bool committed = false;
+        try
+        {
+            await _sessionService.GrantDefaultPrefillToEligibleGuestSessionsAsync(turnedOn, granted, () =>
+            {
+                StoreInOneWrite();
+                stored = true;
+            });
+            committed = true;
+        }
+        catch (Exception ex) when (stored)
+        {
+            _logger.LogError(ex, "The guest prefill defaults are stored, but the database did not confirm the guests' rights; they are granted again");
+        }
 
         // A guest who signed in after the first grant and before the store got the old default.
         foreach ((PrefillPlatform service, int durationHours) in turnedOn)
         {
+            var late = new HashSet<(PrefillPlatform Service, GuestPrefillGrantResult Guest)>();
+            bool lateCommitted = false;
             try
             {
-                await GrantAsync(service, durationHours);
+                await _sessionService.GrantDefaultPrefillToEligibleGuestSessionsAsync([(service, durationHours)], late);
+                lateCommitted = true;
             }
             catch (Exception ex)
             {
                 _logger.LogError(ex,
-                    "The {Service} guest prefill default is stored, but guests who signed in during the save could not be granted it", service);
+                    "The {Service} guest prefill default is stored, but not every signed-in guest could be granted it", service);
             }
+
+            // Once this grant is through, every guest of the first one holds the right, also when its commit was lost. A
+            // guest in both was granted again, so only the later end counts.
+            IEnumerable<GuestPrefillGrantResult> first = committed || lateCommitted ? GuestsOf(service, granted) : [];
+            IEnumerable<GuestPrefillGrantResult> second = lateCommitted ? GuestsOf(service, late) : [];
+            await AnnounceGrantsAsync(service, [.. second.UnionBy(first, (GuestPrefillGrantResult guest) => guest.SessionId)]);
         }
 
         return grantCounts;
 
-        async Task GrantAsync(PrefillPlatform service, int durationHours)
+        void StoreInOneWrite() => _stateService.UpdateState((AppState _) => store());
+
+        static IEnumerable<GuestPrefillGrantResult> GuestsOf(
+            PrefillPlatform service, HashSet<(PrefillPlatform Service, GuestPrefillGrantResult Guest)> grants)
+            => grants.Where(grant => grant.Service == service).Select(grant => grant.Guest);
+
+        async Task AnnounceGrantsAsync(PrefillPlatform service, IReadOnlyList<GuestPrefillGrantResult> guests)
         {
-            IReadOnlyList<GuestPrefillGrantResult> grants =
-                await _sessionService.GrantDefaultPrefillToEligibleGuestSessionsAsync(service, durationHours);
             // The browser's names for the services are the enum names in lower case; ToService() gives the log names.
-            EmitDefaultPrefillGrants(grants, service.ToString().ToLowerInvariant());
-            grantCounts[service] = grantCounts.GetValueOrDefault(service) + grants.Count;
+            EmitDefaultPrefillGrants(guests, service.ToString().ToLowerInvariant());
+            grantCounts[service] = grantCounts.GetValueOrDefault(service) + guests.Count;
+            foreach (GuestPrefillGrantResult guest in guests)
+            {
+                if (PrefillDaemonServiceBase.ResolveDaemon(HttpContext.RequestServices, service) is { } daemon)
+                    await daemon.MoveGuestEndAsync(guest.SessionId);
+            }
         }
+    }
+
+    /// <summary>
+    /// Ends the prefills a guest runs on one service after the right for it ended. Returns how many could not be
+    /// ended.
+    /// </summary>
+    private async Task<int> StopGuestPrefillsAsync(Guid sessionId, PrefillPlatform platform)
+    {
+        if (PrefillDaemonServiceBase.ResolveDaemon(HttpContext.RequestServices, platform) is not { } daemon)
+            return 0;
+
+        Task[] stops = daemon.GetAllSessions(includeTerminating: true)
+            .Where((DaemonSession prefill) => prefill.UserId == sessionId && PrefillSessionService.IsTerminatableByAdmin(prefill))
+            .Select((DaemonSession prefill) => daemon.TerminateSessionAsync(prefill.Id, "Guest prefill access turned off", force: true,
+                HttpContext.GetUserSession()?.Id.ToString(), reasonKey: PrefillDaemonServiceBase.AccessEndedReasonKey))
+            .ToArray();
+        try { await Task.WhenAll(stops); }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Prefill cleanup for session {SessionId} is incomplete; unfinished stages remain available for retry", sessionId);
+        }
+        return stops.Count((Task stop) => !stop.IsCompletedSuccessfully);
     }
 
     private void EmitDefaultPrefillGrants(
@@ -1815,13 +1893,13 @@ public class AuthController : ControllerBase
     {
         foreach (var grant in grants)
         {
-            PushOrder.Send(() => _signalR.NotifyAllAsync(SignalREvents.GuestPrefillPermissionChanged, new
+            PushOrder.Send(() => _signalR.NotifySessionAsync(SignalREvents.GuestPrefillPermissionChanged, new
             {
                 sessionId = grant.SessionId.ToString(),
                 service,
                 enabled = true,
                 prefillExpiresAt = DateTime.SpecifyKind(grant.PrefillExpiresAtUtc, DateTimeKind.Utc)
-            }));
+            }, new SessionAudience(grant.SessionId, MainAdminOnly: false, OwnGroup: true)));
         }
     }
 

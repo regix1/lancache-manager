@@ -1580,11 +1580,18 @@ public class OperationConflictCheckerTests
 
     internal static async Task WaitForStatusAsync(UnifiedOperationTracker tracker, Guid operationId, OperationStatus status)
     {
-        for (var attempt = 0; attempt < 200 && tracker.GetOperation(operationId)?.Status != status; attempt++)
+        for (var attempt = 0; attempt < 200 && Read() != status; attempt++)
         {
             await Task.Delay(25);
         }
-        Assert.Equal(status, tracker.GetOperation(operationId)?.Status);
+        Assert.Equal(status, Read());
+
+        // The tracker writes an ending under this lock, the status before the message that callers read next.
+        OperationStatus? Read()
+        {
+            if (tracker.GetOperation(operationId) is not { } operation) return null;
+            lock (operation) return operation.Status;
+        }
     }
 
 

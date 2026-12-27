@@ -9,6 +9,7 @@ using LancacheManager.Core.Services.SteamPrefill;
 using LancacheManager.Hubs;
 using LancacheManager.Infrastructure.Extensions;
 using LancacheManager.Infrastructure.Utilities;
+using LancacheManager.Middleware;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -221,6 +222,12 @@ public class StatsController : ControllerBase
         [FromQuery] bool includeExcluded = false,
         CancellationToken cancellationToken = default)
     {
+        // The hidden clients are for the client management page, which only an administrator opens.
+        if (includeExcluded && HttpContext.GetUserSession()?.SessionType == SessionType.User)
+        {
+            return Forbid();
+        }
+
         // Get configuration
         var maxLimit = _apiOptions.Value.MaxClientsPerRequest;
         var defaultLimit = _apiOptions.Value.DefaultClientsLimit;
@@ -284,7 +291,7 @@ public class StatsController : ControllerBase
     /// newest run recorded before this install recorded run addresses.
     /// </remarks>
     [HttpGet("exclusions")]
-    [Authorize(Policy = "AccountHolder")]
+    [Authorize(Policy = "AccountHolder", Roles = "admin")]
     [ProducesResponseType(typeof(StatsExclusionsResponse), StatusCodes.Status200OK)]
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Style", "IDE1006", Justification = "The existing public method name is retained for API compatibility.")]
     public async Task<ActionResult<StatsExclusionsResponse>> GetExcludedClients(CancellationToken cancellationToken = default)

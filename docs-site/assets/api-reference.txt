@@ -1,6 +1,6 @@
 # LANCache Manager API Reference
 
-Every HTTP endpoint LANCache Manager serves: 372 operations across 6 groups, generated from the OpenAPI document of `LancacheManager | v1` version `1.0.0`.
+Every HTTP endpoint LANCache Manager serves: 375 operations across 6 groups, generated from the OpenAPI document of `LancacheManager | v1` version `1.0.0`.
 
 This is a flattened summary meant to be read by a person or pasted into a chat with an AI assistant. It is not the OpenAPI document itself. A running instance serves the interactive reference at `/scalar` and the full machine-readable document at `/openapi/v1.json`, both of which take an admin session or the API key.
 
@@ -15,8 +15,8 @@ This is a flattened summary meant to be read by a person or pasted into a chat w
 
 ## Groups
 
-- **Access** (74 endpoints) - Sign in, sessions, API keys, and per-user settings.
-- **Cache and Games** (72 endpoints) - Cached content, game and depot identification, and game artwork.
+- **Access** (76 endpoints) - Sign in, sessions, API keys, and per-user settings.
+- **Cache and Games** (73 endpoints) - Cached content, game and depot identification, and game artwork.
 - **Clients** (11 endpoints) - Cache clients, their groups, and their hostname mappings.
 - **Downloads and Reporting** (44 endpoints) - Download history, dashboard figures, statistics, speeds, events, and logs.
 - **Prefill** (120 endpoints) - Platform prefill daemons, their schedules, and their administration.
@@ -43,7 +43,7 @@ Reads one account, through the same query the list is built from. An account the
 not see answers as one that does not exist.
 
 Parameters: `id` (path): string
-Response 200 (`AccountResponse`): `id?: string`, `username?: string`, `role?: SessionType`, `isMainAdmin?: boolean`, `isDisabled?: boolean`, `createdAtUtc?: string`, `lastLoginAtUtc?: string?`, `updatedAtUtc?: string?`, `fingerprint?: string`
+Response 200 (`AccountResponse`): `id?: string`, `username?: string`, `role?: SessionType`, `isMainAdmin?: boolean`, `isDisabled?: boolean`, `hasPassword?: boolean?`, `createdAtUtc?: string`, `lastLoginAtUtc?: string?`, `updatedAtUtc?: string?`, `fingerprint?: string`
 
 ### GET /api/api-keys/status
 
@@ -117,6 +117,14 @@ Returns the Xbox guest-prefill defaults.
 
 Response 200 (`EpicGuestPrefillConfigResponse`): `enabledByDefault?: boolean`, `durationHours?: integer`, `maxThreadCount?: integer?`
 
+### GET /api/auth/hub-token
+
+Access: requires a signed-in session
+
+Returns the token a page sends with each live connection it opens.
+
+Response 200 (`HubTokenResponse`): `token?: string`
+
 ### GET /api/auth/login/apple/complete
 
 Access: public
@@ -165,7 +173,6 @@ Access: requires a signed-in session
 
 Gets the Steam Web API status.
 
-Parameters: `forceRefresh`? (query): boolean
 Response 200 (`SteamApiStatusResponse`): `canManage?: boolean`, `ownershipReason?: string?`, `version?: string`, `isV2Available?: boolean`, `isV1Available?: boolean`, `hasApiKey?: boolean`, `isFullyOperational?: boolean`, `message?: string?`, `lastChecked?: string`
 
 ### GET /api/steam-auth/status
@@ -461,6 +468,14 @@ Saves a Steam Web API key with encrypted storage.
 
 Body (`SaveApiKeyRequest`): `apiKey?: string`
 
+### POST /api/steam-api-keys/status/refresh
+
+Access: requires a signed-in session
+
+Asks Steam again whether the Web API answers, and returns the new status.
+
+Response 200 (`SteamApiStatusResponse`): `canManage?: boolean`, `ownershipReason?: string?`, `version?: string`, `isV2Available?: boolean`, `isV1Available?: boolean`, `hasApiKey?: boolean`, `isFullyOperational?: boolean`, `message?: string?`, `lastChecked?: string`
+
 ### POST /api/steam-api-keys/test
 
 Access: requires a signed-in session
@@ -513,7 +528,7 @@ Renames an account and, when the request carries one, sets a new password on it.
 
 Parameters: `id` (path): string
 Body (`EditAccountRequest`): `username?: string`, `password?: string?`, `expectedUpdatedAtUtc?: string?`, `expectedFingerprint?: string?`
-Response 200 (`AccountResponse`): `id?: string`, `username?: string`, `role?: SessionType`, `isMainAdmin?: boolean`, `isDisabled?: boolean`, `createdAtUtc?: string`, `lastLoginAtUtc?: string?`, `updatedAtUtc?: string?`, `fingerprint?: string`
+Response 200 (`AccountResponse`): `id?: string`, `username?: string`, `role?: SessionType`, `isMainAdmin?: boolean`, `isDisabled?: boolean`, `hasPassword?: boolean?`, `createdAtUtc?: string`, `lastLoginAtUtc?: string?`, `updatedAtUtc?: string?`, `fingerprint?: string`
 
 ### PUT /api/accounts/{id}/disabled
 
@@ -523,7 +538,7 @@ Turns an account off, or back on.
 
 Parameters: `id` (path): string
 Body (`SetAccountDisabledRequest`): `disabled: boolean`
-Response 200 (`AccountResponse`): `id?: string`, `username?: string`, `role?: SessionType`, `isMainAdmin?: boolean`, `isDisabled?: boolean`, `createdAtUtc?: string`, `lastLoginAtUtc?: string?`, `updatedAtUtc?: string?`, `fingerprint?: string`
+Response 200 (`AccountResponse`): `id?: string`, `username?: string`, `role?: SessionType`, `isMainAdmin?: boolean`, `isDisabled?: boolean`, `hasPassword?: boolean?`, `createdAtUtc?: string`, `lastLoginAtUtc?: string?`, `updatedAtUtc?: string?`, `fingerprint?: string`
 
 ### PUT /api/steam-auth/mode
 
@@ -777,9 +792,8 @@ Response 200 (`NoLogServicesResponse`): `services?: string[]`
 
 Access: requires a signed-in session
 
-Reads the cached cache size, or asks the operation queue for a rescan when force is true.
+Reads the cached cache size.
 
-Parameters: `force`? (query): boolean
 Response 200 (`CacheSizeUnavailableResponse`): `available?: boolean`
 
 ### GET /api/cache/size/scan/status
@@ -789,14 +803,6 @@ Access: requires a signed-in session
 Returns the recovery status for the cache file scan notification card.
 
 Response 200 (`CacheSizeScanStatusResponse`): `isProcessing?: boolean`, `status?: OperationStatus`, `percentComplete?: number`, `message?: string`, `stageKey?: string?`, `context?: object?`, `operationId?: string?`
-
-### GET /api/depots/rebuild/check-incremental
-
-Access: requires a signed-in session
-
-Checks whether an incremental depot scan is viable.
-
-Response 200 (`IncrementalViabilityCheck`): `isViable?: boolean`, `lastChangeNumber?: integer`, `currentChangeNumber?: integer`, `changeGap?: integer`, `isLargeGap?: boolean`, `willTriggerFullScan?: boolean`, `estimatedAppsToScan?: integer`, `error?: string?`, `stageKey?: string?`, `context?: object?`
 
 ### GET /api/depots/rebuild/progress
 
@@ -1048,6 +1054,14 @@ Starts a background count of the unmapped cache files a removal would delete now
 
 Response 202 (`OperationStartResponse`): `followUpWaiting?: boolean?`, `operationId?: string`, `status?: OperationStartStatus`, `skippedReason?: string?`
 
+### POST /api/cache/size/scan
+
+Access: requires a signed-in session
+
+Starts a full rescan of the cache size, or queues it behind the job it conflicts with.
+
+Response 202 (`OperationStartResponse`): `followUpWaiting?: boolean?`, `operationId?: string`, `status?: OperationStartStatus`, `skippedReason?: string?`
+
 ### POST /api/depots/import
 
 Access: requires a signed-in session
@@ -1065,6 +1079,14 @@ Starts a depot mapping rebuild, optionally incremental.
 
 Parameters: `incremental`? (query): boolean
 Response 200 (`DepotRebuildViabilityResponse`): `started?: boolean`, `requiresFullScan?: boolean`, `changeGap?: integer?`, `estimatedApps?: integer?`, `message?: string?`
+
+### POST /api/depots/rebuild/check-incremental
+
+Access: requires a signed-in session
+
+Checks whether an incremental depot scan is viable.
+
+Response 200 (`IncrementalViabilityCheck`): `isViable?: boolean`, `lastChangeNumber?: integer`, `currentChangeNumber?: integer`, `changeGap?: integer`, `isLargeGap?: boolean`, `willTriggerFullScan?: boolean`, `estimatedAppsToScan?: integer`, `error?: string?`, `stageKey?: string?`, `context?: object?`
 
 ### POST /api/epic/game-mappings/auth/complete
 
@@ -2257,7 +2279,7 @@ Response 200 (`SelectedAppsResponse`): `message?: string`, `count?: integer`
 
 Access: requires a signed-in session
 
-Bans a prefill user by username.
+Bans a prefill user by username and ends the prefills that username runs.
 
 Body (`BanByUsernameRequest`): `username?: string`, `reason?: string?`, `sessionId?: string?`
 Response 200 (`BannedPrefillUserDto`): `id?: integer`, `username?: string?`, `banReason?: string?`, `bannedBySessionId?: string?`, `bannedAtUtc?: string`, `bannedBy?: string?`, `isLifted?: boolean`, `liftedAtUtc?: string?`, `liftedBy?: string?`, `isActive?: boolean`
@@ -2889,7 +2911,6 @@ Access: requires a signed-in session
 
 Gets current memory usage for debugging memory leaks.
 
-Parameters: `forceGC`? (query): boolean
 Response 200 (`MemoryStatsResponse`): `timestamp?: string`, `totalSystemMemoryMB?: number`, `totalSystemMemoryGB?: number`, `workingSetMB?: number`, `workingSetGB?: number`, `managedMB?: number`, `managedGB?: number`, `unmanagedMB?: number`, `unmanagedGB?: number`, `totalAllocatedMB?: number`, `totalAllocatedGB?: number`, `heapSizeMB?: number`, `heapSizeGB?: number`, `committedMB?: number`, `committedGB?: number`, `fragmentedMB?: number`, `fragmentedGB?: number`, `gen0Collections?: integer`, `gen1Collections?: integer`, `gen2Collections?: integer`, `threadCount?: integer`, `handleCount?: integer`
 
 ### GET /api/metrics/game-limit

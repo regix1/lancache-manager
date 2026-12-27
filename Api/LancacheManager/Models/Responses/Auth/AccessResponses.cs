@@ -106,6 +106,15 @@ public sealed class LoginServiceResponse
     /// the list.
     /// </summary>
     public List<string>? AllowedSubjects { get; set; }
+
+    /// <summary>
+    /// True when a list is stored and <see cref="AllowedSubjects"/> leaves it out. Told to whoever may set
+    /// sign-in up: the main administrator, or everybody while no account exists or the server cannot tell
+    /// whether one does. A form then says so instead of showing an empty list. Also true for the main
+    /// administrator while the list was saved for another service than the one in use, or for one that a
+    /// sign-in still has to show; <see cref="AllowedSubjects"/> is empty then.
+    /// </summary>
+    public bool AllowedSubjectsHidden { get; set; }
 }
 
 public sealed class OidcStartResponse

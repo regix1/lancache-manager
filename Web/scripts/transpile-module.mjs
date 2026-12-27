@@ -78,6 +78,25 @@ export const compileToUrl = async (relativePath, aliasUrls = {}, compilerOptions
   return moduleUrl(resolved);
 };
 
+/** The token `fakeHub` gives a page, and the only one it opens a connection for. */
+const HUB_TOKEN = 'hub-token';
+
+/**
+ * The shipped options of a live connection, for the tests that load the code that connects. Their token
+ * request is answered by the address itself, because no server listens under node: the `#` cuts off the
+ * path the options append.
+ */
+export const hubConnectionUrl = await compileToUrl('../src/services/hubConnection.ts', {
+  '@microsoft/signalr': import.meta.resolve('@microsoft/signalr'),
+  './api.service': moduleUrl(
+    'export default { getFetchOptions: (init) => init, handleResponse: (response) => response.json() };'
+  ),
+  '@utils/constants': moduleUrl(
+    `export const API_BASE = 'data:application/json,{"token":"${HUB_TOKEN}"}#';`
+  ),
+  '@utils/saveQueue': moduleUrl('export const SAVE_TIMEOUT_MS = 5000;')
+});
+
 export const loadApi = async (nonce) => {
   const i18nUrl = moduleUrl(`// ${nonce}\nexport default { t: (key) => key };`);
   const antiforgeryUrl = moduleUrl(`// ${nonce}\nexport const antiforgeryHeaders = () => ({});`);
@@ -933,8 +952,8 @@ const record = '\u001e';
 
 /**
  * The download hub of the live connection (or the hub `hub` names), faked over Playwright's
- * WebSocket routing for a page on `builtAppOrigin`. It answers the negotiate request and the
- * handshake, answers the page's hub calls (its group joins) as done, with the result `results`
+ * WebSocket routing for a page on `builtAppOrigin`. It answers the token request, the negotiate request and the
+ * handshake, refuses a negotiate without the token as the server does, answers the page's hub calls (its group joins) as done, with the result `results`
  * holds for their target, counts the handshakes, sends events, and drops or closes a socket. It
  * answers one call of a socket after another, as the server does, so a result that is a promise
  * holds the later calls until it resolves. Set up after
@@ -955,15 +974,20 @@ export const fakeHub = async (page, hub = 'downloads', results = {}) => {
   const sockets = [];
   let handshakes = 0;
   const waiters = [];
+  await page.route(`${builtAppOrigin}/api/auth/hub-token`, (route) =>
+    route.fulfill({ json: { token: HUB_TOKEN } })
+  );
   await page.route(`${builtAppOrigin}/hubs/${hub}/negotiate**`, (route) =>
-    route.fulfill({
-      json: {
-        connectionId: `connection-${sockets.length + 1}`,
-        connectionToken: `token-${sockets.length + 1}`,
-        negotiateVersion: 1,
-        availableTransports: [{ transport: 'WebSockets', transferFormats: ['Text', 'Binary'] }]
-      }
-    })
+    route.request().headers()['x-hub-token'] === HUB_TOKEN
+      ? route.fulfill({
+          json: {
+            connectionId: `connection-${sockets.length + 1}`,
+            connectionToken: `token-${sockets.length + 1}`,
+            negotiateVersion: 1,
+            availableTransports: [{ transport: 'WebSockets', transferFormats: ['Text', 'Binary'] }]
+          }
+        })
+      : route.fulfill({ status: 401, body: '' })
   );
   await page.routeWebSocket(new RegExp(`/hubs/${hub}`), (socket) => {
     sockets.push(socket);
@@ -989,7 +1013,17 @@ export const fakeHub = async (page, hub = 'downloads', results = {}) => {
   });
   const handshakesReach = async (count) => {
     while (handshakes < count) {
-      await new Promise((resolve) => waiters.push(resolve));
+      // A page that never connects fails its test here, where an endless wait would hang the whole run.
+      await new Promise((resolve, reject) => {
+        const limit = setTimeout(
+          () => reject(new Error(`the page made ${handshakes} of ${count} hub connections`)),
+          30_000
+        );
+        waiters.push(() => {
+          clearTimeout(limit);
+          resolve();
+        });
+      });
     }
   };
   return {

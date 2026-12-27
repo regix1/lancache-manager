@@ -1433,6 +1433,9 @@ public class DownloadHistoryUpgradeTests
 
             startupRequest = service.StartupRequest;
             Assert.NotSame(initialRequest, startupRequest);
+            // A stop before the thread pool has started the request cancels the request instead of settling it.
+            await CacheScanDetectionPhaseTests.WaitUntilAsync(
+                () => (int)CacheScanGateHarness.GetField(service, "_requested")! == 1);
             Assert.False(startupRequest.IsCompleted);
             Assert.False(cleanup.Task.IsCompleted);
             Assert.Equal(0, contexts!.AsyncCreateCount);
@@ -2732,7 +2735,8 @@ public class DownloadHistoryUpgradeTests
                 harness.Checker,
                 null!)
             {
-                BatchCommitted = batchCommitted
+                BatchCommitted = batchCommitted,
+                ControllerContext = StateTestMethods.RequestWithSignInOff()
             };
             var action = await controller.ImportLancacheManagerAsync(
                 new DataMigrationImportRequest

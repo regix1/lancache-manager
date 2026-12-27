@@ -643,9 +643,10 @@ public partial class CacheManagementService
             // one of them requested leaves the binary's list too.
             if (selection.NewestLogEntryIdBefore is { } newestLogEntryIdBefore)
             {
+                string storedDatasource = LogEntryRecord.StoredDatasource(datasourceName);
                 lateUrls = await context.LogEntries
                     .Where(logEntry => logEntry.Id > newestLogEntryIdBefore
-                        && logEntry.Datasource.ToLower() == datasourceName
+                        && logEntry.Datasource.ToLower() == storedDatasource
                         && (logEntry.DownloadId == null || !downloadIds.Contains(logEntry.DownloadId.Value)))
                     .Select(logEntry => logEntry.Url)
                     .Distinct()
@@ -745,7 +746,10 @@ public partial class CacheManagementService
         var mismatch = await (
             from download in downloads
             join logEntry in context.LogEntries on download.Id equals logEntry.DownloadId
-            where logEntry.Datasource != download.Datasource
+            // The cut of LogEntryRecord.StoredDatasource, which the database cannot call.
+            where logEntry.Datasource != (download.Datasource.Length > LogEntryRecord.DatasourceMaxLength
+                ? download.Datasource.Substring(0, LogEntryRecord.DatasourceMaxLength)
+                : download.Datasource)
             select logEntry.Id).AnyAsync(cancellationToken);
         if (mismatch)
         {
@@ -787,14 +791,14 @@ public partial class CacheManagementService
             }
 
             await ValidateRemovalSelectionAsync(context, selection, cancellationToken);
-            var datasourceNames = selection.DatasourceNames
-                .Select(name => name.ToLowerInvariant())
+            List<string> storedDatasources = selection.DatasourceNames
+                .Select(name => LogEntryRecord.StoredDatasource(name).ToLowerInvariant())
                 .ToList();
             var downloads = SelectRemovalDownloads(context, selection);
             var downloadIds = downloads.Select(download => download.Id);
             var logEntriesDeleted = await context.LogEntries
                 .Where(logEntry =>
-                    datasourceNames.Contains(logEntry.Datasource.ToLower()) &&
+                    storedDatasources.Contains(logEntry.Datasource.ToLower()) &&
                     logEntry.DownloadId.HasValue &&
                     downloadIds.Contains(logEntry.DownloadId.Value))
                 .ExecuteDeleteAsync(cancellationToken);

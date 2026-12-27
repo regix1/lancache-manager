@@ -50,7 +50,7 @@
     "keyLocation": "在服务器上的以下位置查找密钥：",
     "keyRequired": "请输入实例 API 密钥以继续。",
     "changedWhileSaving": "点击保存时的设置已保存。保存期间你更改了某个字段，请检查后再次保存。",
-    "passwordStoredBeforeChange": "用户名 {{username}} 和点击保存时输入的密码已存储。如需使用其他密码，请先完成设置，然后在主机上运行 ./data/scripts/reset-main-admin-password.sh。",
+    "passwordStoredBeforeChange": "用户名 {{username}} 和点击保存时输入的密码已存储。如需使用其他密码，请先完成设置，然后在主机上重启容器，再运行 docker exec -it lancache-manager /scripts/reset-main-admin-password.sh。",
     "ownerSignIn": "请以现有主管理员身份登录，以更改此实例的访问设置。",
     "ownerSignInButton": "以主管理员身份登录",
     "ownerSso": "使用所有者的单点登录",
@@ -91,6 +91,7 @@
     "advanced": "高级设置",
     "advancedHint": "用于测试此连接的账户会自动关联到主管理员。",
     "allowedSubjects": "允许的主体（可选）",
+    "allowedSubjectsHidden": "已保存一份允许的主体列表，但此处无法显示。除非您连接其他租户或签发者，或者无法确定该列表是为哪个服务保存的，否则该列表保持不变。连接可用后，主管理员可以在此查看和修改。",
     "acknowledge": "我了解，任何能访问此应用的人都将获得管理权限，无需登录，并且所有账户都会被删除。",
     "wipeConfirm": {
       "title": "删除所有账户",
@@ -186,7 +187,7 @@
         "testing": "签发者 URL 可以使用 HTTP 或 HTTPS。如果使用自签名或私有证书，请把其 CA 证书放入 /data/certs 并重启应用。",
         "credentials": "输入该注册提供的签发者 URL、客户端 ID 和客户端密钥。",
         "subjects": "此签发者的主体 ID（sub 声明），每行一个。请勿使用电子邮件地址或显示名称。",
-        "subjectsKept": "如果填写其他签发者 URL，此列表会被清空，除非您编辑它。"
+        "subjectsKept": "如果填写其他签发者 URL，或者无法确定此列表是为哪个服务保存的，此列表会被清空，除非您编辑它。"
       }
     },
     "login": {
@@ -1170,7 +1171,7 @@
       "logsLabel": "仅首次创建或轮换时写入日志",
       "logsCommand": "docker logs lancache-manager",
       "forgotTitle": "忘记主管理员密码？",
-      "forgotPassword": "在主机上运行 <code>./data/scripts/reset-main-admin-password.sh</code>。这会打开一小时的恢复窗口。然后设置屏幕会要求输入用户名和新密码。详见 <docs>密码恢复</docs>。",
+      "forgotPassword": "在主机上重启容器，然后运行 <code>docker exec -it lancache-manager /scripts/reset-main-admin-password.sh</code>。这会打开一小时的恢复窗口。然后设置屏幕会要求输入用户名和新密码。详见 <docs>密码恢复</docs>。",
       "docsHref": "https://regix1.github.io/lancache-manager/zh/password-recovery/"
     },
     "success": "认证成功！正在升级到完全访问...",
@@ -1237,6 +1238,8 @@
         "editTitle": "编辑 {{username}}",
         "username": "用户名",
         "password": "密码",
+        "currentPassword": "当前密码",
+        "currentPasswordHint": "仅在设置新密码时需要。",
         "newPassword": "新密码",
         "passwordHint": "留空则保留当前密码。"
       },
@@ -4678,10 +4681,10 @@
         },
         "ban": {
           "title": "封禁用户",
-          "message": "这将封禁与此会话关联的用户。若为访客，还会停止该访客在所有平台上的其他预填充会话。对于拥有游戏账户的会话（Steam/Epic/Xbox），封禁应用于该用户名；对于匿名会话（Battle.net/Riot），封禁应用于此设备的会话。",
+          "message": "这将封禁此会话背后的用户，并停止其正在运行的所有预填充会话（持久容器除外）。账户在重新登录后，在所有预填充服务上仍处于封禁状态。访客在此浏览器中保持封禁，重新以访客身份开始后也是如此。如果该会话使用了游戏账户（Steam/Epic/Xbox），该用户名也会被封禁，无论由谁使用。",
           "reasonLabel": "原因（可选）",
           "reasonPlaceholder": "输入封禁原因...",
-          "warning": "被封禁期间，同一用户无法创建新的预填充会话。",
+          "warning": "封禁期间，该账户或访客无法启动预填充会话。账户被封禁的用户在访客访问开启时仍可以访客身份进入；被封禁的访客在清除浏览器数据后可以重新进入。",
           "confirm": "封禁用户"
         },
         "liftBan": {
@@ -8050,10 +8053,12 @@
       "wipeRequiresMainAdmin": "只有拥有此安装的账户才能删除所有账户。",
       "selfProtected": "您无法删除或禁用当前登录的账户。",
       "ownAccountOnly": "您只能更改自己的账户。",
+      "ownPassword": "更改您自己的密码时，必须同时提供当前密码。",
       "usernameTaken": "该用户名已被占用。",
       "credentialsRejected": "用户名或密码不符合要求。",
       "environmentManaged": "此账户由环境变量授权。请先从该变量中移除它并重启应用，然后再删除该账户。",
-      "signInOff": "登录已关闭，此模式不保留任何账户。请先开启登录，再创建账户。"
+      "signInOff": "登录已关闭，此模式不保留任何账户。请先开启登录，再创建账户。",
+      "mainAdminMissing": "没有主管理员，因此无法创建账户。请先创建主管理员。"
     },
     "cache": {
       "readOnly": "无法清除缓存：缓存目录为只读。这通常是 docker-compose.yml 中 PUID/PGID 设置不正确导致的。LANCache 容器被配置为以 UID/GID {{uidGid}} 运行（通过 PUID/PGID 环境变量配置）。",

@@ -210,13 +210,14 @@ RUN if [ "$INSTALL_POSTGRES" = "true" ]; then \
 COPY --from=backend-builder /app/publish ./
 
 # Copy the entrypoint, its startup helpers, and operator-run scripts. postgres-setup.sh is sourced
-# by the entrypoint; reset-main-admin-password.sh is copied into the persistent data mount at startup.
+# by the entrypoint; reset-main-admin-password.sh runs from here through docker exec, where the app's
+# own user cannot change it.
 COPY entrypoint.sh /entrypoint.sh
 COPY scripts/ /scripts/
 RUN chmod +x /entrypoint.sh /scripts/*.sh
 
 # Create /tmp directory (data/logs/cache are created by the application)
-RUN mkdir -p /tmp && chmod 777 /tmp
+RUN mkdir -p /tmp && chmod 1777 /tmp
 
 # Configure environment
 ENV ASPNETCORE_URLS=http://+:80

@@ -100,7 +100,7 @@ public class AuthenticationHelper
     /// Gets the API key from request headers.
     /// Accepts X-Api-Key header (primary) or Authorization: Bearer &lt;key&gt; (Prometheus convention).
     /// </summary>
-    private static string? ExtractApiKey(HttpContext context)
+    internal static string? ExtractApiKey(HttpContext context)
     {
         var apiKey = context.Request.Headers["X-Api-Key"].FirstOrDefault();
         if (apiKey != null)

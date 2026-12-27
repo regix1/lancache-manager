@@ -123,7 +123,7 @@ public sealed class UsernameCaseTests
         await context.UserAccounts.Where(a => a.Username == username).ExecuteDeleteAsync();
     }
 
-    private static Task<AppDbContext> NewContextAsync(EndpointAuthorizationHost host) =>
+    internal static Task<AppDbContext> NewContextAsync(EndpointAuthorizationHost host) =>
         host.Application.Services
             .GetRequiredService<IDbContextFactory<AppDbContext>>()
             .CreateDbContextAsync();

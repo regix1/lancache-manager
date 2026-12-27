@@ -18,6 +18,12 @@ pub fn other_line(second: u32) -> String {
     format!("[origin] 10.0.2.9 / - - - [03/Jan/2026:12:00:{second:02} +0000] \"GET /other HTTP/1.1\" 200 64 \"-\" \"Test\" \"HIT\" \"cdn.test\" \"-\"\n")
 }
 
+/// A log line of a request for the first bytes of `url` that the cache did not have.
+#[allow(dead_code)] // one test of this module writes misses with another client and range itself
+pub fn missed_line(service: &str, url: &str, second: u32) -> String {
+    format!("[{service}] 10.0.2.9 / - - - [03/Jan/2026:12:00:{second:02} +0000] \"GET {url} HTTP/1.1\" 206 1024 \"-\" \"Test\" \"MISS\" \"cdn.test\" \"bytes=0-1023\"\n")
+}
+
 fn run(schema: &IngestSchema, command: &mut Command) -> Result<(), String> {
     let output = command
         .env("DATABASE_URL", schema.scoped_database_url())

@@ -91,6 +91,18 @@ public class PrefillSessionService
         context.BannedPrefillUsers.Where(b => !b.IsLifted);
 
     /// <summary>
+    /// The sign-in sessions this account started prefills with. Release 1.10.7 stored a ban of an account holder
+    /// under one of them instead of the account id. Empty for the session id of a guest.
+    /// </summary>
+    private static async Task<List<Guid>> AccountSignInIdsAsync(AppDbContext context, Guid accountId) =>
+        await context.PrefillSessions
+            .AsNoTracking()
+            .Where(row => row.CreatedByAccountId == accountId)
+            .Select(row => row.CreatedBySessionId)
+            .Distinct()
+            .ToListAsync();
+
+    /// <summary>
     /// Checks if a prefill account username is banned.
     /// Returns true if the user is banned and the ban is active.
     /// Comparison is case-insensitive.
@@ -112,33 +124,38 @@ public class PrefillSessionService
     }
 
     /// <summary>
-    /// Checks if a lancache-manager auth-session id (DaemonSession.UserId GUID) is banned.
-    /// This is the enforcement path for anonymous services (e.g. Battle.net) that have no username.
-    /// Returns true if there is an active ban for the given UserId.
+    /// Checks if the person behind an auth-session id (DaemonSession.UserId GUID) is banned: the session
+    /// itself, which is how a guest is banned, or the account that signed in with it.
     /// </summary>
-    public async Task<bool> IsUserIdBannedAsync(Guid userId)
+    /// <param name="earlierGuestSessionIds">The guest sessions the same browser had before, for a guest. A ban on one of them counts too.</param>
+    public async Task<bool> IsUserIdBannedAsync(Guid userId, params IReadOnlyCollection<Guid> earlierGuestSessionIds)
     {
         if (userId == Guid.Empty)
             return false;
 
         await using var context = await _contextFactory.CreateDbContextAsync();
 
-        BannedPrefillUser? ban = await ActiveBans(context)
-            .AsNoTracking()
-            .Where(b => b.BannedUserId == userId)
-            .FirstOrDefaultAsync();
-
-        return ban != null;
+        Guid? accountId = await CreatedByAccountIdAsync(context, userId);
+        // An earlier ban of the main administrator's prefill must not lock the owner out of the installation.
+        List<Guid> accountSignInIds = accountId is { } id && !await MainAdminVisibility.OwnsInstallationAsync(context, id)
+            ? await AccountSignInIdsAsync(context, id)
+            : [];
+        return await ActiveBans(context)
+            .AnyAsync(b => b.BannedUserId == userId || (accountId != null && b.BannedUserId == accountId)
+                || (b.BannedUserId != null && (earlierGuestSessionIds.Contains(b.BannedUserId.Value)
+                    || accountSignInIds.Contains(b.BannedUserId.Value))));
     }
 
     /// <summary>
-    /// Bans a prefill user by their username.
+    /// Bans a prefill user by their username and, when <paramref name="bannedUserId"/> names one, the person
+    /// who used it.
     /// </summary>
     public async Task<BannedPrefillUser> BanUserAsync(
         string username,
         string? reason = null,
         string? bannedBySessionId = null,
-        string? bannedBy = null)
+        string? bannedBy = null,
+        Guid? bannedUserId = null)
     {
         if (string.IsNullOrWhiteSpace(username))
             throw new ArgumentException("Username is required", nameof(username));
@@ -150,20 +167,25 @@ public class PrefillSessionService
         {
             await using AppDbContext context = await _contextFactory.CreateDbContextAsync();
 
-            // Check if already banned
+            // Check if already banned. A ban of the same name for another person stays, and this person gets an entry
+            // of their own, so lifting one never frees both.
             BannedPrefillUser? existingBan = await ActiveBans(context)
-                .Where(b => b.Username == normalizedUsername)
+                .Where(b => b.Username == normalizedUsername
+                    && (bannedUserId == null || b.BannedUserId == null || b.BannedUserId == bannedUserId))
                 .FirstOrDefaultAsync();
 
             if (existingBan != null)
             {
                 _logger.LogInformation("User {Username} is already banned", username);
+                existingBan.BannedUserId ??= bannedUserId;
+                await context.SaveChangesAsync();
                 return existingBan;
             }
 
             ban = new BannedPrefillUser
             {
                 Username = normalizedUsername,
+                BannedUserId = bannedUserId,
                 BanReason = reason,
                 BannedBySessionId = bannedBySessionId,
                 BannedBy = bannedBy ?? "admin",
@@ -185,7 +207,7 @@ public class PrefillSessionService
     }
 
     /// <summary>
-    /// Bans a prefill user by their lancache-manager auth-session id (DaemonSession.UserId GUID).
+    /// Bans a person by account id or, for a guest, by auth-session id.
     /// Used for anonymous services (e.g. Battle.net) that have no game username to ban.
     /// </summary>
     public async Task<BannedPrefillUser> BanByUserIdAsync(
@@ -203,9 +225,11 @@ public class PrefillSessionService
         {
             await using AppDbContext context = await _contextFactory.CreateDbContextAsync();
 
-            // Check if already banned
+            // Check if already banned, also by an earlier ban stored under one of the account's sign-in sessions
+            List<Guid> accountSignInIds = await AccountSignInIdsAsync(context, bannedUserId);
             BannedPrefillUser? existingBan = await ActiveBans(context)
-                .Where(b => b.BannedUserId == bannedUserId)
+                .Where(b => b.BannedUserId == bannedUserId
+                    || (b.BannedUserId != null && accountSignInIds.Contains(b.BannedUserId.Value)))
                 .FirstOrDefaultAsync();
 
             if (existingBan != null)
@@ -236,6 +260,19 @@ public class PrefillSessionService
             bannedUserId, bannedBySessionId ?? "admin", reason ?? "No reason provided");
 
         return ban;
+    }
+
+    /// <summary>
+    /// The ones of these guest sessions that hold an active ban.
+    /// </summary>
+    internal async Task<List<Guid>> GetBannedIdsAsync(IReadOnlyCollection<Guid> guestSessionIds)
+    {
+        await using AppDbContext context = await _contextFactory.CreateDbContextAsync();
+        return await ActiveBans(context)
+            .Where(b => b.BannedUserId != null && guestSessionIds.Contains(b.BannedUserId.Value))
+            .Select(b => b.BannedUserId!.Value)
+            .Distinct()
+            .ToListAsync();
     }
 
     /// <summary>
@@ -1318,12 +1355,9 @@ public class PrefillSessionService
     #region Admin Operations
 
     /// <summary>
-    /// Bans a user by session ID.
-    /// For sessions that captured a game username (Steam/Epic/Xbox) the ban keys on that username.
-    /// For anonymous sessions with no username (Battle.net/Riot) the ban falls back to the
-    /// shared lancache-manager auth-session id (<see cref="PrefillSession.CreatedBySessionId"/>,
-    /// the DaemonSession.UserId GUID) so anonymous prefill users remain bannable.
-    /// Returns null only when the session itself cannot be found.
+    /// Bans the person who started a prefill session and, when the session captured a game username
+    /// (Steam/Epic/Xbox), that username with it.
+    /// Returns null when the session cannot be found, or when it has no username and nobody to ban.
     /// </summary>
     public async Task<BannedPrefillUser?> BanUserBySessionAsync(
         string sessionId,
@@ -1346,28 +1380,50 @@ public class PrefillSessionService
             ? null
             : session.CreatedBySessionId.ToString();
 
-        // Username-based ban (Steam/Epic/Xbox): preserve the existing behavior exactly.
+        Guid? person = await FindBannablePersonAsync(context, session);
         if (!string.IsNullOrEmpty(session.AccountUsername))
         {
             return await BanUserAsync(
                 session.AccountUsername,
                 reason,
                 bannedBySessionId,
-                bannedBy);
+                bannedBy,
+                person);
         }
 
-        // Anonymous session (e.g. Battle.net): ban by the shared auth-session UserId.
-        if (session.CreatedBySessionId == Guid.Empty)
+        if (person == null)
         {
-            _logger.LogWarning("Cannot ban user for session {SessionId} - no username and no auth-session id", sessionId);
+            _logger.LogWarning("Cannot ban user for session {SessionId} - no username and nobody to ban", sessionId);
             return null;
         }
 
         return await BanByUserIdAsync(
-            session.CreatedBySessionId,
+            person.Value,
             reason,
             bannedBySessionId,
             bannedBy);
+    }
+
+    /// <summary>
+    /// The id a ban of this prefill keeps out: the account that started it, which has a new session after each
+    /// sign-in, or the guest's own session. Null for the main administrator, whom a ban would lock out of the
+    /// installation, and for the session every browser shares while sign-in is off.
+    /// </summary>
+    private static async Task<Guid?> FindBannablePersonAsync(AppDbContext context, PrefillSession session)
+    {
+        UserSession? signIn = await context.UserSessions
+            .AsNoTracking()
+            .FirstOrDefaultAsync(row => row.Id == session.CreatedBySessionId);
+        if ((session.CreatedByAccountId ?? signIn?.AccountId) is { } accountId)
+        {
+            return await context.UserAccounts.AnyAsync(account => account.Id == accountId && account.IsMainAdmin)
+                ? null
+                : accountId;
+        }
+
+        return session.CreatedBySessionId == Guid.Empty || signIn?.SessionType == SessionType.Admin
+            ? null
+            : session.CreatedBySessionId;
     }
 
     #endregion

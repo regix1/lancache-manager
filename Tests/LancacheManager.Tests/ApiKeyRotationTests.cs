@@ -260,7 +260,7 @@ public sealed class ApiKeyRotationTests : IDisposable
         var accountId = await SeedAccountAsync(database.Factory, "alice");
         var oldKey = _apiKeyService.GetApiKey();
 
-        var request = new DefaultHttpContext { RequestServices = new ServiceCollection().BuildServiceProvider() };
+        var request = new DefaultHttpContext { RequestServices = RotationServices() };
         request.Request.Headers["X-Api-Key"] = oldKey;
         var response = await RotateAsync(NewController(
             database.Factory, sessions, NewAuditService(database.Factory), request,
@@ -406,7 +406,7 @@ public sealed class ApiKeyRotationTests : IDisposable
         await using var database = await TestDatabase.CreateAsync();
         var sessions = NewSessionService(database.Factory, authenticationEnabled: false);
 
-        var request = new DefaultHttpContext { RequestServices = new ServiceCollection().BuildServiceProvider() };
+        var request = new DefaultHttpContext { RequestServices = RotationServices() };
         request.Request.Headers["X-Api-Key"] = _apiKeyService.GetApiKey();
         var response = await RotateAsync(NewController(
             database.Factory, sessions, NewAuditService(database.Factory), request,
@@ -636,7 +636,7 @@ public sealed class ApiKeyRotationTests : IDisposable
         }
     }
 
-    private static async Task<ApiKeyRegenerateResponse> RotateAsync(ApiKeysController controller)
+    internal static async Task<ApiKeyRegenerateResponse> RotateAsync(ApiKeysController controller)
     {
         var result = await controller.RegenerateApiKeyAsync();
         var ok = Assert.IsType<OkObjectResult>(result);
@@ -648,16 +648,19 @@ public sealed class ApiKeyRotationTests : IDisposable
     /// </summary>
     private DefaultHttpContext RequestFor(UserSession session)
     {
-        // The removal of the other accounts resolves the three login stores from the request.
-        ServiceProvider services = new ServiceCollection()
+        var context = new DefaultHttpContext { RequestServices = RotationServices() };
+        context.Items["Session"] = session;
+        return context;
+    }
+
+    // What the rotation finds through the request: the recovery it closes and the three login stores it clears.
+    private ServiceProvider RotationServices()
+        => new ServiceCollection()
+            .AddSingleton(new AccountClaimWindow(NullLogger<AccountClaimWindow>.Instance))
             .AddSingleton(_steamAuthStorage)
             .AddSingleton(_epicAuthStorage)
             .AddSingleton(_xboxAuthStorage)
             .BuildServiceProvider();
-        var context = new DefaultHttpContext { RequestServices = services };
-        context.Items["Session"] = session;
-        return context;
-    }
 
     private XboxAuthStorageService NewXboxStorage() => new(
         NullLogger<XboxAuthStorageService>.Instance, _pathResolver, _encryption);

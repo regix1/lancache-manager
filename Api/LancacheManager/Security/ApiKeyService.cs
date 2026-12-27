@@ -157,6 +157,32 @@ public class ApiKeyService
         return CryptographicOperations.FixedTimeEquals(apiKeyBytes, validKeyBytes);
     }
 
+    /// <summary>
+    /// What a sign-in on its way through an outside service keeps of the key it showed, so the key itself never
+    /// travels with it.
+    /// </summary>
+    public static string HashOf(string apiKey) => StoredVersion.Of(apiKey);
+
+    /// <summary>
+    /// Whether the key a sign-in showed is still the key. A sign-in that had to show none passes. A sign-in asks this
+    /// again once its session is stored: the key is replaced before the sessions are cleared, so either this answers
+    /// false or the clear finds the session.
+    /// </summary>
+    public bool IsCurrentKey(string? shownKeyHash)
+        => shownKeyHash is null || shownKeyHash == HashOf(GetApiKey());
+
+    /// <summary>
+    /// Replaces the key for a caller who proved itself with <paramref name="shownKey"/> alone. Returns null when that
+    /// key was replaced since it was checked, so of two changes at once with one key only the first succeeds.
+    /// </summary>
+    public (string oldKey, string newKey)? RegenerateApiKey(string shownKey)
+    {
+        lock (_keyLock)
+        {
+            return ValidateApiKey(shownKey) ? RegenerateApiKey() : null;
+        }
+    }
+
     public (string oldKey, string newKey) RegenerateApiKey()
     {
         lock (_keyLock)

@@ -79,6 +79,8 @@ export interface UserAccount {
   /** The account that owns the installation. It cannot be edited, disabled or deleted. */
   isMainAdmin: boolean;
   isDisabled: boolean;
+  /** Whether the reader's own account has a password. Left out on every other account. */
+  hasPassword?: boolean;
   createdAtUtc: string;
   /** Left out until the account signs in for the first time: the server omits null fields (JsonIgnoreCondition.WhenWritingNull in Program.cs). */
   lastLoginAtUtc?: string | null;
@@ -97,6 +99,8 @@ export interface AccountConfirmation {
 export interface AccountEditor {
   account: UserAccount | null;
   username: string;
+  /** Asked for only when the reader sets a new password on their own account. */
+  currentPassword: string;
   password: string;
 }
 

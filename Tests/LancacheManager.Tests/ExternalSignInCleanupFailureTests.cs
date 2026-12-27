@@ -25,6 +25,8 @@ namespace LancacheManager.Tests;
 [Collection(nameof(EndpointAuthorizationCollection))]
 public sealed class ExternalSignInCleanupFailureTests
 {
+    private readonly Guid _administrator = Guid.NewGuid();
+
     [Fact]
     public async Task AFailedSignInStepIsStillSeenWhenTakingTheSessionBackOutFailsAsync()
     {
@@ -93,6 +95,8 @@ public sealed class ExternalSignInCleanupFailureTests
             login.OwnerSubject = "owner-subject";
             login.AllowedSubjects = ["member-subject"];
         });
+        if (!owner)
+            await SeedAdministratorAsync(installation);
         var fault = new SessionSaveFault();
         ExternalSignInService signIns = SignIns(installation, fault);
         var sent = (RecordingNotificationProxy)installation.App.GetRequiredService<ISignalRNotificationService>();
@@ -100,7 +104,7 @@ public sealed class ExternalSignInCleanupFailureTests
         Exception? thrown = await Record.ExceptionAsync(() => SignInAsync(installation, signIns, owner));
 
         Assert.Same(fault.Thrown, thrown);
-        Assert.Empty(await installation.Access.AccountIdsAsync());
+        Assert.Empty(await SignedInAccountIdsAsync(installation));
         Assert.Single(sent.Sent(SignalREvents.AccountsChanged));
 
         ExternalSignInResult? signedIn = await SignInAsync(installation, signIns, owner);
@@ -108,7 +112,7 @@ public sealed class ExternalSignInCleanupFailureTests
         Assert.NotNull(signedIn);
         Assert.True(signedIn.AccountCreated);
         Assert.Equal(fault.AccountId, signedIn.AccountId);
-        Assert.Equal(signedIn.AccountId, Assert.Single(await installation.Access.AccountIdsAsync()));
+        Assert.Equal(signedIn.AccountId, Assert.Single(await SignedInAccountIdsAsync(installation)));
     }
 
     [Theory]
@@ -123,6 +127,7 @@ public sealed class ExternalSignInCleanupFailureTests
             login.OwnerSubject = "owner-subject";
             login.AllowedSubjects = ["member-subject"];
         });
+        await SeedAdministratorAsync(installation);
         var fault = new SessionSaveFault();
         ExternalSignInService signIns = SignIns(installation, fault);
         if (existedBefore)
@@ -140,8 +145,16 @@ public sealed class ExternalSignInCleanupFailureTests
         Exception? thrown = await Record.ExceptionAsync(() => SignInAsync(installation, signIns, owner: false));
 
         Assert.Same(fault.Thrown, thrown);
-        Assert.Equal(fault.AccountId, Assert.Single(await installation.Access.AccountIdsAsync()));
+        Assert.Equal(fault.AccountId, Assert.Single(await SignedInAccountIdsAsync(installation)));
     }
+
+    /// <summary>A member gets an account only while there is a main administrator.</summary>
+    private Task SeedAdministratorAsync(SignInModeScene installation)
+        => installation.SeedAsync(SignInModeScene.Account(_administrator, "administrator", SessionType.Admin, mainAdmin: true));
+
+    /// <summary>The accounts that a sign-in made: all of them but the seeded main administrator.</summary>
+    private async Task<List<Guid>> SignedInAccountIdsAsync(SignInModeScene installation)
+        => [.. (await installation.Access.AccountIdsAsync()).Where(id => id != _administrator)];
 
     private static ExternalSignInService SignIns(SignInModeScene installation, params SessionSaveFault[] faults)
     {
@@ -168,7 +181,7 @@ public sealed class ExternalSignInCleanupFailureTests
     }
 
     /// <summary>Refuses the first save of a new account session; every other write goes through.</summary>
-    private sealed class SessionSaveFault : SaveChangesInterceptor
+    internal sealed class SessionSaveFault : SaveChangesInterceptor
     {
         public InvalidOperationException Thrown { get; } = new("the session could not be saved");
 

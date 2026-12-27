@@ -8,6 +8,7 @@ import {
   bindLifted,
   compileToUrl,
   findSoleNode,
+  hubConnectionUrl,
   loadNotificationModules,
   moduleUrl,
   parseSource
@@ -138,6 +139,7 @@ const compileProvider = (signalRUrl, retryPolicyUrl) => {
     '@microsoft/signalr': signalRUrl,
     '@utils/constants': constantsUrl,
     '@services/auth.service': authServiceStubUrl,
+    '@services/hubConnection': hubConnectionUrl,
     '@contexts/useMockMode': mockModeStubUrl,
     './types': typesUrl,
     './SignalRContext.types': contextTypesStubUrl,

@@ -64,6 +64,7 @@ public sealed class CacheSliceSizeChangedTests : IDisposable
         Assert.Equal(8_388_608, stateService.GetCacheSliceSizeBytes());
         var announced = Assert.Single(((RecordingNotifications)(object)notifications).Events);
         Assert.Equal("CacheSliceSizeChanged", announced.EventName);
+        Assert.Equal(nameof(ISignalRNotificationService.NotifyAllAsync), announced.Method);
         Assert.Null(announced.Payload);
     }
 }

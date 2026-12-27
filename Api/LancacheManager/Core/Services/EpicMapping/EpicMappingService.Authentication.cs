@@ -279,6 +279,8 @@ public partial class EpicMappingService
             // The card's X before the save still cancels the sign-in, as it did when the card's source was part of every step.
             attempt.Token.ThrowIfCancellationRequested();
             reporter.Token.ThrowIfCancellationRequested();
+            // The games are counted after the save; the same account keeps its last count until then.
+            int keptCount = _currentTokens?.AccountId == tokens.AccountId ? _gamesDiscovered : 0;
             if (!_authStorage.CompleteIntegrationLogin(login, new EpicAuthData
             {
                 OwnerAccountId = login.AccountId,
@@ -286,9 +288,10 @@ public partial class EpicMappingService
                 DisplayName = tokens.DisplayName,
                 AccountId = tokens.AccountId,
                 LastAuthenticated = DateTime.UtcNow,
-                GamesDiscovered = _gamesDiscovered
+                GamesDiscovered = keptCount
             }, () =>
             {
+                _gamesDiscovered = keptCount;
                 // A collection time belongs to the Epic account whose mapping finished; a different account starts without one.
                 if (_currentTokens?.AccountId != tokens.AccountId)
                 {
@@ -688,16 +691,7 @@ public partial class EpicMappingService
                 await _sessionLock.WaitAsync();
                 try
                 {
-                    // The process signs out even when the file write fails, so a kept file never keeps the old
-                    // account collecting until a restart.
-                    try
-                    {
-                        _authStorage.CompleteIntegrationRelease(release);
-                    }
-                    finally
-                    {
-                        ClearSession();
-                    }
+                    _authStorage.CompleteIntegrationRelease(release);
                     _logger.LogInformation("Epic mapping session logged out and credentials cleared");
                 }
                 finally { _sessionLock.Release(); }
@@ -710,7 +704,7 @@ public partial class EpicMappingService
         }
     }
 
-    // Under the store's lock when an account delete calls it, so it takes no lock of its own.
+    // Called under the store's lock when a sign-out or an account delete removed the login, so it takes no lock of its own.
     private void ClearSession()
     {
         DropSignIn();

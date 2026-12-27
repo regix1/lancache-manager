@@ -121,7 +121,7 @@ if [ "$inside_container" -eq 0 ] && [ "$local_mode" -eq 0 ]; then
     echo "Restarting $container_name to open the password recovery window..."
     docker restart "$container_name" >/dev/null
     exec env MSYS_NO_PATHCONV=1 docker exec "${docker_flags[@]}" "$container_name" \
-        /data/scripts/reset-main-admin-password.sh "${inner_args[@]}"
+        /scripts/reset-main-admin-password.sh "${inner_args[@]}"
 fi
 
 if ! command -v curl >/dev/null 2>&1; then

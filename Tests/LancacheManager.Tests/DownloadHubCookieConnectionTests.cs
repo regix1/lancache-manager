@@ -6,6 +6,7 @@ using System.Text.RegularExpressions;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Hubs;
 using LancacheManager.Infrastructure.Data;
+using LancacheManager.Middleware;
 using LancacheManager.Models;
 using LancacheManager.Security;
 using Microsoft.AspNetCore.Http;
@@ -16,9 +17,9 @@ using Microsoft.Extensions.DependencyInjection;
 namespace LancacheManager.Tests;
 
 /// <summary>
-/// The download hub carries every live update the app shows. It authenticates from the session cookie
-/// alone, and a connection it refuses fails silently: the page renders and then simply never updates, so
-/// nothing else in the suite notices. These run the real negotiate, transport and handshake against the
+/// The download hub carries every live update the app shows. It authenticates from the session cookie and the
+/// token the page asked for, and a connection it refuses fails silently: the page renders and then simply never
+/// updates, so nothing else in the suite notices. These run the real negotiate, transport and handshake against the
 /// application in process, then assert a server broadcast actually lands on each connection.
 /// </summary>
 [Collection(nameof(EndpointAuthorizationCollection))]
@@ -31,6 +32,7 @@ public sealed class DownloadHubCookieConnectionTests
         using var isolationClient = host.Application.CreateClient();
         await host.AssertIsolationAsync(isolationClient);
         using var connection = new HubOverLongPolling(host.Application.Server.CreateClient(), string.Empty);
+        await connection.AddTokenAsync();
 
         Assert.Equal(HttpStatusCode.OK, await connection.NegotiateAsync());
         await connection.StartAsync();
@@ -92,10 +94,12 @@ public sealed class DownloadHubCookieConnectionTests
         {
             foreach (var connection in sharedConnections.Append(accountConnection))
             {
+                await connection.AddTokenAsync();
                 Assert.Equal(HttpStatusCode.OK, await connection.NegotiateAsync());
                 await connection.StartAsync();
                 Assert.True(await connection.ReceivedAsync(SignalREvents.ActivityUpdated));
             }
+            await daemonConnection.AddTokenAsync();
             Assert.Equal(HttpStatusCode.OK, await daemonConnection.NegotiateAsync());
             await daemonConnection.StartAsync();
 
@@ -124,11 +128,11 @@ public sealed class DownloadHubCookieConnectionTests
     }
 
     /// <summary>
-    /// An admin, a user and a guest each connect with nothing but the cookie and each receives a
+    /// An admin, a user and a guest each connect with their cookie and token and each receives a
     /// broadcast sent to the group they were put in, and the guest never receives an admin-only one.
     /// </summary>
     [Fact]
-    public async Task AnAdminAUserAndAGuestEachReceiveABroadcastOverACookieOnlyConnection()
+    public async Task AnAdminAUserAndAGuestEachReceiveABroadcastOverACookieConnection()
     {
         using var host = new EndpointAuthorizationHost();
         using var isolationClient = host.Application.CreateClient();
@@ -147,6 +151,7 @@ public sealed class DownloadHubCookieConnectionTests
                     host.Application.Server.CreateClient(),
                     (await SessionAsync(host, scope, role)).Cookie);
                 connections.Add((role, connection));
+                await connection.AddTokenAsync();
 
                 Assert.Equal(HttpStatusCode.OK, await connection.NegotiateAsync());
                 await connection.StartAsync();
@@ -197,8 +202,9 @@ public sealed class DownloadHubCookieConnectionTests
     }
 
     /// <summary>
-    /// A guest sees no management page, so it receives no run progress or schedule state, and it still
-    /// receives every completion its dashboard and downloads list refetch on. Admins and users receive both.
+    /// A guest sees no management page, so it receives no run progress or schedule state. It still hears of
+    /// every completion its dashboard and downloads list refetch on, but without the report of the run, which
+    /// names files and people. Admins and users receive all of it.
     /// </summary>
     [Fact]
     public async Task AGuestReceivesOnlyTheRunEventsItsDashboardRefetchesOn()
@@ -232,6 +238,7 @@ public sealed class DownloadHubCookieConnectionTests
                     host.Application.Server.CreateClient(),
                     (await SessionAsync(host, scope, role)).Cookie);
                 connections.Add((role, connection));
+                await connection.AddTokenAsync();
 
                 Assert.Equal(HttpStatusCode.OK, await connection.NegotiateAsync());
                 await connection.StartAsync();
@@ -261,13 +268,23 @@ public sealed class DownloadHubCookieConnectionTests
             Assert.True(await admin.ReceivedAsync(managementOnly[^1]));
 
             var everyone = new List<string>();
+            var runReports = new List<(string EventName, string Marker)>();
             foreach (var eventName in refreshEvents.Concat(new[]
             {
                 SignalREvents.DatabaseResetProgress, SignalREvents.EventCreated, SignalREvents.GuestDurationUpdated
             }))
             {
-                everyone.Add($"{eventName}-{Guid.NewGuid():N}");
-                await notifications.NotifyAllAsync(eventName, everyone[^1]);
+                string marker = $"{eventName}-{Guid.NewGuid():N}";
+                if (eventName.EndsWith("Complete", StringComparison.Ordinal) || eventName == SignalREvents.DatabaseResetProgress)
+                {
+                    runReports.Add((eventName, marker));
+                }
+                else
+                {
+                    everyone.Add(marker);
+                }
+
+                await notifications.NotifyAllAsync(eventName, marker);
             }
 
             foreach (var (role, connection) in connections)
@@ -276,6 +293,12 @@ public sealed class DownloadHubCookieConnectionTests
                 {
                     Assert.True(await connection.ReceivedAsync(marker), $"A {role} connection missed {marker}.");
                 }
+            }
+
+            foreach ((string eventName, string marker) in runReports)
+            {
+                Assert.True(await guest.ReceivedAsync($"\"target\":\"{eventName}\""), $"A guest connection did not hear of {eventName}.");
+                managementOnly.Add(marker);
             }
 
             foreach (var (role, connection) in connections.Where(entry => entry.Role != SessionType.Guest))
@@ -322,6 +345,7 @@ public sealed class DownloadHubCookieConnectionTests
             (await SessionAsync(host, scope, SessionType.Admin)).Cookie);
         foreach (var connection in new[] { lagging, polling })
         {
+            await connection.AddTokenAsync();
             Assert.Equal(HttpStatusCode.OK, await connection.NegotiateAsync());
             await connection.StartAsync();
             Assert.True(await connection.ReceivedAsync(SignalREvents.ActivityUpdated));
@@ -349,6 +373,7 @@ public sealed class DownloadHubCookieConnectionTests
         Assert.True(await lagging.ClosedAsync());
 
         using var reconnected = new HubOverLongPolling(host.Application.Server.CreateClient(), laggingCookie);
+        await reconnected.AddTokenAsync();
         Assert.Equal(HttpStatusCode.OK, await reconnected.NegotiateAsync());
         await reconnected.StartAsync();
         Assert.True(await reconnected.ReceivedAsync(SignalREvents.ActivityUpdated));
@@ -360,11 +385,12 @@ public sealed class DownloadHubCookieConnectionTests
     }
 
     /// <summary>
-    /// The same token that works in the cookie is refused in the query string, so it no longer has to
-    /// travel through proxy logs, access logs and browser history to reach the hub.
+    /// The hub takes the session from the cookie, and only together with the page's token for that session. The
+    /// session's own secret is refused in the query string, so it never has to travel through proxy logs, access
+    /// logs and browser history to reach the hub.
     /// </summary>
     [Fact]
-    public async Task TheHubTakesTheTokenFromTheCookieAndRefusesItInTheQuery()
+    public async Task TheHubTakesTheCookieWithThePagesTokenAndRefusesTheSessionsSecretInTheQueryAsync()
     {
         using var host = new EndpointAuthorizationHost();
         using var isolationClient = host.Application.CreateClient();
@@ -375,28 +401,50 @@ public sealed class DownloadHubCookieConnectionTests
 
         using var client = host.Application.Server.CreateClient();
 
-        using var withCookie = new HttpRequestMessage(HttpMethod.Post, "/hubs/downloads/negotiate?negotiateVersion=1");
-        withCookie.Headers.Add("Cookie", session.Cookie);
-        using var accepted = await client.SendAsync(withCookie);
-        Assert.Equal(HttpStatusCode.OK, accepted.StatusCode);
+        foreach ((string sent, string? cookie, string? pageToken, string? secret, HttpStatusCode expected) in
+            new (string, string?, string?, string?, HttpStatusCode)[]
+        {
+            ("the cookie with the page's token", session.Cookie, await HubTokenAsync(client, session.Cookie), null, HttpStatusCode.OK),
+            ("the cookie alone", session.Cookie, null, null, HttpStatusCode.Unauthorized),
+            ("the cookie with the secret in the address", session.Cookie, null, session.RawToken, HttpStatusCode.Unauthorized),
+            ("the secret in the address alone", null, null, session.RawToken, HttpStatusCode.Unauthorized)
+        })
+        {
+            using var request = new HttpRequestMessage(
+                HttpMethod.Post,
+                "/hubs/downloads/negotiate?negotiateVersion=1"
+                + (secret is null ? string.Empty : $"&access_token={Uri.EscapeDataString(secret)}"));
+            if (cookie is not null)
+                request.Headers.Add("Cookie", cookie);
+            if (pageToken is not null)
+                request.Headers.Add(HubTokenMiddleware.HeaderName, pageToken);
+            using HttpResponseMessage answer = await client.SendAsync(request);
+            Assert.True(answer.StatusCode == expected, $"{sent} was answered {(int)answer.StatusCode}");
+        }
+    }
 
-        using var refused = await client.PostAsync(
-            $"/hubs/downloads/negotiate?negotiateVersion=1&access_token={Uri.EscapeDataString(session.RawToken)}",
-            content: null);
-        Assert.Equal(HttpStatusCode.Unauthorized, refused.StatusCode);
+    /// <summary>Asks for the token of the session behind <paramref name="cookie"/>, as the page does before it connects.</summary>
+    internal static async Task<string> HubTokenAsync(HttpClient client, string cookie)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/api/auth/hub-token");
+        request.Headers.Add("Cookie", cookie);
+        using HttpResponseMessage answer = await client.SendAsync(request);
+        Assert.Equal(HttpStatusCode.OK, answer.StatusCode);
+        return (await answer.Content.ReadFromJsonAsync<HubTokenResponse>())!.Token;
     }
 
     /// <summary>
     /// A session stored with <paramref name="role"/>, plus the cookie header a browser holding it sends.
     /// The session is minted by the real login path and its stored type is then set, because the hub reads
-    /// the stored row rather than any claim.
+    /// the stored row rather than any claim. The session belongs to <paramref name="stored"/>, or to a new
+    /// account when that is left out.
     /// </summary>
-    private static async Task<(string Cookie, string RawToken)> SessionAsync(
-        EndpointAuthorizationHost host, IServiceScope scope, SessionType role)
+    internal static async Task<(string Cookie, string RawToken)> SessionAsync(
+        EndpointAuthorizationHost host, IServiceScope scope, SessionType role, UserAccount? stored = null)
     {
         var sessionService = scope.ServiceProvider.GetRequiredService<SessionService>();
         var factory = host.Application.Services.GetRequiredService<IDbContextFactory<AppDbContext>>();
-        var account = new UserAccount
+        UserAccount account = stored ?? new UserAccount
         {
             Id = Guid.NewGuid(),
             Username = $"hub-{Guid.NewGuid():N}",
@@ -404,8 +452,9 @@ public sealed class DownloadHubCookieConnectionTests
             Role = role,
             CreatedAtUtc = DateTime.UtcNow
         };
-        await using (var database = await factory.CreateDbContextAsync())
+        if (stored is null)
         {
+            await using AppDbContext database = await factory.CreateDbContextAsync();
             database.UserAccounts.Add(account);
             await database.SaveChangesAsync();
         }
@@ -432,7 +481,7 @@ public sealed class DownloadHubCookieConnectionTests
     /// server speaks without a socket. Everything below the hub is the application's own: routing,
     /// authentication, authorization, the connection dispatcher and the hub protocol handshake.
     /// </summary>
-    private sealed class HubOverLongPolling : IDisposable
+    internal sealed class HubOverLongPolling : IDisposable
     {
         private const string Handshake = "{\"protocol\":\"json\",\"version\":1}";
         private static readonly TimeSpan ReceiveTimeout = TimeSpan.FromSeconds(30);
@@ -448,6 +497,26 @@ public sealed class DownloadHubCookieConnectionTests
             _client = client;
             _cookie = cookie;
             _hubPath = hubPath;
+        }
+
+        /// <summary>The page's token, sent with every request. Without one the connection sends its cookie alone.</summary>
+        public string? Token { get; set; }
+
+        /// <summary>
+        /// Asks for the token of this connection's session, as the page does before it connects. A browser without
+        /// a cookie keeps the one the answer brings.
+        /// </summary>
+        public async Task AddTokenAsync()
+        {
+            if (string.IsNullOrEmpty(_cookie))
+            {
+                using HttpResponseMessage first = await _client.GetAsync("/api/auth/status");
+                _cookie = first.Headers.GetValues("Set-Cookie")
+                    .Select(value => value.Split(';')[0])
+                    .Single(value => value.StartsWith("LancacheManager.Session=", StringComparison.Ordinal));
+            }
+
+            Token = await HubTokenAsync(_client, _cookie);
         }
 
         /// <summary>Runs the negotiate the browser runs first, and keeps the token the rest of it needs.</summary>
@@ -569,6 +638,10 @@ public sealed class DownloadHubCookieConnectionTests
             if (!string.IsNullOrEmpty(_cookie))
             {
                 request.Headers.Add("Cookie", _cookie);
+            }
+            if (Token is not null)
+            {
+                request.Headers.Add(HubTokenMiddleware.HeaderName, Token);
             }
             return request;
         }

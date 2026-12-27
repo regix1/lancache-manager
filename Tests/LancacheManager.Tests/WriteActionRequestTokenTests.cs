@@ -46,6 +46,8 @@ public sealed class WriteActionRequestTokenTests
         "DataMigrationController.ValidateConnectionAsync",
         "ClientHostnamesController.ResolveAddressesAsync",
         "SteamApiKeysController.TestKeyAsync",
+        "SteamApiKeysController.RefreshStatusAsync",
+        "DepotsController.CheckIncrementalAsync",
         "StatusCheckController.TestDomainAsync",
         // These two wait while a container or a token renewal holds the login. The token ends that wait only, so a page
         // that was closed meanwhile opens no sign-in that would keep everyone else out until its window ends.

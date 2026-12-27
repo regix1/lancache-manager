@@ -15,6 +15,8 @@ export interface LoginService {
    * exists. Never sent when an environment variable sets the list.
    */
   allowedSubjects?: string[];
+  /** True when a list is stored that this reader is not sent, so the screen never saves over it. */
+  allowedSubjectsHidden?: boolean;
 }
 
 /** Order the setup screen offers the kinds in. Custom OpenID Connect stays last as "Other". */

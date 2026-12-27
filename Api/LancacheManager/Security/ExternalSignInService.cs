@@ -6,6 +6,7 @@ using LancacheManager.Hubs;
 using LancacheManager.Infrastructure.Data;
 using LancacheManager.Middleware;
 using LancacheManager.Models;
+using Microsoft.AspNetCore.Authentication;
 using Microsoft.EntityFrameworkCore;
 
 namespace LancacheManager.Security;
@@ -33,13 +34,40 @@ public sealed class ExternalSignInService
         _logger = logger;
     }
 
+    /// <summary>
+    /// The item of a sign-in's encrypted properties that holds <see cref="ApiKeyService.HashOf"/> of the API key it
+    /// showed. A sign-in that had to show none has no such item.
+    /// </summary>
+    internal const string ShownKeyItem = "access_key";
+
+    internal static string? ShownKeyHash(AuthenticationProperties properties)
+        => properties.Items.TryGetValue(ShownKeyItem, out string? hash) ? hash : null;
+
+    /// <summary>Whether the API key was not replaced since this sign-in showed it.</summary>
+    public bool ShownKeyIsCurrent(AuthenticationProperties properties)
+        => _sessionService.IsCurrentKey(ShownKeyHash(properties));
+
+    /// <summary>
+    /// Signs a verified identity in: finds or makes its account and saves the session. Null when the account may
+    /// not sign in, also when it lost that right while this ran; nothing of the sign-in is left then.
+    /// </summary>
+    /// <param name="setup">
+    /// Whether this is the test sign-in of the sign-in settings. Its identity is the owner's and is on no list yet.
+    /// </param>
+    /// <param name="shownKeyHash">What <see cref="ShownKeyHash"/> reads from the sign-in's properties.</param>
+    /// <exception cref="ValidationException">
+    /// The service or the API key changed during the sign-in, or a setup finds an account that this browser may
+    /// not act for.
+    /// </exception>
     public async Task<ExternalSignInResult?> TryCreateSessionAsync(
         OidcSettings settings,
         bool owner,
         string issuer,
         string subject,
         HttpContext httpContext,
-        bool setupStartedWithSignInOff = false)
+        bool setupStartedWithSignInOff = false,
+        bool setup = false,
+        string? shownKeyHash = null)
     {
         await using var context = await _dbContextFactory.CreateDbContextAsync();
         UserAccount? account = null;
@@ -52,6 +80,17 @@ public sealed class ExternalSignInService
         if (owner && account is null)
         {
             account = await context.UserAccounts.SingleOrDefaultAsync(candidate => candidate.IsMainAdmin);
+        }
+
+        // The API key alone starts a setup while no account exists. The first administrator can be made while the
+        // person is at the service, so the rule of the start is asked again after the account was looked up. An
+        // administrator made after this read is caught by the unique index on the main administrator.
+        if (setup
+            && _accessService.IsAuthenticationEnabled()
+            && (account is not null || await context.UserAccounts.AnyAsync())
+            && !await _accessService.IsMainAdminAsync(await ReadHeldSessionAsync(httpContext)))
+        {
+            throw new ValidationException("The main administrator must authorize this change");
         }
 
         if (owner)
@@ -117,9 +156,18 @@ public sealed class ExternalSignInService
             account = await context.UserAccounts.SingleOrDefaultAsync(candidate => candidate.Id == accountId);
         }
 
+        // Stays set when another sign-in of the same person stores the account first; accountCreated does not.
+        bool accountMissing = account is null;
         var accountCreated = false;
         if (account is null)
         {
+            // An ordinary account without a main administrator would keep the first one from being made.
+            if (!owner && !await context.UserAccounts.AnyAsync(candidate => candidate.IsMainAdmin))
+            {
+                _logger.LogWarning("A first sign-in was refused because there is no main administrator yet");
+                return null;
+            }
+
             accountCreated = true;
             var username = await AvailableUsernameAsync(context, issuer, subject, accountId);
             account = new UserAccount
@@ -198,17 +246,46 @@ public sealed class ExternalSignInService
         // The switch to sign-in off deletes the accounts it finds once its mode is saved. A sign-in that
         // reads sign-in still on here saved before that delete, which removes it; one that reads it off
         // takes its own rows back out, an owner's account included, since none may exist with sign-in off.
-        if (!setupStartedWithSignInOff && !_accessService.IsAuthenticationEnabled())
+        // The same look finds a person who was taken off the list, or whose account was deleted or disabled,
+        // while this ran. Such a loss ends the sessions it finds afterwards, so one of the two always ends this one.
+        bool signInOff = !setupStartedWithSignInOff && !_accessService.IsAuthenticationEnabled();
+        bool stillAllowed = setup || _accessService.IdentityStillAllowed(settings, issuer, subject, account.Id);
+        // Asked for a new account only: a person who had one keeps it on an installation without a main administrator.
+        bool ownerMissing = accountMissing
+            && !owner
+            && !await context.UserAccounts.AnyAsync(candidate => candidate.IsMainAdmin);
+        if (signInOff
+            || !stillAllowed
+            || ownerMissing
+            || !await context.UserAccounts.AnyAsync(candidate => candidate.Id == account.Id && !candidate.IsDisabled))
         {
             await _sessionService.RevokeSessionAsync(session.Session.Id);
-            if (accountCreated)
+            if (accountMissing && (signInOff || !stillAllowed || ownerMissing))
             {
-                context.UserAccounts.Remove(account);
-                await context.SaveChangesAsync();
+                // The delete of the account can have taken the row already. It goes also while a second sign-in of
+                // the same person uses it, or it would be the only account and keep the first administrator out.
+                await context.UserAccounts.Where(candidate => candidate.Id == account.Id).ExecuteDeleteAsync();
+            }
+            // With only the main administrator missing the person stays on the list and signs in once there is one.
+            if (accountMissing && (signInOff || !stillAllowed))
+            {
                 _accessService.ForgetAccounts([account.Id]);
             }
             await _notifications.NotifyAllAsync(SignalREvents.AccountsChanged);
             return null;
+        }
+
+        // The key change replaces the key and then clears the sessions, so either this finds the new key or that
+        // clear finds this session. Only the account row goes: the change keeps the list of allowed people.
+        if (!_sessionService.IsCurrentKey(shownKeyHash))
+        {
+            await _sessionService.RevokeSessionAsync(session.Session.Id);
+            if (accountCreated)
+            {
+                await RemoveUnusedAccountAsync(account.Id);
+            }
+            await _notifications.NotifyAllAsync(SignalREvents.AccountsChanged);
+            throw new ValidationException("The API key was replaced during the sign-in");
         }
 
         // An open Users page loads its accounts and sessions once, as the password sign-in's
@@ -217,11 +294,11 @@ public sealed class ExternalSignInService
         {
             await _notifications.NotifyAllAsync(SignalREvents.AccountsChanged);
         }
-        await _notifications.NotifyAllAsync(SignalREvents.UserSessionCreated, new
+        await _notifications.NotifySessionAsync(SignalREvents.UserSessionCreated, new
         {
             sessionId = session.Session.Id.ToString(),
             sessionType = session.Session.SessionType
-        });
+        }, new SessionAudience(session.Session.Id, account.IsMainAdmin, OwnGroup: false));
 
         return new ExternalSignInResult(
             account.Id,
@@ -305,11 +382,15 @@ public sealed class ExternalSignInService
         await _notifications.NotifyAllAsync(SignalREvents.AccountsChanged);
     }
 
-    /// <summary>Removes the row of an account a sign-in created, unless a session that is not revoked uses it.</summary>
+    /// <summary>
+    /// Removes the row of an account a sign-in created, unless a session that is not revoked uses it. Without a main
+    /// administrator it goes in any case, or it would keep the first one from being made.
+    /// </summary>
     private async Task RemoveUnusedAccountAsync(Guid accountId)
     {
         await using AppDbContext context = await _dbContextFactory.CreateDbContextAsync();
-        if (await context.UserSessions.AnyAsync(session => session.AccountId == accountId && !session.IsRevoked))
+        if (await context.UserSessions.AnyAsync(session => session.AccountId == accountId && !session.IsRevoked)
+            && await context.UserAccounts.AnyAsync(candidate => candidate.IsMainAdmin))
         {
             return;
         }

@@ -44,8 +44,8 @@ fn key_index_reuse_collects_late_slice_under_lagging_filesystem_clock() {
 
     let mut url_data = HashMap::new();
     url_data.insert(
-        BLIZZARD_URL.to_string(),
-        ("blizzard".to_string(), 15 * DEFAULT_SLICE_SIZE as i64),
+        ("blizzard".to_string(), BLIZZARD_URL.to_string()),
+        15 * DEFAULT_SLICE_SIZE as i64,
     );
     let slice_sizes = [DEFAULT_SLICE_SIZE];
     let reach = SliceReach::SweepKeyHeaders {

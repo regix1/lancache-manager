@@ -192,7 +192,7 @@ public sealed class StalledCacheMountReasonTests
     {
         DateTime deadline = DateTime.UtcNow + window;
         OperationInfo? operation = tracker.GetOperation(operationId);
-        while (operation?.Status.IsTerminal() != true && DateTime.UtcNow < deadline)
+        while ((operation is null || !CacheScanDetectionPhaseTests.HasEnded(operation)) && DateTime.UtcNow < deadline)
         {
             await Task.Delay(25);
             operation = tracker.GetOperation(operationId);

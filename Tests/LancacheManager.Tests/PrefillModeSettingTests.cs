@@ -63,6 +63,7 @@ public sealed class PrefillModeSettingTests : IDisposable
         // The save starts its push before it answers, so the list is complete here.
         var announced = Assert.Single(notifications.Events);
         Assert.Equal(SignalREvents.PrefillDefaultsChanged, announced.EventName);
+        Assert.Equal(nameof(ISignalRNotificationService.NotifyAllAsync), announced.Method);
         Assert.Equal(mode, DefaultGuestPreferencesTests.ReadPayload<string>(announced.Payload, "mode"));
         var read = Assert.IsType<PrefillDefaultsResponse>(
             Assert.IsType<OkObjectResult>(controller.GetPrefillDefaults(null).Result).Value);
@@ -166,6 +167,7 @@ public sealed class PrefillModeSettingTests : IDisposable
         // The save starts its push before it answers, so the list is complete here.
         var announced = Assert.Single(notifications.Events);
         Assert.Equal(SignalREvents.DefaultGuestPreferencesChanged, announced.EventName);
+        Assert.Equal(nameof(ISignalRNotificationService.NotifyAllAsync), announced.Method);
         Assert.Equal("showClientNicknames", DefaultGuestPreferencesTests.ReadPayload<string>(announced.Payload, "key"));
         Assert.Equal(1, recorded.LiveInvalidations);
         var defaults = Assert.IsType<DefaultGuestPreferencesResponse>(

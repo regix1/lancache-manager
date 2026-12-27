@@ -123,7 +123,8 @@ public sealed class ImportStoppedDuringStartupPlanReadMergeTests
                     .AddInMemoryCollection(new Dictionary<string, string?> { ["ConnectionStrings:DefaultConnection"] = connectionString })
                     .Build(),
                 checker,
-                upgrade);
+                upgrade)
+            { ControllerContext = StateTestMethods.RequestWithSignInOff() };
 
             await writeGate.CloseAsync();
             var import = controller.ImportLancacheManagerAsync(

@@ -1,3 +1,4 @@
+using LancacheManager.Models;
 
 namespace LancacheManager.Core.Interfaces;
 
@@ -8,9 +9,11 @@ namespace LancacheManager.Core.Interfaces;
 public interface ISignalRNotificationService
 {
     /// <summary>
-    /// Send a notification on the primary hub (DownloadHub). A run's start, progress and end and the
-    /// schedule state reach account holders only, except the completions a guest's dashboard refetches
-    /// on; every other event reaches every connected client.
+    /// Send a notification on the primary hub (DownloadHub). The event's name decides who hears it: every
+    /// connected client for the changes a guest's own pages read again, administrators for the saved game
+    /// logins, account holders for everything else. A guest also hears that a run its dashboard refetches on
+    /// has ended, without the rest of the report. An event about one session goes through
+    /// <see cref="NotifySessionAsync"/> instead.
     /// </summary>
     /// <param name="eventName">Use SignalREvents constants</param>
     /// <param name="data">Optional payload data</param>
@@ -102,6 +105,15 @@ public interface ISignalRNotificationService
     /// <param name="body">Optional event body</param>
     /// <param name="mainAdminOnly">True to deliver only to connections allowed to see the installation owner</param>
     Task NotifyAdminAsync(string eventName, object? body, bool mainAdminOnly);
+
+    /// <summary>
+    /// Send an event about one session on the DownloadHub: to the session's own windows and to the account
+    /// holders who may see it.
+    /// </summary>
+    /// <param name="eventName">Use SignalREvents constants</param>
+    /// <param name="body">Event body</param>
+    /// <param name="audience">Read from the session before its row is deleted</param>
+    Task NotifySessionAsync(string eventName, object? body, SessionAudience audience);
 
     /// <summary>
     /// Send a notification to guest users only on the DownloadHub (GuestUsers group).

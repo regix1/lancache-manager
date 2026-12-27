@@ -339,6 +339,18 @@ public class DaemonSession
     public DateTime ExpiresAt { get; set; }
 
     /// <summary>
+    /// The latest <see cref="ExpiresAt"/> a guest's session can get: its start plus the full duration set for
+    /// guests. Null for every other session.
+    /// </summary>
+    internal DateTime? GuestLimitAtUtc { get; init; }
+
+    /// <summary>
+    /// The guest sessions the browser of this guest had, read from its cookie when the prefill was opened. A ban
+    /// on one of them ends this prefill too. Empty for every other session.
+    /// </summary>
+    internal IReadOnlyCollection<Guid> EarlierGuestSessionIds { get; set; } = [];
+
+    /// <summary>
     /// When the login was last signed in; <see cref="ExpiresAt"/> of a persistent session is this time plus the
     /// admin-configured validity days. Read only by the writers of that date.
     /// </summary>
@@ -347,9 +359,10 @@ public class DaemonSession
     /// <summary>
     /// True when this session is a guest/temporary container subject to the manager-enforced,
     /// per-service guest permission duration cap (<c>PrefillDaemonServiceBase.GetGuestPermissionDurationHours</c>).
-    /// When true, <see cref="ExpiresAt"/> was stamped to createdAt + the configured cap and the
-    /// session is reaped by <c>CleanupExpiredSessions</c> at that expiry. Admin/persistent sessions
-    /// leave this false and keep the standard timeout.
+    /// When true, <see cref="ExpiresAt"/> is that cap, the end of the guest's right for this service or the end
+    /// of the guest's session, whichever comes first, and the session is reaped by
+    /// <c>CleanupExpiredSessions</c> at that expiry. Admin/persistent sessions leave this false and keep the
+    /// standard timeout.
     /// </summary>
     public bool IsTemporary { get; init; }
 

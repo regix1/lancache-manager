@@ -5,6 +5,7 @@ import type { SignalRContextType, SignalRProviderProps, EventHandler } from './t
 // eslint-disable-next-line no-duplicate-imports
 import { SIGNALR_EVENTS, SIGNALR_SEED_EVENTS } from './types';
 import authService from '@services/auth.service';
+import { hubConnectionOptions } from '@services/hubConnection';
 import { useMockMode } from '@contexts/useMockMode';
 import { SignalRContext } from './SignalRContext.types';
 import { InfiniteBackoffRetryPolicy } from './retryPolicy';
@@ -143,9 +144,7 @@ export const SignalRProvider: React.FC<SignalRProviderProps> = ({ children }) =>
       setConnectionState((prev) => (prev === 'reconnecting' ? prev : 'connecting'));
 
       const connection = new signalR.HubConnectionBuilder()
-        .withUrl(`${SIGNALR_BASE}/downloads`, {
-          withCredentials: true
-        })
+        .withUrl(`${SIGNALR_BASE}/downloads`, hubConnectionOptions)
         .withAutomaticReconnect(new InfiniteBackoffRetryPolicy(() => isPageVisibleRef.current))
         // Increase timeout to prevent disconnections during heavy processing
         // Must match server settings: KeepAliveInterval=10s, ClientTimeoutInterval=60s

@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using LancacheManager.Controllers;
+using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
 using LancacheManager.Infrastructure.Data;
 using LancacheManager.Infrastructure.Platform;
@@ -485,7 +486,7 @@ public sealed class AuthStatusSessionCookieTests : IDisposable
             _apiKeyService,
             logger,
             _stateService,
-            signalR: null!,
+            signalR: DispatchProxy.Create<ISignalRNotificationService, NullReturningProxy>(),
             StateTestMethods.Configuration(_root, authenticationEnabled: true));
         var created = await service.CreateAdminSessionAsync(
             _apiKeyService.GetApiKey(), new DefaultHttpContext());
@@ -523,7 +524,7 @@ public sealed class AuthStatusSessionCookieTests : IDisposable
             _apiKeyService,
             logger,
             _stateService,
-            signalR: null!,
+            signalR: DispatchProxy.Create<ISignalRNotificationService, NullReturningProxy>(),
             StateTestMethods.Configuration(_root, authenticationEnabled: true));
         var created = await service.CreateAdminSessionAsync(
             _apiKeyService.GetApiKey(), new DefaultHttpContext());
@@ -552,7 +553,7 @@ public sealed class AuthStatusSessionCookieTests : IDisposable
             _apiKeyService,
             logger,
             _stateService,
-            signalR: null!,
+            signalR: DispatchProxy.Create<ISignalRNotificationService, NullReturningProxy>(),
             StateTestMethods.Configuration(_root, authenticationEnabled: true));
 
         var revokedCreated = await service.CreateAdminSessionAsync(
@@ -650,7 +651,7 @@ public sealed class AuthStatusSessionCookieTests : IDisposable
                 _apiKeyService,
                 logger,
                 _stateService,
-                signalR: null!,
+                signalR: DispatchProxy.Create<ISignalRNotificationService, NullReturningProxy>(),
                 configuration);
             var candidate = i < 15 ? firstToken : $"unknown-scanner-{i}-{Guid.NewGuid():N}";
             Assert.Null(await perRequestService.ValidateSessionAsync(candidate));
@@ -671,7 +672,7 @@ public sealed class AuthStatusSessionCookieTests : IDisposable
             _apiKeyService,
             logger,
             _stateService,
-            signalR: null!,
+            signalR: DispatchProxy.Create<ISignalRNotificationService, NullReturningProxy>(),
             configuration);
         Assert.Null(await afterHoldOffService.ValidateSessionAsync(firstToken));
 
@@ -693,7 +694,7 @@ public sealed class AuthStatusSessionCookieTests : IDisposable
             _apiKeyService,
             logger,
             _stateService,
-            signalR: null!,
+            signalR: DispatchProxy.Create<ISignalRNotificationService, NullReturningProxy>(),
             StateTestMethods.Configuration(_root, authenticationEnabled: false));
 
         var revokedCreated = await authOffService.CreateAdminSessionAsync(
@@ -727,7 +728,7 @@ public sealed class AuthStatusSessionCookieTests : IDisposable
             _apiKeyService,
             logger,
             _stateService,
-            signalR: null!,
+            signalR: DispatchProxy.Create<ISignalRNotificationService, NullReturningProxy>(),
             StateTestMethods.Configuration(_root, authenticationEnabled: true));
         Assert.Null(await authOnService.ValidateSessionAsync($"unknown-auth-on-{Guid.NewGuid():N}"));
 
@@ -784,7 +785,7 @@ public sealed class AuthStatusSessionCookieTests : IDisposable
             _apiKeyService,
             NullLogger<SessionService>.Instance,
             _stateService,
-            signalR: null!,
+            signalR: DispatchProxy.Create<ISignalRNotificationService, NullReturningProxy>(),
             StateTestMethods.Configuration(_root, authenticationEnabled: true),
             connectionTrackingService: tracking);
         var created = await service.CreateAdminSessionAsync(
@@ -860,7 +861,7 @@ public sealed class AuthStatusSessionCookieTests : IDisposable
             NullLogger<AuthController>.Instance,
             database.Factory,
             _stateService,
-            signalR: null!,
+            signalR: DispatchProxy.Create<ISignalRNotificationService, NullReturningProxy>(),
             apiKeyService: null!,
             passwordHasher: null!,
             accountLockout: null!,
@@ -924,7 +925,7 @@ public sealed class AuthStatusSessionCookieTests : IDisposable
             _apiKeyService,
             NullLogger<SessionService>.Instance,
             _stateService,
-            signalR: null!,
+            signalR: DispatchProxy.Create<ISignalRNotificationService, NullReturningProxy>(),
             StateTestMethods.Configuration(_root, authenticationEnabled));
 
     /// <summary>

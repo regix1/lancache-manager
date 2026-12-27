@@ -657,7 +657,8 @@ public sealed class SocialLoginTests : IDisposable
             owner: true,
             "https://accounts.google.com",
             "owner",
-            httpContext);
+            httpContext,
+            setup: true);
         Assert.NotNull(signIn);
         Assert.False(httpContext.Response.Headers.ContainsKey("Set-Cookie"));
 
@@ -696,7 +697,8 @@ public sealed class SocialLoginTests : IDisposable
             owner: true,
             "https://accounts.google.com",
             "owner",
-            new DefaultHttpContext());
+            new DefaultHttpContext(),
+            setup: true);
         Assert.NotNull(signIn);
         var before = state.GetState().Access;
         var revision = before.Revision;
@@ -742,7 +744,8 @@ public sealed class SocialLoginTests : IDisposable
             owner: true,
             "https://accounts.google.com",
             "owner",
-            new DefaultHttpContext());
+            new DefaultHttpContext(),
+            setup: true);
         Assert.NotNull(signIn);
         Assert.True(access.PromotePendingLogin(
             "google",
@@ -784,7 +787,8 @@ public sealed class SocialLoginTests : IDisposable
             owner: true,
             "https://accounts.google.com",
             "owner",
-            new DefaultHttpContext());
+            new DefaultHttpContext(),
+            setup: true);
         Assert.NotNull(signIn);
         var accountId = signIn.AccountId;
         var sessionId = signIn.SessionId;

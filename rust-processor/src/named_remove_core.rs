@@ -16,7 +16,6 @@ use anyhow::Result;
 use clap::Parser;
 use serde_json::json;
 use sqlx::PgPool;
-use sqlx::Row;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
@@ -161,79 +160,58 @@ fn in_family(pinned: &str, service: &str) -> bool {
 /// Gates identity on `LOWER(d."Service") = $1` (the Download side) and returns each row's own
 /// `le."Service"` (the cache-hash service) without constraining it. That last part is what lets
 /// an `xbox` identity return its `wsus`-tagged URLs.
-///
-/// A URL another download of the same service in the swept datasource ($3) also requested is left
-/// out, so its cache file stays: World of Warcraft products share one CDN path and request the same
-/// archive files. A same-service download with no key counts as another download, since it requested
-/// the file too. A download of another datasource holds a file in that datasource's own cache root.
-const KEYED_URL_QUERY: &str = "SELECT DISTINCT le.\"Service\", le.\"Url\", le.\"BytesServed\", le.\"HttpRange\"
+const KEYED_URL_QUERY: &str =
+    "SELECT DISTINCT le.\"Service\", le.\"Url\", le.\"BytesServed\", le.\"HttpRange\"
          FROM \"LogEntries\" le
          INNER JOIN \"Downloads\" d ON le.\"DownloadId\" = d.\"Id\"
          WHERE COALESCE(d.\"BattleNetAppId\", d.\"RiotAppId\", d.\"XboxAppId\") = $2
            AND d.\"SteamAppId\" IS NULL
            AND d.\"EpicAppId\" IS NULL
            AND LOWER(d.\"Service\") = $1
-           AND le.\"Url\" IS NOT NULL
-           AND NOT EXISTS (SELECT 1 FROM \"LogEntries\" le2
-                 INNER JOIN \"Downloads\" d2 ON le2.\"DownloadId\" = d2.\"Id\"
-                 WHERE le2.\"Url\" = le.\"Url\"
-                   AND LOWER(le2.\"Datasource\") = LOWER($3)
-                   AND LOWER(d2.\"Service\") = $1
-                   AND COALESCE(d2.\"BattleNetAppId\", d2.\"RiotAppId\", d2.\"XboxAppId\") IS DISTINCT FROM $2)";
+           AND le.\"Url\" IS NOT NULL";
+
+/// Another download of the owning service ($1), as `removal_core::shared_with_other_downloads` asks for
+/// it. It looks at the download's service and not at the log row's, like the query above.
+const OTHER_KEYED_DOWNLOAD: &str = "LOWER(d2.\"Service\") = ANY($1)
+           AND COALESCE(d2.\"BattleNetAppId\", d2.\"RiotAppId\", d2.\"XboxAppId\") IS DISTINCT FROM $2";
 
 /// Query the database for all URLs associated with a named game.
 /// Joins LogEntries with Downloads via DownloadId, scoped to the game's key, where the Download
 /// has neither a Steam AppId nor an Epic AppId.
-/// Returns: (HashMap<URL, (service_lowercase, max_bytes_served)>, HashMap<URL, distinct non-empty HttpRange>)
+/// A request whose cache file another download of the same service in the swept datasource uses is left
+/// out, so the file stays: World of Warcraft products share one CDN path and request the same archive
+/// files.
+/// Returns: (HashMap<(service_lowercase, URL), max_bytes_served>, HashMap<URL, distinct non-empty HttpRange>,
+/// the URLs another download also requested, whose access.log lines stay)
 async fn get_named_game_urls_from_db(
     pool: &PgPool,
     service: &str,
     game_name: &str,
     game_key: &str,
     datasource: &str,
-) -> Result<(HashMap<String, (String, i64)>, HashMap<String, Vec<String>>)> {
+) -> Result<(
+    HashMap<(String, String), i64>,
+    HashMap<String, Vec<String>>,
+    HashSet<String>,
+)> {
     eprintln!("Querying database for named game URLs...");
 
     let rows = sqlx::query(KEYED_URL_QUERY)
         .bind(service)
         .bind(game_key)
-        .bind(datasource)
         .fetch_all(pool)
         .await?;
+    let shared = removal_core::shared_with_other_downloads(
+        pool,
+        OTHER_KEYED_DOWNLOAD,
+        Some(service),
+        game_key,
+        datasource,
+        &rows,
+    )
+    .await?;
 
-    let mut url_data: HashMap<String, (String, i64)> = HashMap::new();
-    let mut range_sets: HashMap<String, HashSet<String>> = HashMap::new();
-
-    for row in rows {
-        let row_service: String = row.get("Service");
-        let url: String = row.get("Url");
-        let bytes_served: i64 = row.get("BytesServed");
-        let http_range: Option<String> = row.get("HttpRange");
-        let service_lower = row_service.to_lowercase();
-
-        if let Some(range) = http_range
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty() && *value != "-")
-        {
-            range_sets
-                .entry(url.clone())
-                .or_default()
-                .insert(range.to_string());
-        }
-
-        let entry = url_data
-            .entry(url)
-            .or_insert_with(|| (service_lower.clone(), 0));
-
-        // Track max bytes for chunk calculation
-        entry.1 = entry.1.max(bytes_served);
-    }
-
-    let logged_ranges: HashMap<String, Vec<String>> = range_sets
-        .into_iter()
-        .map(|(url, ranges)| (url, ranges.into_iter().collect()))
-        .collect();
+    let (url_data, logged_ranges) = removal_core::requests_to_remove(rows, &shared);
 
     eprintln!(
         "  Found {} unique URLs for named game '{}/{}'",
@@ -241,7 +219,7 @@ async fn get_named_game_urls_from_db(
         service,
         game_name
     );
-    Ok((url_data, logged_ranges))
+    Ok((url_data, logged_ranges, shared.urls))
 }
 
 /// Entry point for the named removal bins. `service` is the lowercased owning
@@ -342,7 +320,7 @@ pub async fn run(service: &str) -> Result<()> {
         // Read before the keep set, so a download logged after this id is reread during the sweep.
         let keep_set_boundary =
             removal_core::keep_set_boundary(&pool, args.newest_log_entry_id).await?;
-        let (url_data, logged_ranges) = get_named_game_urls_from_db(
+        let (url_data, logged_ranges, urls_of_others) = get_named_game_urls_from_db(
             &pool,
             &service,
             game_name,
@@ -431,7 +409,7 @@ pub async fn run(service: &str) -> Result<()> {
             RemovalReport::from_tail(game_name, tail).write(&output_json)
         };
         cache_repair::prepare_receipt(&cache_dir, args.operation_id.as_deref())?;
-        let Some(tail) = removal_core::run_url_removal_steps(
+        let Some(mut tail) = removal_core::run_url_removal_steps(
             &cache_dir,
             &url_data,
             &progress_path,
@@ -460,6 +438,9 @@ pub async fn run(service: &str) -> Result<()> {
             // Cancellation confirmed during the cache sweep - partial dirs cleaned, exit 0.
             return Ok(());
         };
+        // A line is matched by its URL alone. One the game requested under two service names, or whose
+        // service has no cache layout, can be in the list although another download requested it too.
+        tail.purge_urls.retain(|url| !urls_of_others.contains(url));
 
         // Write final report
         let report = RemovalReport::from_tail(game_name, &tail);
@@ -577,7 +558,6 @@ mod tests {
         assert!(KEYED_URL_QUERY.contains(&key_clause), "{KEYED_URL_QUERY}");
         assert!(!KEYED_URL_QUERY.contains("\"GameName\""));
         assert!(!KEYED_URL_QUERY.contains("ANY("));
-        assert!(KEYED_URL_QUERY.contains("NOT EXISTS"));
         assert!(!KEYED_URL_QUERY.contains("LOWER(le.\"Service\")"));
         assert!(KEYED_URL_QUERY.starts_with(
             "SELECT DISTINCT le.\"Service\", le.\"Url\", le.\"BytesServed\", le.\"HttpRange\"\n         FROM \"LogEntries\" le\n         INNER JOIN \"Downloads\" d ON le.\"DownloadId\" = d.\"Id\""
@@ -624,7 +604,7 @@ mod tests {
         .await
         .expect("create fixture rows");
 
-        let (urls, logged_ranges) = get_named_game_urls_from_db(
+        let (urls, logged_ranges, _) = get_named_game_urls_from_db(
             &pool,
             "blizzard",
             "WoW Mists of Pandaria Classic",
@@ -637,8 +617,11 @@ mod tests {
         assert_eq!(
             urls.into_iter().collect::<Vec<_>>(),
             vec![(
-                "/tpr/wow/data/ef/01/ef012233".to_string(),
-                ("blizzard".to_string(), 200)
+                (
+                    "blizzard".to_string(),
+                    "/tpr/wow/data/ef/01/ef012233".to_string()
+                ),
+                200
             )],
             "removing wow_classic must keep the index file wow still holds"
         );

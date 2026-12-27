@@ -112,6 +112,9 @@ public abstract partial class PrefillDaemonServiceBase : IHostedService, IDispos
     // entry counts the creates running or waiting for its user and is removed when the last one leaves.
     private readonly object _temporaryStartSync = new();
     private readonly Dictionary<Guid, (SemaphoreSlim Gate, int Users)> _temporaryStartLocks = new();
+
+    // Held from the read of a guest's rights to the new end of the prefill, so an older read never lands last.
+    private readonly SemaphoreSlim _guestEndGate = new(1, 1);
     internal PersistentPrefillChangeGate PersistentChangeGate { get; } = new();
 
     // Configuration defaults

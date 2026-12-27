@@ -57,6 +57,28 @@ public sealed class AccessService
                 var stored = access.Logins.FirstOrDefault(settings =>
                         string.Equals(settings.Id, loginId, StringComparison.Ordinal))
                     ?? (string.Equals(access.Oidc?.Id, loginId, StringComparison.Ordinal) ? access.Oidc : null);
+                // The row sign-ins use, and the service that waits for its test sign-in, whose list is not in force
+                // either. An older second copy of the row can name another service and is not asked.
+                OidcSettings? outOfForce = CopiesOf(access, loginId).FirstOrDefault(copy =>
+                    (ReferenceEquals(copy, stored) || ReferenceEquals(copy, access.PendingOidc)) && ListOutOfForce(copy));
+                if (outOfForce is not null && !AddressUnknown(outOfForce))
+                {
+                    log.LogWarning(
+                        "The list of allowed users of the {LoginId} sign-in service was saved for another address than Security__Oidc__Authority names, so nobody on it can sign in. Save the list again for the new address",
+                        loginId);
+                }
+                else if (outOfForce is { OwnerIssuer: not null })
+                {
+                    log.LogWarning(
+                        "It is not known for which address the list of allowed users of the {LoginId} sign-in service was saved, so nobody on it can sign in. A sign-in at the service it was saved for brings the list back; otherwise save the list again",
+                        loginId);
+                }
+                else if (outOfForce is not null)
+                {
+                    log.LogWarning(
+                        "It is not known for which service the list of allowed users of the {LoginId} sign-in service was saved, so nobody on it can sign in. Save the list again",
+                        loginId);
+                }
                 Validated(Merge(stored, login, _environment.Fields[loginId]));
             }
             catch (ValidationException ex)
@@ -196,44 +218,70 @@ public sealed class AccessService
         return owner is null || !string.IsNullOrEmpty(owner.PasswordHash);
     }
 
-    public List<LoginServiceResponse> GetLoginServices(bool includeAllowedSubjects = false)
+    /// <summary>The logins that are complete enough to use, stored or set by the environment.</summary>
+    /// <param name="includeAllowedSubjects">Whether the caller may read who is allowed to sign in.</param>
+    /// <param name="mayConfigure">
+    /// Whether the caller may set sign-in up, so a list that is not named to them is said to exist.
+    /// </param>
+    public List<LoginServiceResponse> GetLoginServices(bool includeAllowedSubjects = false, bool mayConfigure = false)
         => ActiveSettings(_stateService.GetState().Access)
-            .Select(settings =>
-            {
-                List<EnvironmentField> fields = _environment.Fields.TryGetValue(settings.Id, out IReadOnlySet<EnvironmentField>? set)
-                    ? set.Order().ToList()
-                    : [];
-                return new LoginServiceResponse
-                {
-                    Id = settings.Id,
-                    Kind = settings.Kind,
-                    DisplayName = settings.DisplayName,
-                    EnvironmentFields = fields,
-                    AllowedSubjects = includeAllowedSubjects && !fields.Contains(EnvironmentField.AllowedSubjects)
-                        ? [.. settings.AllowedSubjects]
-                        : null
-                };
-            })
+            .Select(settings => LoginServiceOf(settings, includeAllowedSubjects, mayConfigure))
             .ToList();
 
     /// <summary>
     /// The logins environment variables set that are not complete enough to use. The setup screen
     /// still shows their environment-set fields read-only, because a save fills those from the
-    /// environment whatever the screen sends.
+    /// environment whatever the screen sends. A caller who may set sign-in up also gets the stored
+    /// logins that are not complete and have no variable, such as after one was removed.
     /// </summary>
-    public List<LoginServiceResponse> GetIncompleteLoginServices()
+    /// <param name="includeAllowedSubjects">Whether the caller may read who is allowed to sign in.</param>
+    /// <param name="mayConfigure">Whether the caller may set sign-in up.</param>
+    /// <param name="showsEnvironment">Whether the caller may know which logins only variables name.</param>
+    public List<LoginServiceResponse> GetIncompleteLoginServices(
+        bool includeAllowedSubjects = false,
+        bool mayConfigure = false,
+        bool showsEnvironment = true)
     {
-        var active = ActiveSettings(_stateService.GetState().Access);
-        return _environment.Logins
-            .Where(entry => active.All(settings => !string.Equals(settings.Id, entry.Key, StringComparison.Ordinal)))
-            .Select(entry => new LoginServiceResponse
-            {
-                Id = entry.Key,
-                Kind = entry.Value.Kind,
-                DisplayName = entry.Value.DisplayName,
-                EnvironmentFields = _environment.Fields[entry.Key].Order().ToList()
-            })
+        AccessSettings access = _stateService.GetState().Access;
+        List<OidcSettings> active = ActiveSettings(access);
+        List<OidcSettings> stored = StoredSettings(access);
+        return _environment.Logins.Values
+            .Where(login => showsEnvironment
+                && stored.All(settings => !string.Equals(settings.Id, login.Id, StringComparison.Ordinal)))
+            .Concat(stored.Where(settings =>
+                mayConfigure || (showsEnvironment && _environment.Logins.ContainsKey(settings.Id))))
+            .Where(settings => active.All(complete => !string.Equals(complete.Id, settings.Id, StringComparison.Ordinal)))
+            .Select(settings => LoginServiceOf(settings, includeAllowedSubjects, mayConfigure))
             .ToList();
+    }
+
+    private LoginServiceResponse LoginServiceOf(OidcSettings settings, bool includeAllowedSubjects, bool mayConfigure)
+    {
+        List<EnvironmentField> fields = _environment.Fields.TryGetValue(settings.Id, out IReadOnlySet<EnvironmentField>? set)
+            ? set.Order().ToList()
+            : [];
+        bool listStored = !fields.Contains(EnvironmentField.AllowedSubjects);
+        OidcSettings? outOfForce = StoredRow(_stateService.GetState().Access, settings.Id) is { } stored && ListOutOfForce(stored)
+            ? stored
+            : null;
+        // No sign-in can show that this list belongs to the service, so the next save has to name it again.
+        bool namedAgain = includeAllowedSubjects
+            && outOfForce is not null
+            && AddressUnknown(outOfForce)
+            && string.IsNullOrWhiteSpace(outOfForce.OwnerIssuer);
+        return new LoginServiceResponse
+        {
+            Id = settings.Id,
+            Kind = settings.Kind,
+            DisplayName = settings.DisplayName,
+            EnvironmentFields = fields,
+            AllowedSubjects = includeAllowedSubjects && listStored
+                ? [.. namedAgain ? outOfForce!.AllowedSubjects : settings.AllowedSubjects]
+                : null,
+            AllowedSubjectsHidden = mayConfigure
+                && !namedAgain
+                && (outOfForce is not null || (!includeAllowedSubjects && listStored && settings.AllowedSubjects.Count > 0))
+        };
     }
 
     public List<string> GetOwnerLoginServices()
@@ -387,7 +435,7 @@ public sealed class AccessService
     }
 
     /// <summary>
-    /// The refusals <see cref="Apply"/> makes from the request alone, before it saves anything. The
+    /// The refusals <see cref="Apply(AccessSetupRequest, Guid?)"/> makes from the request alone, before it saves anything. The
     /// switch to unauthenticated access runs them before it deletes the accounts, so a request that
     /// would be refused deletes nothing.
     /// </summary>
@@ -410,7 +458,7 @@ public sealed class AccessService
         }
     }
 
-    /// <summary>The id of every account, read for the switch to unauthenticated access.</summary>
+    /// <summary>The id of every account, read for the switch to unauthenticated access and at the start.</summary>
     public async Task<List<Guid>> AccountIdsAsync()
     {
         await using var context = await _dbContextFactory.CreateDbContextAsync();
@@ -433,42 +481,19 @@ public sealed class AccessService
         Guid? performedByAccountId, Guid? performedBySessionId, IServiceProvider services)
     {
         await using var context = await _dbContextFactory.CreateDbContextAsync();
-        List<UserAccount> accounts;
-        HashSet<Guid> ids;
-        // A conflict means another request changed or deleted an account between this attempt's load and
-        // its save. Three attempts clear the case seen, one other request deleting an account, with room
-        // for a second.
-        const int maxAttempts = 3;
-        for (var attempt = 1; ; attempt++)
+        HashSet<Guid> ids = await DeleteAccountsAsync(
+            context, lateOnly: false, performedByAccountId, performedBySessionId, services, CancellationToken.None);
+        // An account that a first sign-in or a create saved after the load above still found the main administrator.
+        // It goes before the first-admin claim opens, or it would be the only account and block that claim. Its
+        // person had no account before, so they stay on the list and sign in once there is a main administrator.
+        try
         {
-            // A failed attempt leaves its deletes and audit rows tracked. Sent again, they would delete an
-            // account that is already gone, fail the same way, and audit each account twice.
-            context.ChangeTracker.Clear();
-            accounts = await context.UserAccounts.ToListAsync();
-
-            // Before the rows go, as the account reset does: a clear that fails deletes no account and can
-            // be retried, while a clear after the delete would leave files no later wipe reaches.
-            ids = accounts.Select(account => account.Id).ToHashSet();
-            await ClearGameLoginsAsync(services, ids, CancellationToken.None);
-            var now = DateTime.UtcNow;
-            context.UserAccounts.RemoveRange(accounts);
-            context.IdentityAuditEntries.AddRange(accounts.Select(account => new IdentityAuditEntry
-            {
-                Event = IdentityAuditEvent.AccountDeleted,
-                PerformedByAccountId = performedByAccountId,
-                PerformedBySessionId = performedBySessionId,
-                TargetAccountId = account.Id,
-                PerformedAtUtc = now
-            }));
-            try
-            {
-                await context.SaveChangesAsync();
-                break;
-            }
-            catch (DbUpdateConcurrencyException) when (attempt < maxAttempts)
-            {
-                // The save rolled back whole, so the next attempt loads the accounts that remain.
-            }
+            await DeleteAccountsAsync(
+                context, lateOnly: true, performedByAccountId, performedBySessionId, services, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "An account saved while every account was deleted could not be deleted");
         }
         // The accounts are already gone. Open the hour before the session clear or the sign-in link
         // removal can throw, or first-admin stays refused until a restart.
@@ -477,7 +502,7 @@ public sealed class AccessService
         try
         {
             // After the delete is saved, so a failed save leaves every account its sign-in links.
-            ForgetAccounts(accounts.Select(account => account.Id));
+            await ForgetDeletedAccountsAsync(ids);
 
             // The delete is saved, so a clear that fails must not report it as failed or skip the push below;
             // the caller is told the sessions were kept.
@@ -498,7 +523,7 @@ public sealed class AccessService
             // when the removal of the sign-in links throws.
             try
             {
-                await ClearGameLoginsAsync(services, ids, CancellationToken.None);
+                await ClearGameLoginsAsync(services, accountIds: null, accountsGone: true, CancellationToken.None);
             }
             catch (Exception ex)
             {
@@ -509,21 +534,104 @@ public sealed class AccessService
         // One broadcast for the whole table rather than one per removed row: the list is reloaded
         // whole, and the rows all went in a single write.
         await services.GetRequiredService<ISignalRNotificationService>().NotifyAllAsync(SignalREvents.AccountsChanged);
-        return new AccountWipeResult(accounts.Count, sessionsKept);
+        return new AccountWipeResult(ids.Count, sessionsKept);
     }
 
     /// <summary>
-    /// Removes the Steam, Epic and Xbox logins the accounts stored and ends a game sign-in they have open.
+    /// Deletes the accounts with their audit rows in one save and returns their ids. <paramref name="lateOnly"/> is
+    /// the second look after every account went: it leaves a main administrator made since then, and the game logins,
+    /// which the caller clears again at its end.
+    /// </summary>
+    private static async Task<HashSet<Guid>> DeleteAccountsAsync(
+        AppDbContext context,
+        bool lateOnly,
+        Guid? performedByAccountId,
+        Guid? performedBySessionId,
+        IServiceProvider services,
+        CancellationToken cancellationToken)
+    {
+        // A conflict means another request changed or deleted an account between this attempt's load and
+        // its save. Three attempts clear the case seen, one other request deleting an account, with room
+        // for a second.
+        const int maxAttempts = 3;
+        for (int attempt = 1; ; attempt++)
+        {
+            // A failed attempt leaves its deletes and audit rows tracked. Sent again, they would delete an
+            // account that is already gone, fail the same way, and audit each account twice.
+            context.ChangeTracker.Clear();
+            List<UserAccount> accounts = await context.UserAccounts
+                .Where(account => !lateOnly || !account.IsMainAdmin)
+                .ToListAsync(cancellationToken);
+            if (!lateOnly)
+            {
+                // Before the rows go, as the account reset does: a clear that fails deletes no account and can
+                // be retried, while a clear after the delete would leave files no later wipe reaches.
+                await ClearGameLoginsAsync(services, accountIds: null, cancellationToken);
+            }
+            DateTime now = DateTime.UtcNow;
+            context.UserAccounts.RemoveRange(accounts);
+            context.IdentityAuditEntries.AddRange(accounts.Select(account => new IdentityAuditEntry
+            {
+                Event = IdentityAuditEvent.AccountDeleted,
+                PerformedByAccountId = performedByAccountId,
+                PerformedBySessionId = performedBySessionId,
+                TargetAccountId = account.Id,
+                PerformedAtUtc = now
+            }));
+            try
+            {
+                await context.SaveChangesAsync(cancellationToken);
+                return accounts.Select(account => account.Id).ToHashSet();
+            }
+            catch (DbUpdateConcurrencyException) when (attempt < maxAttempts)
+            {
+                // The save rolled back whole, so the next attempt loads the accounts that remain.
+            }
+        }
+    }
+
+    /// <summary>
+    /// Removes the Steam, Epic and Xbox logins the accounts stored and ends a game sign-in they have open. Null
+    /// stands for every account, also one whose row is gone, and takes the damaged login files too.
     /// Every store is cleared even when another one fails; the failure is thrown afterwards.
     /// </summary>
     internal static Task ClearGameLoginsAsync(
-        IServiceProvider services, IReadOnlySet<Guid> accountIds, CancellationToken cancellationToken)
+        IServiceProvider services, IReadOnlySet<Guid>? accountIds, CancellationToken cancellationToken)
+        => ClearGameLoginsAsync(services, accountIds, accountsGone: false, cancellationToken);
+
+    /// <summary>
+    /// With <paramref name="accountsGone"/>, for a clear after the delete is saved, a login whose file cannot be removed is
+    /// not used anymore either.
+    /// </summary>
+    internal static Task ClearGameLoginsAsync(
+        IServiceProvider services, IReadOnlySet<Guid>? accountIds, bool accountsGone, CancellationToken cancellationToken)
         => Task.WhenAll(
-            services.GetRequiredService<SteamAuthStorageService>().ClearAccountLoginsAsync(accountIds, cancellationToken),
-            services.GetRequiredService<EpicAuthStorageService>().ClearAccountLoginsAsync(accountIds, cancellationToken),
-            services.GetRequiredService<XboxAuthStorageService>().ClearAccountLoginsAsync(accountIds, cancellationToken));
+            services.GetRequiredService<SteamAuthStorageService>().ClearAccountLoginsAsync(accountIds, accountsGone, cancellationToken),
+            services.GetRequiredService<EpicAuthStorageService>().ClearAccountLoginsAsync(accountIds, accountsGone, cancellationToken),
+            services.GetRequiredService<XboxAuthStorageService>().ClearAccountLoginsAsync(accountIds, accountsGone, cancellationToken));
+
+    /// <summary>
+    /// Removes the Steam, Epic and Xbox logins whose account the database does not hold, left by a delete that could not
+    /// remove their files. Runs at the start, before anything uses a login. A database that does not answer throws here
+    /// and removes nothing.
+    /// </summary>
+    internal async Task ClearMissingAccountLoginsAsync(IServiceProvider services, CancellationToken cancellationToken)
+    {
+        HashSet<Guid> existing = [.. await AccountIdsAsync()];
+        await Task.WhenAll(
+            services.GetRequiredService<SteamAuthStorageService>().ClearMissingAccountLoginsAsync(existing, cancellationToken),
+            services.GetRequiredService<EpicAuthStorageService>().ClearMissingAccountLoginsAsync(existing, cancellationToken),
+            services.GetRequiredService<XboxAuthStorageService>().ClearMissingAccountLoginsAsync(existing, cancellationToken));
+    }
 
     public AccessSetupResponse Apply(AccessSetupRequest request, Guid? ownerAccountId)
+        => Apply(request, ownerAccountId, () => true)!;
+
+    /// <summary>
+    /// Saves a request. <paramref name="stillAllowed"/> is asked inside the save, before anything changes; null when it
+    /// answers no.
+    /// </summary>
+    public AccessSetupResponse? Apply(AccessSetupRequest request, Guid? ownerAccountId, Func<bool> stillAllowed)
     {
         ValidateSetupRequest(request);
 
@@ -540,6 +648,8 @@ public sealed class AccessService
                 var fields = _environment.Fields[loginId];
                 pending = Validated(Merge(new OidcSettings
                 {
+                    // The list in this request is typed for the address the environment names now.
+                    SavedAuthority = NormalizedAuthority(login.Authority),
                     Id = loginId,
                     Kind = loginRequest.Kind,
                     Authority = loginRequest.Authority ?? string.Empty,
@@ -579,9 +689,21 @@ public sealed class AccessService
             }
         }
 
+        if (pending is not null)
+        {
+            pending.SavedAuthority = authority;
+        }
         var requiresLoginTest = pending is not null;
+        bool listDropped = false;
+        bool allowed = false;
         _stateService.UpdateAccess(access =>
         {
+            allowed = stillAllowed();
+            if (!allowed)
+            {
+                return;
+            }
+
             // Counted under the same state lock as the mode write, so a login removed in another
             // request cannot leave an external sign-in mode with no login service.
             if (pending is null
@@ -596,24 +718,48 @@ public sealed class AccessService
 
             if (pending is not null)
             {
-                var existing = ActiveSettings(access).FirstOrDefault(settings =>
+                OidcSettings? complete = ActiveSettings(access).FirstOrDefault(settings =>
                     string.Equals(settings.Id, pending.Id, StringComparison.Ordinal));
+                // A stored service that lacks a setting is replaced by this save too.
+                OidcSettings? existing = complete
+                    ?? StoredSettings(access).FirstOrDefault(settings =>
+                        string.Equals(settings.Id, pending.Id, StringComparison.Ordinal));
                 if (existing is not null)
                 {
                     pending.AccountIds = new Dictionary<string, Guid>(existing.AccountIds, StringComparer.Ordinal);
+                    pending.DeletedAccountKeys = [.. existing.DeletedAccountKeys];
                     _environment.Fields.TryGetValue(pending.Id, out IReadOnlySet<EnvironmentField>? environmentFields);
+                    // The row of a service that lacks a setting can hold an empty name.
                     if (loginRequest?.DisplayName is null
-                        && environmentFields?.Contains(EnvironmentField.DisplayName) != true)
+                        && environmentFields?.Contains(EnvironmentField.DisplayName) != true
+                        && !string.IsNullOrWhiteSpace(existing.DisplayName))
                     {
                         pending.DisplayName = existing.DisplayName;
                     }
                     // Without a list in the request the stored one stays, but only at the same issuer:
-                    // the same ID elsewhere can be another person.
+                    // the same ID elsewhere can be another person. The address of an incomplete service may
+                    // have come from a variable that is gone, so the one it was saved with is compared.
                     if (loginRequest?.AllowedSubjects is null
-                        && environmentFields?.Contains(EnvironmentField.AllowedSubjects) != true
-                        && SameIssuer(existing.Authority, authority))
+                        && environmentFields?.Contains(EnvironmentField.AllowedSubjects) != true)
                     {
-                        pending.AllowedSubjects = [.. existing.AllowedSubjects];
+                        if (StoredRow(access, pending.Id) is { } stored
+                            && (ListOutOfForce(stored)
+                                || (AddressUnknown(stored) && !SameIssuer(stored.OwnerIssuer, authority))))
+                        {
+                            // Taken along with the service it was saved for, so it is not in force. The test sign-in
+                            // shows whether this is still that service.
+                            pending.AllowedSubjects = [.. stored.AllowedSubjects];
+                            pending.SavedAuthority = SavedAddress(stored) ?? string.Empty;
+                            pending.OwnerIssuer = stored.OwnerIssuer;
+                        }
+                        else if (SameIssuer(complete is null ? SavedAddress(existing) : complete.Authority, authority))
+                        {
+                            pending.AllowedSubjects = [.. existing.AllowedSubjects];
+                        }
+                        else
+                        {
+                            listDropped = existing.AllowedSubjects.Count > 0;
+                        }
                     }
                 }
                 pending.Revision = nextRevision;
@@ -627,6 +773,16 @@ public sealed class AccessService
             access.PendingOidc = null;
             access.PendingMode = null;
         });
+        if (!allowed)
+        {
+            return null;
+        }
+        if (listDropped)
+        {
+            _logger.LogWarning(
+                "The new settings of the {LoginId} sign-in service name another address than the stored list of allowed users was saved for, so the list does not go along. Save it again for the new address",
+                pending!.Id);
+        }
 
         return new AccessSetupResponse
         {
@@ -654,19 +810,80 @@ public sealed class AccessService
             return false;
         }
 
+        bool owner = IsOwner(settings, issuer, subject);
+        bool environmentKnown = _environment.Fields.TryGetValue(loginId, out IReadOnlySet<EnvironmentField>? fields);
         if (setup)
         {
-            return true;
+            // An environment that names the owner has decided who that is. With sign-in off the setup goes on,
+            // because it is how somebody locked out gets back in.
+            return owner
+                || !environmentKnown
+                || !fields!.Contains(EnvironmentField.OwnerSubject)
+                || !IsAuthenticationEnabled();
         }
 
-        var owner = SameIssuer(settings.OwnerIssuer, issuer)
-            && string.Equals(settings.OwnerSubject, subject, StringComparison.Ordinal);
-        if (ownerOnly)
+        if (owner || ownerOnly)
         {
             return owner;
         }
 
-        return owner || settings.AllowedSubjects.Contains(subject, StringComparer.Ordinal);
+        if (!settings.AllowedSubjects.Contains(subject, StringComparer.Ordinal))
+        {
+            return false;
+        }
+        if ((!environmentKnown || !fields!.Contains(EnvironmentField.AllowedSubjects))
+            && LinkKeys(issuer, subject).Any(key => settings.DeletedAccountKeys.Contains(key, StringComparer.Ordinal)))
+        {
+            ForgetDeletedPerson(loginId, issuer, subject);
+            return false;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// Whether a sign-in that began under <paramref name="started"/> may still end signed in to this account:
+    /// the service is still in force at the same address, and the identity is its owner or is on the list with
+    /// its link to the account. The revision is not compared, because deleting somebody else's account moves it.
+    /// </summary>
+    public bool IdentityStillAllowed(OidcSettings started, string issuer, string subject, Guid accountId)
+        => GetLoginSettings(started.Id, setup: false) is { } current
+            && current.Kind == started.Kind
+            && SameIssuer(current.Authority, started.Authority)
+            && (IsOwner(current, issuer, subject)
+                || (current.AllowedSubjects.Contains(subject, StringComparer.Ordinal)
+                    && current.AccountIds.TryGetValue(IdentityKey(issuer, subject), out Guid linked)
+                    && linked == accountId));
+
+    /// <summary>
+    /// Whether an account signed in through single sign-on may stay signed in: the mode uses single sign-on, and
+    /// a service in force still lists the identity the account is linked to. The primary administrator keeps the
+    /// rule that lets the owner start single sign-on in a password mode.
+    /// </summary>
+    public bool AllowsExternalSession(UserAccount account)
+    {
+        AccessSettings access = _stateService.GetState().Access;
+        // The mode the environment asks for counts, also while a secret file that cannot be read makes the server
+        // run in another one: nobody was taken off a list by that.
+        bool usesOidc = (_environment.Mode ?? GetMode(access)) is AccountMode.Oidc or AccountMode.ApiKeyOidc;
+        List<OidcSettings> active = ActiveSettings(access);
+        if (account.IsMainAdmin)
+        {
+            return usesOidc || active.Any(settings => settings.OwnerSubject is not null);
+        }
+
+        // A service that only lacks a setting keeps its people, except those a variable's list no longer names while
+        // the issuer is known. One that had every setting in the environment has no client ID left once the variables
+        // are gone, so it counts as removed.
+        return usesOidc
+            && (active.Any(settings => IsLinked(settings, settings.AllowedSubjects, account.Id))
+                || StoredSettings(access).Any(settings =>
+                    settings.AccountIds.ContainsValue(account.Id)
+                    && active.All(complete => !string.Equals(complete.Id, settings.Id, StringComparison.Ordinal))
+                    && (_environment.Logins.ContainsKey(settings.Id) || !string.IsNullOrWhiteSpace(settings.ClientId))
+                    && (!_environment.Fields.TryGetValue(settings.Id, out IReadOnlySet<EnvironmentField>? fields)
+                        || !fields.Contains(EnvironmentField.AllowedSubjects)
+                        || KnownIssuer(settings) is null
+                        || IsLinked(settings, settings.AllowedSubjects, account.Id))));
     }
 
     public bool PromotePendingLogin(
@@ -677,6 +894,7 @@ public sealed class AccessService
         Guid? ownerAccountId = null)
     {
         var promoted = false;
+        bool listDropped = false;
         _stateService.UpdateAccess(access =>
         {
             var pending = access.PendingOidc;
@@ -695,7 +913,7 @@ public sealed class AccessService
                     stored = SecretFreeLogin(environmentLogin);
                     access.Logins.Add(stored);
                 }
-                stored.OwnerIssuer = issuer;
+                listDropped = SaveService(stored, environmentLogin.Authority, issuer);
                 stored.OwnerSubject = subject;
                 stored.OwnerAccountId = ownerAccountId;
                 access.Mode = access.PendingMode ?? _environment.Mode ?? AccountMode.Oidc;
@@ -706,12 +924,17 @@ public sealed class AccessService
             }
             if (pending is null
                 || pending.Revision != revision
-                || !string.Equals(pending.Id, loginId, StringComparison.Ordinal))
+                || !string.Equals(pending.Id, loginId, StringComparison.Ordinal)
+                || (_environment.Logins.TryGetValue(loginId, out OidcSettings? login)
+                    ? Usable(Merge(pending, login, _environment.Fields[loginId]))
+                    : pending)?.Authority is not { } address)
             {
                 return;
             }
 
-            pending.OwnerIssuer = issuer;
+            // An earlier version left the address out. The list was typed for this very test sign-in.
+            pending.SavedAuthority ??= address;
+            listDropped = SaveService(pending, address, issuer);
             pending.OwnerSubject = subject;
             pending.OwnerAccountId = ownerAccountId;
             var existing = access.Logins.FirstOrDefault(settings =>
@@ -722,6 +945,7 @@ public sealed class AccessService
                 {
                     pending.AccountIds.TryAdd(identity, accountId);
                 }
+                pending.DeletedAccountKeys = [.. pending.DeletedAccountKeys.Union(existing.DeletedAccountKeys, StringComparer.Ordinal)];
             }
             access.Logins.RemoveAll(settings => string.Equals(settings.Id, loginId, StringComparison.Ordinal));
             access.Logins.Add(pending);
@@ -736,6 +960,10 @@ public sealed class AccessService
             access.PendingMode = null;
             promoted = true;
         });
+        if (listDropped)
+        {
+            LogListDropped(loginId);
+        }
         return promoted;
     }
 
@@ -770,6 +998,7 @@ public sealed class AccessService
     {
         var accountId = Guid.Empty;
         var identityKey = IdentityKey(issuer, subject);
+        bool listDropped = false;
         _stateService.UpdateAccess(access =>
         {
             var settings = access.Logins.FirstOrDefault(candidate =>
@@ -799,12 +1028,27 @@ public sealed class AccessService
                 return;
             }
 
+            // Without an owner no sign-in has stored the issuer yet. The delete of this account needs it to find
+            // the person on the list.
+            if (string.IsNullOrWhiteSpace(settings.OwnerIssuer)
+                && ActiveSettings(access).FirstOrDefault(candidate =>
+                    string.Equals(candidate.Id, loginId, StringComparison.Ordinal)) is { } current)
+            {
+                listDropped = SaveService(settings, current.Authority, issuer);
+            }
+
+            // The next start would hash this link a second time on a row that still counts as unconverted.
+            KeyAccountLinks(settings, issuer);
             if (!settings.AccountIds.TryGetValue(identityKey, out accountId))
             {
                 accountId = Guid.NewGuid();
                 settings.AccountIds[identityKey] = accountId;
             }
         });
+        if (listDropped)
+        {
+            LogListDropped(loginId);
+        }
 
         return accountId == Guid.Empty
             ? throw new ValidationException("Login settings changed during sign-in")
@@ -897,17 +1141,7 @@ public sealed class AccessService
                 .ToList();
             foreach (var id in ids)
             {
-                var settings = access.Logins
-                    .Where(candidate => string.Equals(candidate.Id, id, StringComparison.Ordinal))
-                    .Concat(access.Oidc is { } legacy
-                        && string.Equals(legacy.Id, id, StringComparison.Ordinal)
-                            ? [legacy]
-                            : [])
-                    .Concat(access.PendingOidc is { } pending
-                        && string.Equals(pending.Id, id, StringComparison.Ordinal)
-                            ? [pending]
-                            : [])
-                    .ToList();
+                List<OidcSettings> settings = CopiesOf(access, id);
                 // Read from every copy first: a first sign-in after new settings were saved links the
                 // account on the stored copy only, while the waiting copy still allows its subject.
                 HashSet<string> identityKeys = settings
@@ -916,12 +1150,38 @@ public sealed class AccessService
                     .Select(entry => entry.Key)
                     .ToHashSet(StringComparer.Ordinal);
                 bool changed = identityKeys.Count > 0;
-                var issuer = settings
-                    .Select(candidate => candidate.OwnerIssuer)
-                    .FirstOrDefault(candidate => !string.IsNullOrWhiteSpace(candidate));
+                _environment.Logins.TryGetValue(id, out OidcSettings? environment);
+                // The issuer in the tokens, and the addresses it is the same as for most services.
+                List<string> issuers = settings
+                    .SelectMany(candidate => new[]
+                    {
+                        candidate.OwnerIssuer,
+                        SavedAddress(candidate),
+                        candidate.Kind == LoginKind.GitHub ? GitHubEvents.Issuer : null
+                    })
+                    .Append(environment?.OwnerIssuer)
+                    .Append(NormalizedAuthority(environment?.Authority))
+                    .OfType<string>()
+                    .Where(candidate => candidate.Length > 0)
+                    .Distinct(StringComparer.Ordinal)
+                    .ToList();
+                bool issuerStored = settings.Any(candidate =>
+                    candidate.Kind == LoginKind.GitHub || !string.IsNullOrWhiteSpace(candidate.OwnerIssuer));
+                var found = new HashSet<string>(StringComparer.Ordinal);
                 foreach (var login in settings)
                 {
-                    changed |= ForgetAccounts(login, forgotten, identityKeys, issuer);
+                    changed |= ForgetAccounts(login, forgotten, identityKeys, issuers, found);
+                }
+                // The tokens can name another issuer than the address. Without it nothing tells which entry of
+                // the list is a deleted person's, so their next sign-in does (IdentityAllowed).
+                if (!issuerStored
+                    && (environment is null || !_environment.Fields[id].Contains(EnvironmentField.AllowedSubjects)))
+                {
+                    foreach (OidcSettings login in settings.Where(candidate => candidate.AllowedSubjects.Count > 0))
+                    {
+                        login.DeletedAccountKeys =
+                            [.. login.DeletedAccountKeys.Union(identityKeys.Except(found, StringComparer.Ordinal), StringComparer.Ordinal)];
+                    }
                 }
                 if (!changed)
                 {
@@ -944,6 +1204,41 @@ public sealed class AccessService
         });
     }
 
+    /// <summary>
+    /// Takes accounts whose rows are deleted off the services too, and deletes the rows once more. A sign-in that
+    /// read its account before the delete can save the row again; after the links are gone it no longer ends signed
+    /// in, and the row it saved goes here. The caller ends the accounts' sessions afterwards.
+    /// </summary>
+    public async Task ForgetDeletedAccountsAsync(IReadOnlyCollection<Guid> accountIds)
+    {
+        ForgetAccounts(accountIds);
+        await using AppDbContext context = await _dbContextFactory.CreateDbContextAsync();
+        await context.UserAccounts.Where(account => accountIds.Contains(account.Id)).ExecuteDeleteAsync();
+    }
+
+    /// <summary>
+    /// Takes a person whose account was deleted off the list, now that their sign-in shows the ID behind the key
+    /// stored then. The owner can allow the ID again.
+    /// </summary>
+    private void ForgetDeletedPerson(string loginId, string issuer, string subject)
+        => _stateService.UpdateAccess(access =>
+        {
+            string[] keys = LinkKeys(issuer, subject);
+            foreach (OidcSettings settings in CopiesOf(access, loginId))
+            {
+                settings.AllowedSubjects.RemoveAll(allowed => string.Equals(allowed, subject, StringComparison.Ordinal));
+                settings.DeletedAccountKeys.RemoveAll(key => keys.Contains(key, StringComparer.Ordinal));
+            }
+        });
+
+    /// <summary>Every copy of one service: the row in force, the older custom one and the one that waits for its test sign-in.</summary>
+    private static List<OidcSettings> CopiesOf(AccessSettings access, string loginId)
+        => access.Logins
+            .Concat(access.Oidc is null ? [] : [access.Oidc])
+            .Concat(access.PendingOidc is null ? [] : [access.PendingOidc])
+            .Where(settings => string.Equals(settings.Id, loginId, StringComparison.Ordinal))
+            .ToList();
+
     private static LoginSetupRequest? FromLegacy(OidcSetupRequest? request)
         => request is null
             ? null
@@ -961,17 +1256,25 @@ public sealed class AccessService
         OidcSettings settings,
         HashSet<Guid> forgotten,
         HashSet<string> identityKeys,
-        string? issuer)
+        List<string> issuers,
+        HashSet<string> found)
     {
         foreach (var key in identityKeys)
         {
             settings.AccountIds.Remove(key);
         }
 
-        if (identityKeys.Count > 0 && !string.IsNullOrWhiteSpace(issuer))
+        if (identityKeys.Count > 0)
         {
             settings.AllowedSubjects.RemoveAll(subject =>
-                identityKeys.Contains(IdentityKey(issuer, subject)));
+            {
+                List<string> matched = issuers
+                    .SelectMany(issuer => LinkKeys(issuer, subject))
+                    .Where(identityKeys.Contains)
+                    .ToList();
+                found.UnionWith(matched);
+                return matched.Count > 0;
+            });
         }
 
         var ownerRemoved = settings.OwnerAccountId is { } ownerId && forgotten.Contains(ownerId);
@@ -987,15 +1290,7 @@ public sealed class AccessService
     private static OidcSettings ValidateLogin(LoginSetupRequest request, Guid? ownerAccountId)
     {
         var id = LoginId(request.Kind);
-        var authority = request.Kind switch
-        {
-            LoginKind.Google => "https://accounts.google.com",
-            LoginKind.GitHub => string.Empty,
-            LoginKind.Apple => "https://appleid.apple.com",
-            LoginKind.Microsoft => MicrosoftAuthority(request.Tenant),
-            LoginKind.CustomOidc => CustomAuthority(request.Authority),
-            _ => throw new ValidationException("Unsupported login kind")
-        };
+        string authority = ServiceAddress(request.Kind, request.Tenant, request.Authority);
 
         if (string.IsNullOrWhiteSpace(request.ClientId) || request.ClientId.Length > 512)
         {
@@ -1047,17 +1342,35 @@ public sealed class AccessService
         };
     }
 
+    /// <summary>
+    /// The address of a service, empty for GitHub, which has none. Throws <see cref="ValidationException"/> when the
+    /// setting that names it is missing or invalid.
+    /// </summary>
+    private static string ServiceAddress(LoginKind kind, string? tenant, string? authority)
+        => kind switch
+        {
+            LoginKind.Google => "https://accounts.google.com",
+            LoginKind.GitHub => string.Empty,
+            LoginKind.Apple => "https://appleid.apple.com",
+            LoginKind.Microsoft => MicrosoftAuthority(tenant),
+            LoginKind.CustomOidc => CustomAuthority(authority),
+            _ => throw new ValidationException("Unsupported login kind")
+        };
+
     private static string CustomAuthority(string? value)
+        => NormalizedAuthority(value)
+            ?? throw new ValidationException("OIDC authority must be an absolute HTTP or HTTPS URL");
+
+    /// <summary>The address in the form it is stored and compared in, or null when it is not an HTTP or HTTPS URL.</summary>
+    private static string? NormalizedAuthority(string? value)
     {
         var authorityValue = value?.Trim();
-        if (string.IsNullOrWhiteSpace(authorityValue)
+        return string.IsNullOrWhiteSpace(authorityValue)
             || authorityValue.Length > 2048
             || !Uri.TryCreate(authorityValue, UriKind.Absolute, out var authority)
-            || (authority.Scheme != Uri.UriSchemeHttps && authority.Scheme != Uri.UriSchemeHttp))
-        {
-            throw new ValidationException("OIDC authority must be an absolute HTTP or HTTPS URL");
-        }
-        return authority.GetLeftPart(UriPartial.Path).TrimEnd('/');
+            || (authority.Scheme != Uri.UriSchemeHttps && authority.Scheme != Uri.UriSchemeHttp)
+                ? null
+                : authority.GetLeftPart(UriPartial.Path).TrimEnd('/');
     }
 
     private static string MicrosoftAuthority(string? tenantValue)
@@ -1130,6 +1443,37 @@ public sealed class AccessService
     }
 
     /// <summary>
+    /// Moves account links that a row still holds under the bare subject to their <see cref="IdentityKey"/>.
+    /// </summary>
+    internal static void KeyAccountLinks(OidcSettings settings, string issuer)
+    {
+        if (settings.IdentityVersion >= 1)
+        {
+            return;
+        }
+
+        settings.AccountIds = settings.AccountIds.ToDictionary(
+            entry => IdentityKey(issuer, entry.Key),
+            entry => entry.Value,
+            StringComparer.Ordinal);
+        settings.IdentityVersion = 1;
+    }
+
+    /// <summary>
+    /// The keys a person's account link can carry: the issuer in their token may have a trailing slash that a
+    /// stored issuer or address lacks.
+    /// </summary>
+    private static string[] LinkKeys(string issuer, string subject)
+    {
+        string trimmed = issuer.TrimEnd('/');
+        return [IdentityKey(trimmed, subject), IdentityKey(trimmed + "/", subject)];
+    }
+
+    internal static bool IsOwner(OidcSettings settings, string issuer, string subject)
+        => SameIssuer(settings.OwnerIssuer, issuer)
+            && string.Equals(settings.OwnerSubject, subject, StringComparison.Ordinal);
+
+    /// <summary>
     /// Issuer equality that ignores a trailing slash on either side. The stored default issuer is
     /// the trimmed authority, while the handler accepts the issuer from the discovery document, which
     /// OpenID Connect Discovery 1.0 §4.3 lets carry the trailing slash the trimmed authority lacks.
@@ -1138,7 +1482,137 @@ public sealed class AccessService
         => left is not null
             && string.Equals(left.TrimEnd('/'), right.TrimEnd('/'), StringComparison.Ordinal);
 
-    private List<OidcSettings> ActiveSettings(AccessSettings access)
+    /// <summary>
+    /// The address a row's list and owner were saved for. A row an earlier version wrote names it only in its
+    /// own address or, when a variable supplied that, in the owner's issuer.
+    /// </summary>
+    private static string? SavedAddress(OidcSettings settings)
+        => settings.SavedAuthority
+            ?? (settings.Kind == LoginKind.CustomOidc && string.IsNullOrWhiteSpace(settings.Authority)
+                ? settings.OwnerIssuer
+                : settings.Authority);
+
+    /// <summary>
+    /// Whether the environment moved the service away from the address its stored list was typed for. The same
+    /// ID at another service can be another person, so that list is not in force.
+    /// </summary>
+    private static bool ListSavedElsewhere(OidcSettings stored, OidcSettings environment, IReadOnlySet<EnvironmentField> fields)
+        => fields.Contains(EnvironmentField.Authority)
+            && !fields.Contains(EnvironmentField.AllowedSubjects)
+            && NormalizedAuthority(environment.Authority) is { } address
+            && !SameIssuer(SavedAddress(stored), address);
+
+    /// <summary>Whether a stored row holds a list that <see cref="ListSavedElsewhere"/> keeps out of force.</summary>
+    private bool ListOutOfForce(OidcSettings stored)
+        => stored.AllowedSubjects.Count > 0
+            && _environment.Logins.TryGetValue(stored.Id, out OidcSettings? environment)
+            && ListSavedElsewhere(stored, environment, _environment.Fields[stored.Id]);
+
+    /// <summary>
+    /// Whether a row does not say for which address its list was saved. An earlier version wrote such a row while a
+    /// variable supplied the address.
+    /// </summary>
+    private static bool AddressUnknown(OidcSettings stored)
+        => stored.Kind == LoginKind.CustomOidc
+            && stored.SavedAuthority is null
+            && string.IsNullOrWhiteSpace(stored.Authority);
+
+    /// <summary>The row of a service that is stored, not the one that waits for its test sign-in.</summary>
+    private static OidcSettings? StoredRow(AccessSettings access, string loginId)
+        => CopiesOf(access, loginId).FirstOrDefault(settings => !ReferenceEquals(settings, access.PendingOidc));
+
+    /// <summary>
+    /// Stores the address a verified sign-in came through on a row that does not say its own, when the token names the
+    /// issuer stored on it: the service there is the one the row belongs to, so its list is in force from now on.
+    /// </summary>
+    public void SaveProvenAddress(string loginId, string address, string issuer)
+    {
+        bool Proven(OidcSettings stored) => AddressUnknown(stored) && SameIssuer(stored.OwnerIssuer, issuer);
+        if (!CopiesOf(_stateService.GetState().Access, loginId).Any(Proven))
+        {
+            return;
+        }
+
+        try
+        {
+            _stateService.UpdateAccess(access =>
+            {
+                foreach (OidcSettings stored in CopiesOf(access, loginId).Where(Proven))
+                {
+                    stored.SavedAuthority = address;
+                }
+            });
+        }
+        catch (ServiceUnavailableException ex)
+        {
+            // The owner is on no list and signs in without this save; the next sign-in tries it again.
+            _logger.LogWarning(ex, "The address of the {LoginId} sign-in service could not be saved", loginId);
+        }
+    }
+
+    /// <summary>
+    /// Stores the address and the issuer a sign-in just showed. A list saved for another service goes, because
+    /// from now on the row belongs to this one. Returns whether a list went.
+    /// </summary>
+    private static bool SaveService(OidcSettings stored, string address, string issuer)
+    {
+        bool listDropped = stored.AllowedSubjects.Count > 0
+            && !SameIssuer(SavedAddress(stored), address)
+            && !SameIssuer(stored.OwnerIssuer, issuer);
+        if (listDropped)
+        {
+            stored.AllowedSubjects = [];
+        }
+        stored.SavedAuthority = address;
+        stored.OwnerIssuer = issuer;
+        return listDropped;
+    }
+
+    private void LogListDropped(string loginId)
+        => _logger.LogWarning(
+            "The stored list of allowed users of the {LoginId} sign-in service was not saved for the service that is in use now, so it was removed. Save a list for this service",
+            loginId);
+
+    /// <summary>
+    /// The issuer whose people the account links of this service name, or null while a missing setting or a custom
+    /// service that never showed its issuer leaves it unknown.
+    /// </summary>
+    private string? KnownIssuer(OidcSettings settings)
+    {
+        string address;
+        try
+        {
+            address = ServiceAddress(settings.Kind, settings.Tenant, settings.Authority);
+        }
+        catch (ValidationException)
+        {
+            return null;
+        }
+
+        // The stored issuer belongs to the address it was saved with, unless the environment names it.
+        bool issuerInForce = settings.SavedAuthority is null
+            || SameIssuer(settings.SavedAuthority, address)
+            || (_environment.Fields.TryGetValue(settings.Id, out IReadOnlySet<EnvironmentField>? fields)
+                && fields.Contains(EnvironmentField.OwnerIssuer));
+        return (issuerInForce ? settings.OwnerIssuer : null)
+            ?? settings.Kind switch
+            {
+                LoginKind.CustomOidc => null,
+                LoginKind.GitHub => GitHubEvents.Issuer,
+                _ => address
+            };
+    }
+
+    /// <summary>Whether one of these subjects of the service is linked to the account.</summary>
+    private bool IsLinked(OidcSettings settings, IEnumerable<string> subjects, Guid accountId)
+    {
+        string issuer = KnownIssuer(settings) ?? DefaultIssuer(settings);
+        return subjects.Any(subject => LinkKeys(issuer, subject).Any(key =>
+            settings.AccountIds.TryGetValue(key, out Guid linked) && linked == accountId));
+    }
+
+    /// <summary>Every stored login with the environment's settings in place, complete or not.</summary>
+    private List<OidcSettings> StoredSettings(AccessSettings access)
     {
         var stored = (access.Logins ?? []).ToList();
         if (access.Oidc is { } legacy
@@ -1149,17 +1623,24 @@ public sealed class AccessService
             stored.Add(legacy);
         }
 
+        return stored
+            .Select(settings => _environment.Logins.TryGetValue(settings.Id, out OidcSettings? login)
+                ? Merge(settings, login, _environment.Fields[settings.Id])
+                : settings)
+            .ToList();
+    }
+
+    private List<OidcSettings> ActiveSettings(AccessSettings access)
+    {
         // A stored row is listed only while it is complete: one stripped of environment settings
         // stays out once the environment no longer fills them.
+        List<OidcSettings> stored = StoredSettings(access);
         var active = new List<OidcSettings>();
         foreach (var settings in stored)
         {
-            var usable = _environment.Logins.TryGetValue(settings.Id, out var login)
-                ? Usable(Merge(settings, login, _environment.Fields[settings.Id]))
-                : Usable(settings) is null ? null : settings;
-            if (usable is not null)
+            if (Usable(settings) is { } usable)
             {
-                active.Add(usable);
+                active.Add(_environment.Logins.ContainsKey(settings.Id) ? usable : settings);
             }
         }
         foreach (var (loginId, login) in _environment.Logins)
@@ -1175,11 +1656,12 @@ public sealed class AccessService
 
     /// <summary>
     /// True when an environment login's owner subject or subject allow list covers the account,
-    /// so deleting it would only let the next sign-in create it again.
+    /// so deleting it would only let the next sign-in create it again. The variable counts also while
+    /// another setting of its login is missing, because that can pass with the next start.
     /// </summary>
     public bool IsAllowedByEnvironment(Guid accountId)
     {
-        foreach (var settings in ActiveSettings(_stateService.GetState().Access))
+        foreach (OidcSettings settings in StoredSettings(_stateService.GetState().Access))
         {
             if (!_environment.Fields.TryGetValue(settings.Id, out var fields))
             {
@@ -1192,13 +1674,19 @@ public sealed class AccessService
                 return true;
             }
 
-            // A link is keyed by the token's issuer, which may carry a trailing slash the default lacks.
-            var trimmed = (settings.OwnerIssuer ?? DefaultIssuer(settings)).TrimEnd('/');
-            var subjects = (fields.Contains(EnvironmentField.AllowedSubjects) ? settings.AllowedSubjects : [])
-                .Concat(owner && settings.OwnerSubject is { } ownerSubject ? [ownerSubject] : []);
-            if (subjects.Any(subject =>
-                    (settings.AccountIds.TryGetValue(IdentityKey(trimmed, subject), out var linked) && linked == accountId)
-                    || (settings.AccountIds.TryGetValue(IdentityKey(trimmed + "/", subject), out var slashed) && slashed == accountId)))
+            List<string> subjects = (fields.Contains(EnvironmentField.AllowedSubjects) ? settings.AllowedSubjects : [])
+                .Concat(owner && settings.OwnerSubject is { } ownerSubject ? [ownerSubject] : [])
+                .ToList();
+            if (IsLinked(settings, subjects, accountId))
+            {
+                return true;
+            }
+
+            // A link does not show its ID without the issuer, so any linked account can be one the variable names.
+            if (subjects.Count > 0
+                && settings.AccountIds.ContainsValue(accountId)
+                && Usable(settings) is null
+                && KnownIssuer(settings) is null)
             {
                 return true;
             }
@@ -1208,7 +1696,8 @@ public sealed class AccessService
 
     /// <summary>
     /// Starts from the stored row (or the environment row when nothing is stored) and puts every
-    /// environment-set field over it. A stored row keeps its own revision and account links.
+    /// environment-set field over it. A stored row keeps its own revision and account links, and its list
+    /// only while the service is at the address the list was saved for.
     /// </summary>
     private static OidcSettings Merge(
         OidcSettings? stored,
@@ -1216,6 +1705,15 @@ public sealed class AccessService
         IReadOnlySet<EnvironmentField> fields)
     {
         var merged = (stored ?? environment).Copy();
+        if (stored is not null)
+        {
+            // Without it the links of an earlier version's row would count at any address a variable names.
+            merged.SavedAuthority ??= SavedAddress(stored);
+            if (ListSavedElsewhere(stored, environment, fields))
+            {
+                merged.AllowedSubjects = [];
+            }
+        }
         foreach (var field in fields)
         {
             switch (field)
@@ -1261,7 +1759,9 @@ public sealed class AccessService
         valid.OwnerSubject = merged.OwnerSubject;
         valid.OwnerIssuer = merged.OwnerIssuer
             ?? (merged.OwnerSubject is null ? null : DefaultIssuer(valid));
+        valid.SavedAuthority = merged.SavedAuthority;
         valid.AccountIds = merged.AccountIds;
+        valid.DeletedAccountKeys = merged.DeletedAccountKeys;
         valid.Revision = merged.Revision;
         return valid;
     }

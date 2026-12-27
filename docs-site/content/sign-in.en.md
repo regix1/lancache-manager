@@ -138,9 +138,10 @@ Switching to another mode ends the sessions that the new mode refuses:
 | Password session of the primary administrator | Stays, because that account can always sign in with its password. |
 | Single sign-on session of the primary administrator | Stays while an owner subject is set. |
 | The session that saves the change | Stays signed in. |
-| A session created before version 1.10.7 | Stays. To end it, select it in the **Users** list and choose **Revoke**. |
+| A session created before version 1.10.7 | Stays, unless its account has no password and may no longer sign in. To end it, select it in the **Users** list and choose **Revoke**. |
 
 - When the change needs a test sign-in, the sessions end once that test succeeds.
+- The mode does not have to change: taking a person off **Allowed subjects**, or removing the provider they sign in with, ends their single sign-on sessions too.
 - Switching to **Unauthenticated** deletes every account and its sessions.
 - Picking any sign-in mode ends shared unauthenticated access right away.
 - An account created through single sign-on has no password yet. Set one before you switch to a password mode.
@@ -151,14 +152,20 @@ If an environment login fell back to **API key, username and password** and the 
 
 Otherwise, recover access from the host:
 
-1. Run the recovery script. It restarts the container and opens a one-hour recovery window:
+1. Restart the container:
 
     ```bash
-    ./data/scripts/reset-main-admin-password.sh
+    docker restart lancache-manager
     ```
 
-2. Open LANCache Manager in the browser.
-3. Enter the primary administrator's existing **Username**, a new **Password**, **Confirm Password**, and the **API key**.
-4. Click **Save password**.
+2. Run the recovery script. It opens a recovery window that closes one hour after the restart:
+
+    ```bash
+    docker exec -it lancache-manager /scripts/reset-main-admin-password.sh
+    ```
+
+3. Open LANCache Manager in the browser.
+4. Enter the primary administrator's existing **Username**, a new **Password**, **Confirm Password**, and the **API key**.
+5. Click **Save password**.
 
 You are then signed in as the primary administrator and can change the sign-in method at **Users → Sign-in → Change**. Full steps are in [Password Recovery](password-recovery.md).

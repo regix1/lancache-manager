@@ -32,7 +32,7 @@ public sealed class SkippedScanSaysWhyTests
         int waited = 0;
         foreach (string key in ScheduleOperationTypes.ByServiceKey.Keys)
         {
-            foreach (var (open, runNow) in new[] { (false, false), (true, false), (false, true) })
+            foreach ((bool open, bool runNow) in new[] { (false, false), (true, false), (false, true) })
             {
                 var snapshot = new DownloadSpeedSnapshot();
                 using var loop = new LoopProbe(key);
@@ -202,7 +202,7 @@ public sealed class SkippedScanSaysWhyTests
     {
         ScheduleExecution history = ScheduleExecutionTestService.Create().Capture(ended, key);
         var wrong = new List<string>();
-        foreach (var (place, reason) in new[] { ("its row", ended.Message), ("Schedule History", history.Detail) })
+        foreach ((string place, string? reason) in new[] { ("its row", ended.Message), ("Schedule History", history.Detail) })
         {
             if (reason == ScheduledRunReporter.NothingToDoStageKey)
                 wrong.Add($"{run}: {place} says \"{LocaleKeys.TextAt(LocaleKeys.Locales.Value[0], reason)}\"");

@@ -13,7 +13,8 @@ public sealed class OidcChallengeStore
         _timeProvider = timeProvider;
     }
 
-    public string Create(long revision, bool setup, bool owner = false, string loginId = "customOidc")
+    public string Create(
+        long revision, bool setup, bool owner = false, string loginId = "customOidc", string? shownKeyHash = null)
     {
         var now = _timeProvider.GetUtcNow();
         foreach (var entry in _challenges)
@@ -30,7 +31,8 @@ public sealed class OidcChallengeStore
             revision,
             setup,
             owner,
-            now.AddMinutes(5));
+            now.AddMinutes(5),
+            shownKeyHash);
         return token;
     }
 

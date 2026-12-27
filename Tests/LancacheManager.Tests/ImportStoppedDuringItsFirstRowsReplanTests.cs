@@ -102,6 +102,7 @@ public sealed class ImportStoppedDuringItsFirstRowsReplanTests
                 checker,
                 upgrade)
             {
+                ControllerContext = StateTestMethods.RequestWithSignInOff(),
                 BatchCommitted = async () =>
                 {
                     if (Interlocked.Increment(ref batches) != 1) return;

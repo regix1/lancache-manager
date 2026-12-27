@@ -1368,16 +1368,17 @@ public sealed class CorruptionDetectionPersistenceTests
         int sequence,
         DateTime completedAtUtc,
         StructuralScanMode? scanMode = null,
-        bool empty = false)
+        bool empty = false,
+        string datasource = "default")
     {
         var report = method == CorruptionDetectionMethod.RepeatedMiss
             ? RepeatedMissReport(
-                "default",
+                datasource,
                 empty ? [] : [RepeatedMissCandidate($"scan-{sequence}")])
             : StructuralReport(
-                "default",
+                datasource,
                 empty ? [] : [StructuralCandidate($"scan-{sequence}", sequence)]);
-        Validate(report, method, "default", scanMode);
+        Validate(report, method, datasource, scanMode);
         await service.PersistCompletedScanAsync(
             scanId,
             3,

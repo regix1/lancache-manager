@@ -10,6 +10,7 @@ using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 
 namespace LancacheManager.Controllers;
 
@@ -76,15 +77,7 @@ public class AccountSetupController : ControllerBase
     {
         if (!_apiKeyService.ValidateApiKey(request.ApiKey))
         {
-            // A missing key and a wrong one are answered identically. Nothing here can tell the two
-            // callers apart usefully, and the endpoint is reachable by anyone who can reach the port.
-            return StatusCode(
-                StatusCodes.Status401Unauthorized,
-                new AccountSetupRefusalResponse
-                {
-                    StageKey = AccountSetupRefusalResponse.ApiKeyRequired,
-                    Error = "A valid API key is required"
-                });
+            return KeyRefusal();
         }
 
         // A finished setup running with sign-in off keeps no accounts: switching to it deleted them, and the
@@ -101,13 +94,7 @@ public class AccountSetupController : ControllerBase
 
         if (!_claimWindow.IsOpen)
         {
-            return StatusCode(
-                StatusCodes.Status403Forbidden,
-                new AccountSetupRefusalResponse
-                {
-                    StageKey = AccountSetupRefusalResponse.ClaimWindowClosed,
-                    Error = "The window for creating the first account has closed. Restart the application to reopen it."
-                });
+            return StatusCode(StatusCodes.Status403Forbidden, AccountSetupRefusalResponse.AfterClaimWindow());
         }
 
         await using var context = await _dbContextFactory.CreateDbContextAsync();
@@ -217,40 +204,70 @@ public class AccountSetupController : ControllerBase
         }
 
         await using var context = await _dbContextFactory.CreateDbContextAsync();
-        var account = await context.UserAccounts
-            .SingleOrDefaultAsync(candidate => candidate.Id == accountId && candidate.IsMainAdmin);
-        if (account is null)
-        {
-            return StatusCode(StatusCodes.Status403Forbidden, ApiResponse.Error("The main administrator must authorize this change"));
-        }
-        if (!string.IsNullOrEmpty(account.PasswordHash))
-        {
-            return Conflict(ApiResponse.Error("Local credentials are already set; to change the password, run ./data/scripts/reset-main-admin-password.sh on the host"));
-        }
-
-        account.Username = request.Username.Trim();
-        account.PasswordHash = _passwordHasher.HashPassword(account, request.Password);
+        ActionResult? refusal;
+        await AccountsController._accountWriteLock.WaitAsync();
         try
         {
-            await context.SaveChangesAsync();
-        }
-        catch (DbUpdateException ex)
-        {
-            if (!await context.UserAccounts.AnyAsync(candidate => candidate.Username == account.Username && candidate.Id != account.Id))
+            string passwordHash = _passwordHasher.HashPassword(new UserAccount(), request.Password);
+            refusal = await context.Database.CreateExecutionStrategy().ExecuteAsync<ActionResult?>(async () =>
             {
-                throw;
-            }
+                // An attempt that failed leaves its change tracked.
+                context.ChangeTracker.Clear();
+                await using IDbContextTransaction transaction = await context.Database.BeginTransactionAsync();
+                UserAccount? account = await context.UserAccounts
+                    .SingleOrDefaultAsync(candidate => candidate.Id == accountId && candidate.IsMainAdmin);
+                if (account is null)
+                {
+                    return StatusCode(StatusCodes.Status403Forbidden, ApiResponse.Error("The main administrator must authorize this change"));
+                }
+                // The connection can break after the commit of the attempt before landed. The row then holds this hash.
+                if (!string.IsNullOrEmpty(account.PasswordHash) && account.PasswordHash != passwordHash)
+                {
+                    return Conflict(ApiResponse.Error("Local credentials are already set; to change the password, restart the container and run docker exec -it lancache-manager /scripts/reset-main-admin-password.sh on the host"));
+                }
 
-            _logger.LogWarning(ex, "The main administrator's local username is already in use");
-            return Conflict(ApiResponse.Error("That username is already taken"));
+                account.Username = request.Username.Trim();
+                account.PasswordHash = passwordHash;
+                try
+                {
+                    await context.SaveChangesAsync();
+                }
+                catch (DbUpdateException ex)
+                {
+                    if (!await context.UserAccounts.AnyAsync(candidate => candidate.Username == account.Username && candidate.Id != account.Id))
+                    {
+                        throw;
+                    }
+
+                    _logger.LogWarning(ex, "The main administrator's local username is already in use");
+                    return Conflict(ApiResponse.Error("That username is already taken"));
+                }
+
+                // A key change ends the sessions and keeps the password, so the key is asked again before the commit.
+                if (!_apiKeyService.ValidateApiKey(request.ApiKey))
+                {
+                    return Unauthorized(ApiResponse.Error("A valid API key is required"));
+                }
+
+                await transaction.CommitAsync();
+                return null;
+            });
+        }
+        finally
+        {
+            AccountsController._accountWriteLock.Release();
+        }
+        if (refusal is not null)
+        {
+            return refusal;
         }
 
-        accountLockout.Clear(account.Id);
+        accountLockout.Clear(accountId);
         await _identityAuditService.RecordAsync(
             IdentityAuditEvent.PasswordChanged,
-            performedByAccountId: account.Id,
+            performedByAccountId: accountId,
             performedBySessionId: session.Id,
-            targetAccountId: account.Id);
+            targetAccountId: accountId);
 
         // The username changed, and another account holder's accounts table still shows the old one.
         await _notifications.NotifyAllAsync(SignalREvents.AccountsChanged);
@@ -270,13 +287,7 @@ public class AccountSetupController : ControllerBase
     {
         if (!_apiKeyService.ValidateApiKey(request.ApiKey))
         {
-            return StatusCode(
-                StatusCodes.Status401Unauthorized,
-                new AccountSetupRefusalResponse
-                {
-                    StageKey = AccountSetupRefusalResponse.ApiKeyRequired,
-                    Error = "A valid API key is required"
-                });
+            return KeyRefusal();
         }
 
         var peerAddress = HttpContext.Items.TryGetValue(AccountClaimWindow.PeerAddressKey, out var originalPeer)
@@ -314,8 +325,26 @@ public class AccountSetupController : ControllerBase
                 });
         }
 
+        // A key change replaces the key first and closes the recovery after it, so one that ran since the check
+        // above is seen here.
+        if (!_apiKeyService.ValidateApiKey(request.ApiKey))
+        {
+            _claimWindow.CloseRecovery();
+            return KeyRefusal();
+        }
+
         return Ok(MessageResponse.Ok("Password recovery opened"));
     }
+
+    // A missing key and a wrong one are answered identically. Nothing here can tell the two callers apart
+    // usefully, and the endpoints are reachable by anyone who can reach the port.
+    private ObjectResult KeyRefusal() => StatusCode(
+        StatusCodes.Status401Unauthorized,
+        new AccountSetupRefusalResponse
+        {
+            StageKey = AccountSetupRefusalResponse.ApiKeyRequired,
+            Error = "A valid API key is required"
+        });
 
     /// <summary>
     /// Sets a new password for the account that owns the installation.
@@ -349,13 +378,7 @@ public class AccountSetupController : ControllerBase
     {
         if (!_apiKeyService.ValidateApiKey(request.ApiKey))
         {
-            return StatusCode(
-                StatusCodes.Status401Unauthorized,
-                new AccountSetupRefusalResponse
-                {
-                    StageKey = AccountSetupRefusalResponse.ApiKeyRequired,
-                    Error = "A valid API key is required"
-                });
+            return KeyRefusal();
         }
 
         // Recovery is a narrower state than the first-account window: a routine restart opens the
@@ -409,26 +432,58 @@ public class AccountSetupController : ControllerBase
             }
         }
 
-        // A sign-in compares and rewrites the stored hash under this lock, so it cannot put the old password back.
+        (string RawToken, UserSession Session) session;
+        // A password sign-in compares the stored hash under this lock once its session exists, so none that used the
+        // old password can pass between the end of the old sessions and the save of the new one.
         await AccountsController._accountWriteLock.WaitAsync();
         try
         {
-            account.PasswordHash = _passwordHasher.HashPassword(account, request.Password);
-            await context.SaveChangesAsync();
+            string passwordHash = _passwordHasher.HashPassword(account, request.Password);
+            // A new key ends what the old one was allowed, also a recovery that is under way.
+            if (!_apiKeyService.ValidateApiKey(request.ApiKey))
+            {
+                return KeyRefusal();
+            }
+
+            // A password reached this endpoint because somebody lost it, which is also the shape of
+            // somebody else having found it. Sessions it already opened would otherwise outlive the
+            // reset and keep the intruder signed in.
+            await sessionService.RevokeAccountSessionsAsync(account.Id, HttpContext.RequestServices);
+
+            // The revoke sends no list event of its own, so an open Users page would keep showing those
+            // sessions as current, which is what an operator checking for an intruder looks at.
+            await _notifications.NotifyAllAsync(SignalREvents.AccountsChanged);
+
+            session = await sessionService.CreateAccountSessionAsync(HttpContext, account);
+            bool stored = false;
+            try
+            {
+                await sessionService.EndReplacedSessionAsync(existingSession, HttpContext.RequestServices);
+                // The password comes last, so a refusal or a failure before it leaves the old one.
+                stored = await StoreRecoveredPasswordAsync(context, account.Id, passwordHash, request.ApiKey);
+            }
+            finally
+            {
+                if (!stored)
+                {
+                    await sessionService.TakeBackSessionAsync(session.Session.Id);
+                }
+            }
+            if (!stored)
+            {
+                return KeyRefusal();
+            }
+        }
+        catch (Exception ex) when (!_apiKeyService.ValidateApiKey(request.ApiKey))
+        {
+            // The key change deletes the sessions this request is working on.
+            _logger.LogWarning(ex, "A password recovery failed because the API key was replaced during it");
+            return KeyRefusal();
         }
         finally
         {
             AccountsController._accountWriteLock.Release();
         }
-
-        // A password reached this endpoint because somebody lost it, which is also the shape of
-        // somebody else having found it. Sessions it already opened would otherwise outlive the
-        // reset and keep the intruder signed in.
-        await sessionService.RevokeAccountSessionsAsync(account.Id, HttpContext.RequestServices);
-
-        // The revoke sends no list event of its own, so an open Users page would keep showing those
-        // sessions as current, which is what an operator checking for an intruder looks at.
-        await _notifications.NotifyAllAsync(SignalREvents.AccountsChanged);
 
         // Getting the password wrong enough times to lock the account is what sends an operator here,
         // and the lock is a separate term from the password in the sign-in refusal, so a new password
@@ -436,24 +491,13 @@ public class AccountSetupController : ControllerBase
         // with the same sentence a wrong password gets.
         accountLockout.Clear(account.Id);
 
-        var session = await sessionService.CreateAccountSessionAsync(HttpContext, account);
-        try
-        {
-            await sessionService.EndReplacedSessionAsync(existingSession, HttpContext.RequestServices);
-        }
-        catch
-        {
-            await sessionService.TakeBackSessionAsync(session.Session.Id);
-            throw;
-        }
-
         sessionService.SetSessionCookie(HttpContext, session.RawToken, session.Session.ExpiresAtUtc);
 
-        await _notifications.NotifyAllAsync(SignalREvents.UserSessionCreated, new
+        await _notifications.NotifySessionAsync(SignalREvents.UserSessionCreated, new
         {
             sessionId = session.Session.Id.ToString(),
             sessionType = session.Session.SessionType
-        });
+        }, new SessionAudience(session.Session.Id, MainAdminOnly: true, OwnGroup: false));
 
         // No actor: the caller proved the API key and has neither an account nor a session.
         await _identityAuditService.RecordAsync(
@@ -471,4 +515,28 @@ public class AccountSetupController : ControllerBase
 
         return Ok(MessageResponse.Ok("Password reset"));
     }
+
+    /// <summary>
+    /// Stores the password of a recovery, unless the API key was replaced meanwhile: the key is asked between the save
+    /// and its commit. A key change replaces the key first and clears the sessions after it, so either this sees the
+    /// new key or that clear finds the recovery's session. The caller holds the account write lock.
+    /// </summary>
+    private Task<bool> StoreRecoveredPasswordAsync(AppDbContext context, Guid accountId, string passwordHash, string apiKey)
+        => context.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+        {
+            // An attempt that failed leaves its change tracked. When the connection broke after its commit landed, the
+            // row holds this hash already and the save below has nothing to write.
+            context.ChangeTracker.Clear();
+            await using IDbContextTransaction transaction = await context.Database.BeginTransactionAsync();
+            UserAccount account = await context.UserAccounts.SingleAsync(candidate => candidate.Id == accountId);
+            account.PasswordHash = passwordHash;
+            await context.SaveChangesAsync();
+            if (!_apiKeyService.ValidateApiKey(apiKey))
+            {
+                return false;
+            }
+
+            await transaction.CommitAsync();
+            return true;
+        });
 }

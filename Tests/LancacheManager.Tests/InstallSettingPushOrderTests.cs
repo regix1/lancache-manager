@@ -102,7 +102,7 @@ public sealed class InstallSettingPushOrderTests : IDisposable
                 ControllerContext = Caller(GuestRateLockRaceTests.Guest(sessionId), app)
             };
             var held = (HeldNotifications)(object)notifier;
-            held.ExpectedMethod = nameof(ISignalRNotificationService.NotifyAllAsync);
+            held.ExpectedMethod = nameof(ISignalRNotificationService.NotifySessionAsync);
 
             await TwoSavesAsync(held, overlapped,
                 () => controller.UpdateRefreshRateAsync(sessionId, new RefreshRateRequest { RefreshRate = "LIVE" }),
@@ -133,7 +133,7 @@ public sealed class InstallSettingPushOrderTests : IDisposable
             var sessionId = await GuestRateLockRaceTests.SeedGuestAsync(database);
             var notifier = DispatchProxy.Create<ISignalRNotificationService, HeldNotifications>();
             var held = (HeldNotifications)(object)notifier;
-            held.ExpectedMethod = nameof(ISignalRNotificationService.NotifyAllAsync);
+            held.ExpectedMethod = nameof(ISignalRNotificationService.NotifySessionAsync);
             var state = CreateStateService(Path.Combine(_root, $"preferences-{route}-{overlapped}"));
             // Guests may change their own rate until the admin locks it.
             state.SetGuestRefreshRateLocked(false);
@@ -187,7 +187,7 @@ public sealed class InstallSettingPushOrderTests : IDisposable
             await using var database = await TestDatabase.CreateAsync();
             var sessionId = await GuestRateLockRaceTests.SeedGuestAsync(database);
             var (controller, sessions, held) = GuestAuthController(database, $"toggle-{overlapped}");
-            held.ExpectedMethod = nameof(ISignalRNotificationService.NotifyAllAsync);
+            held.ExpectedMethod = nameof(ISignalRNotificationService.NotifySessionAsync);
 
             await TwoSavesAsync(held, overlapped,
                 () => controller.ToggleGuestPrefillAsync(sessionId, new GuestPrefillToggleRequest { Enabled = true }),
@@ -214,7 +214,9 @@ public sealed class InstallSettingPushOrderTests : IDisposable
             await using var database = await TestDatabase.CreateAsync();
             var sessionId = await GuestRateLockRaceTests.SeedGuestAsync(database);
             var (controller, sessions, held) = GuestAuthController(database, $"grant-{overlapped}");
+            // The default goes to everybody, the guest's right to that guest.
             held.ExpectedMethod = nameof(ISignalRNotificationService.NotifyAllAsync);
+            held.AlsoExpectedMethod = nameof(ISignalRNotificationService.NotifySessionAsync);
             sessions.SetSteamGuestPrefillEnabled(false);
 
             await TwoSavesAsync(held, overlapped,
@@ -222,6 +224,11 @@ public sealed class InstallSettingPushOrderTests : IDisposable
                 () => controller.ToggleGuestPrefillAsync(sessionId, new GuestPrefillToggleRequest { Enabled = false }));
 
             var shown = LastFor(held, sessionId);
+            Assert.All(held.Delivered, sent => Assert.Equal(
+                sent.EventName == SignalREvents.GuestPrefillPermissionChanged
+                    ? nameof(ISignalRNotificationService.NotifySessionAsync)
+                    : nameof(ISignalRNotificationService.NotifyAllAsync),
+                sent.Method));
             var stored = await HasSteamAccessAsync(sessions, sessionId);
             if (shown != stored)
             {

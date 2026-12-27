@@ -26,9 +26,7 @@ public sealed class CacheSizeWaitlistTests
         };
         var queue = new RecordingOperationWaitlist(waitingResponse);
 
-        var result = await CreateController(queue, NotificationMode.All, datasourceService: null!).GetCacheSizeAsync(
-            force: true,
-            CancellationToken.None);
+        IActionResult result = await CreateController(queue, NotificationMode.All, datasourceService: null!).StartCacheSizeScanAsync();
 
         var accepted = Assert.IsAssignableFrom<ObjectResult>(result);
         Assert.Equal(202, accepted.StatusCode);
@@ -50,7 +48,7 @@ public sealed class CacheSizeWaitlistTests
     {
         var queue = new RecordingOperationWaitlist(new OperationStartResponse { Status = OperationStartStatus.Started });
 
-        await CreateController(queue, mode, datasourceService: null!).GetCacheSizeAsync(force: true, CancellationToken.None);
+        await CreateController(queue, mode, datasourceService: null!).StartCacheSizeScanAsync();
 
         var notice = Assert.IsType<RunNotice>(queue.Notice);
         Assert.Equal(mode, notice.Mode);

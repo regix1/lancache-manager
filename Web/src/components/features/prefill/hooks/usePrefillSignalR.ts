@@ -6,6 +6,7 @@ import {
   LogLevel
 } from '@microsoft/signalr';
 import ApiService from '@services/api.service';
+import { hubConnectionOptions } from '@services/hubConnection';
 import { API_BASE, APP_EVENTS, SIGNALR_BASE, STORAGE_KEYS } from '@utils/constants';
 import { sessionStore } from '@utils/storage';
 import { formatTimeRemaining, type PrefillSessionDto } from '../types';
@@ -379,14 +380,15 @@ export function usePrefillSignalR(options: UsePrefillSignalROptions): UsePrefill
 
       try {
         const connection = new HubConnectionBuilder()
-          .withUrl(`${SIGNALR_BASE}${hubPath}`)
+          .withUrl(`${SIGNALR_BASE}${hubPath}`, hubConnectionOptions)
           // The default policy stops after four tries (~30s) and nothing here rebuilds a closed
           // connection, so a container restart left prefill progress dead until a page reload.
           // Always-visible rather than the main hub's page-visibility check: that check pauses
           // retries while the tab is hidden and relies on the visibility handler to reconnect,
           // and this hub's handler re-syncs an already-Connected socket instead of rebuilding one.
           .withAutomaticReconnect(new InfiniteBackoffRetryPolicy(() => true))
-          .configureLogging(LogLevel.Information)
+          // Information would write the address of each connect, with its token, to the console.
+          .configureLogging(LogLevel.Warning)
           .build();
 
         // Register all event handlers

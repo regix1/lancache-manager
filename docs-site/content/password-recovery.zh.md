@@ -19,21 +19,27 @@
 
 ## Docker Compose { #docker-compose }
 
-每次容器启动时，LANCache Manager 都会把恢复脚本放入持久化数据目录。主机只需要 Docker；`curl`、`jq` 以及应用对外映射的端口都由容器内部处理。API 密钥不会出现在命令中。
+恢复脚本包含在容器镜像中。主机只需要 Docker；`curl`、`jq` 以及应用对外映射的端口都由容器内部处理。API 密钥不会出现在命令中。
 
-使用项目提供的 Compose 文件时，从下面两种用法中选一种。两种用法都会重启容器。
+以下命令适用于项目提供的 Compose 文件、Unraid 和任何数据路径。从下面两种用法中选一种。两种用法都要先重启容器，因为只有在容器启动后的第一个小时内才能恢复密码。
 
 ### 在浏览器中完成
 
-1. 运行脚本。它会打开恢复窗口，该窗口在重启一小时后关闭：
+1. 重启容器：
 
     ```bash
-    ./data/scripts/reset-main-admin-password.sh
+    docker restart lancache-manager
     ```
 
-2. 在浏览器中打开 LANCache Manager。此时会显示设置屏幕。
-3. 输入主管理员的**用户名**、新的**密码**、**确认密码**和 **API 密钥**。
-4. 点击**保存密码**。
+2. 运行脚本。它会打开恢复窗口，该窗口在重启一小时后关闭：
+
+    ```bash
+    docker exec -it lancache-manager /scripts/reset-main-admin-password.sh
+    ```
+
+3. 在浏览器中打开 LANCache Manager。此时会显示设置屏幕。
+4. 输入主管理员的**用户名**、新的**密码**、**确认密码**和 **API 密钥**。
+5. 点击**保存密码**。
 
 新密码随即保存，此浏览器会以主管理员身份登录。
 
@@ -45,10 +51,16 @@
     read -rs NEW_PASSWORD
     ```
 
-2. 运行脚本，用主管理员的用户名替换 `admin`，并通过管道传入密码：
+2. 重启容器：
 
     ```bash
-    printf %s "$NEW_PASSWORD" | ./data/scripts/reset-main-admin-password.sh --username admin --password-stdin
+    docker restart lancache-manager
+    ```
+
+3. 运行脚本，用主管理员的用户名替换 `admin`，并通过管道传入密码。密码不来自终端，因此只用 `-i`，不加 `-t`：
+
+    ```bash
+    printf %s "$NEW_PASSWORD" | docker exec -i lancache-manager /scripts/reset-main-admin-password.sh --username admin --password-stdin
     ```
 
 脚本会打印 `Password reset. Sign in with the new password.`，表示密码已重置，可以用新密码登录。
@@ -65,42 +77,25 @@
 
 ## 容器使用了其他名称
 
-默认容器名称是 `lancache-manager`。如果名称不同，请传入实际名称。
+默认容器名称是 `lancache-manager`。`docker ps` 会列出每个正在运行的容器的名称。如果名称不同，请在两条命令中都使用实际名称。
 
 浏览器用法：
 
 ```bash
-./data/scripts/reset-main-admin-password.sh --container my-lancache-manager
+docker restart my-lancache-manager
+docker exec -it my-lancache-manager /scripts/reset-main-admin-password.sh
 ```
 
 命令行用法：
 
 ```bash
-printf %s "$NEW_PASSWORD" | ./data/scripts/reset-main-admin-password.sh --container my-lancache-manager --username admin --password-stdin
+docker restart my-lancache-manager
+printf %s "$NEW_PASSWORD" | docker exec -i my-lancache-manager /scripts/reset-main-admin-password.sh --username admin --password-stdin
 ```
-
-## Unraid 或自定义数据路径
-
-1. 打开主机终端，找到容器配置中映射到 `/data` 的主机目录。
-2. 用以下任一用法运行其 `scripts` 子目录中的脚本。
-
-    浏览器用法：
-
-    ```bash
-    /映射到/data的路径/scripts/reset-main-admin-password.sh
-    ```
-
-    命令行用法：
-
-    ```bash
-    printf %s "$NEW_PASSWORD" | /映射到/data的路径/scripts/reset-main-admin-password.sh --username admin --password-stdin
-    ```
-
-如果容器名称不是 `lancache-manager`，请在任一用法中添加 `--container NAME`。
 
 ## 找不到脚本
 
-当前版本的容器镜像启动时才会安装脚本。
+如果 Docker 提示 `/scripts/reset-main-admin-password.sh` 不存在，说明镜像版本早于该脚本。
 
 1. 拉取镜像并重新创建容器。这不会删除 `/data` 挂载中的数据：
 
@@ -111,29 +106,7 @@ printf %s "$NEW_PASSWORD" | ./data/scripts/reset-main-admin-password.sh --contai
 
 2. 使用 [Docker Compose](#docker-compose) 一节中的任一用法。
 
-### `/data` 使用 Docker 命名卷
-
-命名卷没有可以运行脚本的主机目录，请在容器内运行脚本。
-
-1. 重启容器：
-
-    ```bash
-    docker restart lancache-manager
-    ```
-
-2. 用以下任一用法运行已安装的脚本。
-
-    浏览器用法，使用 `-it`：
-
-    ```bash
-    docker exec -it lancache-manager /data/scripts/reset-main-admin-password.sh
-    ```
-
-    命令行用法，密码通过管道传入，因此使用不带 TTY 的 `-i`：
-
-    ```bash
-    printf %s "$NEW_PASSWORD" | docker exec -i lancache-manager /data/scripts/reset-main-admin-password.sh --username admin --password-stdin
-    ```
+早期版本会把脚本复制到数据目录，而应用自己的用户可以修改那里的文件。容器启动时会删除该副本。请改用上面的命令。
 
 ## 裸机或源码安装
 
@@ -176,8 +149,8 @@ printf %s "$NEW_PASSWORD" | ./data/scripts/reset-main-admin-password.sh --contai
 
 | 响应 | 原因 | 处理方法 |
 |---|---|---|
-| `401` 或 `apiKeyRequired` | 数据目录中的 API 密钥未能通过验证。 | 确认脚本位于正在运行的应用所使用的同一个数据目录中。 |
-| `403` 或 `recoveryWindowClosed` | 一小时的恢复窗口已关闭。 | 再次运行主机上的脚本以重启容器。裸机安装应先重启应用，再使用 `--local`。 |
+| `401` 或 `apiKeyRequired` | 数据目录中的 API 密钥未能通过验证。 | 如果是源码安装，确认脚本位于正在运行的应用所使用的同一个数据目录中。 |
+| `403` 或 `recoveryWindowClosed` | 一小时的恢复窗口已关闭。 | 重启容器，然后再次运行脚本。裸机安装应先重启应用，再使用 `--local`。 |
 | `404` 或 `mainAdminNotFound` | 该用户名不属于主管理员。 | 输入主管理员的用户名。此恢复流程不能重置其他账户。 |
 | `400` | 用户名或密码不符合[密码规则](#password-rules)。 | 查看响应内容，其中会说明未满足哪条规则。 |
 | `429` | 同一地址发送了过多恢复请求。 | 等待一分钟后重试。 |

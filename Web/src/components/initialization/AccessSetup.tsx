@@ -106,8 +106,8 @@ export function AccessSetup({ opened, onClose }: { opened: boolean; onClose?: ()
   // Which connection the stored owner reauthenticates through when more than one is offered.
   const [ownerService, setOwnerService] = useState<string>(ownerLoginServices[0] ?? '');
   const [resumeTest, setResumeTest] = useState(false);
-  // A service set by environment variables is already connected, so the picker opens on it. One
-  // the environment left incomplete opens next, so its missing settings are the first thing shown.
+  // A service set by environment variables is already connected, so the picker opens on it. An
+  // incomplete one opens next, so its missing settings are the first thing shown.
   const [kind, setKind] = useState<LoginKind>(
     () =>
       pendingLoginKind ??
@@ -124,8 +124,9 @@ export function AccessSetup({ opened, onClose }: { opened: boolean; onClose?: ()
   const [teamId, setTeamId] = useState('');
   const [keyId, setKeyId] = useState('');
   const [privateKey, setPrivateKey] = useState('');
-  const [displayName, setDisplayName] = useState('');
-  // Null until the box is edited; it shows the stored list meanwhile.
+  // Both are null until their box is edited: it shows the stored value meanwhile, and a save leaves
+  // that value out.
+  const [displayName, setDisplayName] = useState<string | null>(null);
   const [allowedSubjects, setAllowedSubjects] = useState<string | null>(null);
   const [advanced, setAdvanced] = useState(false);
   // Keep local testing details separate from the address requirements shown above the URLs.
@@ -226,8 +227,9 @@ export function AccessSetup({ opened, onClose }: { opened: boolean; onClose?: ()
   // A save fills an incomplete environment login's environment-set fields from the environment
   // too, so they are shown read-only the same as a connected one's.
   const incompleteService = incompleteLoginServices.find((service) => service.kind === kind);
+  const storedService = selectedConnected ?? incompleteService;
   const setByEnvironment = (field: EnvironmentField): boolean =>
-    (selectedConnected ?? incompleteService)?.environmentFields.includes(field) === true;
+    storedService?.environmentFields.includes(field) === true;
   // New credentials are collected for a kind that has never been tested, or when the owner asks to
   // replace a tested connection's registration. Otherwise the tested connection is kept as it is.
   const credentialsNeeded = oidc && !needsSignIn && (!selectedConnected || reconfigure);
@@ -385,10 +387,6 @@ export function AccessSetup({ opened, onClose }: { opened: boolean; onClose?: ()
         await startTest(selectedConnected.id);
         return;
       }
-      const subjects = (allowedSubjects ?? '')
-        .split('\n')
-        .map((subject) => subject.trim())
-        .filter(Boolean);
       changing = true;
       const result = await authService.configureAccess({
         mode,
@@ -404,7 +402,9 @@ export function AccessSetup({ opened, onClose }: { opened: boolean; onClose?: ()
                 ...(needsClientSecret(kind) && !setByEnvironment('clientSecret')
                   ? { clientSecret }
                   : {}),
-                ...(setByEnvironment('displayName') ? {} : { displayName: displayName.trim() }),
+                ...(displayName === null || setByEnvironment('displayName')
+                  ? {}
+                  : { displayName: displayName.trim() }),
                 ...(kind === 'microsoft' && !setByEnvironment('tenant')
                   ? { tenant: tenant.trim() }
                   : {}),
@@ -419,10 +419,14 @@ export function AccessSetup({ opened, onClose }: { opened: boolean; onClose?: ()
                     }
                   : {}),
                 // Left out, the server keeps the stored list while the issuer is the same.
-                ...(setByEnvironment('allowedSubjects') ||
-                (allowedSubjects === null && selectedConnected?.allowedSubjects)
+                ...(allowedSubjects === null || setByEnvironment('allowedSubjects')
                   ? {}
-                  : { allowedSubjects: subjects })
+                  : {
+                      allowedSubjects: allowedSubjects
+                        .split('\n')
+                        .map((subject) => subject.trim())
+                        .filter(Boolean)
+                    })
               }
             }
           : {})
@@ -1012,7 +1016,7 @@ export function AccessSetup({ opened, onClose }: { opened: boolean; onClose?: ()
                           setKeyId('');
                           setTenant('');
                           setAuthority('');
-                          setDisplayName('');
+                          setDisplayName(null);
                           setAllowedSubjects(null);
                         }}
                         icon={<LoginServiceMark kind={candidate} />}
@@ -1046,7 +1050,12 @@ export function AccessSetup({ opened, onClose }: { opened: boolean; onClose?: ()
                         setReconfigure(true);
                         setDisplayName(selectedConnected.displayName);
                         // The stored list is on the form from the start, not behind the disclosure.
-                        if (selectedConnected.allowedSubjects?.length) setAdvanced(true);
+                        if (
+                          selectedConnected.allowedSubjects?.length ||
+                          selectedConnected.allowedSubjectsHidden
+                        ) {
+                          setAdvanced(true);
+                        }
                       }}
                     >
                       {t('accessSetup.reconfigure')}
@@ -1090,9 +1099,11 @@ export function AccessSetup({ opened, onClose }: { opened: boolean; onClose?: ()
                       <p className="text-sm text-themed-secondary">
                         {t(`accessSetup.services.${kind}.credentials`)}
                       </p>
-                      {selectedConnected === undefined && incompleteService !== undefined && (
-                        <Alert color="warning">{t('accessSetup.environment.incomplete')}</Alert>
-                      )}
+                      {selectedConnected === undefined &&
+                        incompleteService !== undefined &&
+                        incompleteService.environmentFields.length > 0 && (
+                          <Alert color="warning">{t('accessSetup.environment.incomplete')}</Alert>
+                        )}
                       <div className="grid gap-4 sm:grid-cols-2">
                         {kind === 'customOidc' && (
                           <div className="sm:col-span-2">
@@ -1204,7 +1215,11 @@ export function AccessSetup({ opened, onClose }: { opened: boolean; onClose?: ()
                                   {...field}
                                   {...noAutofill}
                                   name="connection-name"
-                                  value={setByEnvironment('displayName') ? '' : displayName}
+                                  value={
+                                    setByEnvironment('displayName')
+                                      ? ''
+                                      : (displayName ?? storedService?.displayName ?? '')
+                                  }
                                   disabled={setByEnvironment('displayName')}
                                   maxLength={80}
                                   className={inputClassName}
@@ -1213,40 +1228,46 @@ export function AccessSetup({ opened, onClose }: { opened: boolean; onClose?: ()
                               )}
                             </FormField>
                           </div>
-                          <div>
-                            <FormField
-                              label={t('accessSetup.allowedSubjects')}
-                              hint={t(
-                                setByEnvironment('allowedSubjects')
-                                  ? 'accessSetup.environment.setByEnvironment'
-                                  : `accessSetup.services.${kind}.subjects`
-                              )}
-                            >
-                              {(field) => (
-                                <textarea
-                                  {...field}
-                                  {...noAutofill}
-                                  name="allowed-subjects"
-                                  value={
-                                    setByEnvironment('allowedSubjects')
-                                      ? ''
-                                      : (allowedSubjects ??
-                                        (selectedConnected?.allowedSubjects ?? []).join('\n'))
-                                  }
-                                  rows={3}
-                                  disabled={setByEnvironment('allowedSubjects')}
-                                  className={inputClassName}
-                                  onChange={(event) => setAllowedSubjects(event.target.value)}
-                                />
-                              )}
-                            </FormField>
-                            {(kind === 'microsoft' || kind === 'customOidc') &&
-                            selectedConnected?.allowedSubjects?.length ? (
-                              <p className="text-xs text-themed-muted mt-1">
-                                {t(`accessSetup.services.${kind}.subjectsKept`)}
-                              </p>
-                            ) : null}
-                          </div>
+                          {allowedSubjects === null && storedService?.allowedSubjectsHidden ? (
+                            <p className="text-sm text-themed-secondary">
+                              {t('accessSetup.allowedSubjectsHidden')}
+                            </p>
+                          ) : (
+                            <div>
+                              <FormField
+                                label={t('accessSetup.allowedSubjects')}
+                                hint={t(
+                                  setByEnvironment('allowedSubjects')
+                                    ? 'accessSetup.environment.setByEnvironment'
+                                    : `accessSetup.services.${kind}.subjects`
+                                )}
+                              >
+                                {(field) => (
+                                  <textarea
+                                    {...field}
+                                    {...noAutofill}
+                                    name="allowed-subjects"
+                                    value={
+                                      setByEnvironment('allowedSubjects')
+                                        ? ''
+                                        : (allowedSubjects ??
+                                          (storedService?.allowedSubjects ?? []).join('\n'))
+                                    }
+                                    rows={3}
+                                    disabled={setByEnvironment('allowedSubjects')}
+                                    className={inputClassName}
+                                    onChange={(event) => setAllowedSubjects(event.target.value)}
+                                  />
+                                )}
+                              </FormField>
+                              {(kind === 'microsoft' || kind === 'customOidc') &&
+                              storedService?.allowedSubjects?.length ? (
+                                <p className="text-xs text-themed-muted mt-1">
+                                  {t(`accessSetup.services.${kind}.subjectsKept`)}
+                                </p>
+                              ) : null}
+                            </div>
+                          )}
                         </>
                       )}
                     </section>

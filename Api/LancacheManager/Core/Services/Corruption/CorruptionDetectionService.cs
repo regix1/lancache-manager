@@ -1078,7 +1078,7 @@ public class CorruptionDetectionService
                         {
                             ScanId = scanId,
                             ServiceName = serviceGroup.Key,
-                            DatasourceName = datasourceReport.DatasourceName,
+                            DatasourceName = LogEntryRecord.StoredDatasource(datasourceReport.DatasourceName),
                             CorruptedChunkCount = candidates.Count,
                             CandidatesJson = SerializeCandidates(candidates),
                             RemovalAllowed = true,
@@ -2078,7 +2078,7 @@ public class CorruptionDetectionService
         }
 
         var datasourceNames = changedRoots
-            .Select(root => root.Datasource.ToLowerInvariant())
+            .Select(root => LogEntryRecord.StoredDatasource(root.Datasource).ToLowerInvariant())
             .Distinct(StringComparer.Ordinal)
             .ToList();
         await using var policyContext = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
@@ -2492,14 +2492,15 @@ public class CorruptionDetectionService
         {
             if (candidate.Datasource != null
                 && !string.Equals(
-                    candidate.Datasource,
+                    LogEntryRecord.StoredDatasource(candidate.Datasource),
                     row.DatasourceName,
                     StringComparison.OrdinalIgnoreCase))
             {
                 throw new InvalidDataException(
                     $"Stored corruption evidence row {row.Id} contained a forged datasource");
             }
-            candidate.Datasource = row.DatasourceName;
+            // The candidate keeps the whole name; the row's column can hold less of it.
+            candidate.Datasource ??= row.DatasourceName;
         }
 
         return candidates;

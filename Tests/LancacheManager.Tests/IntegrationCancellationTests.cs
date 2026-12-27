@@ -512,7 +512,13 @@ public sealed class IntegrationCancellationTests
         Assert.NotNull(ending);
         Assert.Equal(OperationStatus.Completed, ending.Status);
         Assert.Equal("signalr.epicMapping.completed", ending.StageKey);
-        Assert.Contains(((Notifications)(object)notifications).Sent, sent =>
+        // The ending goes out after the processing flag and the lock are free.
+        List<(string EventName, object? Payload)> recorded = ((Notifications)(object)notifications).Sent;
+        await OperationRepairTests.WaitForAsync(() =>
+        {
+            lock (recorded) return recorded.Exists(sent => sent.EventName == SignalREvents.IntegrationLoginEnded);
+        });
+        Assert.Contains(recorded, sent =>
             sent.EventName == SignalREvents.IntegrationLoginEnded
             && sent.Payload is SignalRNotifications.IntegrationLoginEnded ended && ended.AttemptId == start.AttemptId);
     }

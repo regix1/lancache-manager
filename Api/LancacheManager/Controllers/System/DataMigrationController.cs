@@ -2,6 +2,7 @@ using LancacheManager.Models;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Hubs;
 using LancacheManager.Infrastructure.Data;
+using LancacheManager.Infrastructure.Filters;
 using LancacheManager.Infrastructure.Services;
 using LancacheManager.Infrastructure.Utilities;
 using static LancacheManager.Infrastructure.Utilities.SignalRNotifications;
@@ -387,6 +388,18 @@ public class DataMigrationController : ControllerBase
                         _logger.LogWarning(ex, "Error processing record");
                         batchErrors++;
                     }
+                }
+
+                // The other database answers as slowly as it likes, and the session can have ended until its first rows
+                // are here. Once a batch is stored the import runs on without the session, as every operation does.
+                if (offset == 0 && !await LiveSessionFilter.IsLiveAsync(HttpContext))
+                {
+                    _operationTracker.CompleteOperation(operationId, false, canceled: true, onCompleting: _ =>
+                    {
+                        result.Message = "Import was canceled";
+                        result.TotalRecords = totalRecords;
+                    });
+                    return Challenge();
                 }
 
                 var batchChanged = batchImported > 0;

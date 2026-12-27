@@ -27,10 +27,15 @@ public class AccountRefusalResponse
 
     /// <summary>
     /// The caller's own account cannot be deleted or disabled. Both end the caller's sessions, and
-    /// neither can be undone by the person who did it. Renaming their own account and changing their
-    /// own password stay open.
+    /// neither can be undone by the person who did it. Renaming their own account stays open.
     /// </summary>
     public const string SelfProtected = "errors.accounts.selfProtected";
+
+    /// <summary>
+    /// The account edit does not set the caller's own password, because it does not ask for the current one.
+    /// <c>POST /api/auth/password</c> does.
+    /// </summary>
+    public const string OwnPassword = "errors.accounts.ownPassword";
 
     /// <summary>
     /// A user-role account changes only its own account: editing, disabling or deleting another
@@ -59,6 +64,12 @@ public class AccountRefusalResponse
     /// then could never be signed in to, and it would stop the shared session changing access.
     /// </summary>
     public const string SignInOff = "errors.accounts.signInOff";
+
+    /// <summary>
+    /// No main administrator exists, so no other account is created: it would be the only one, and the first
+    /// administrator can only be made while no account exists.
+    /// </summary>
+    public const string MainAdminMissing = "errors.accounts.mainAdminMissing";
 
     /// <summary>
     /// The switch to unauthenticated access deletes every account and waits for the person to confirm

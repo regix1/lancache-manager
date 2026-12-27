@@ -158,7 +158,10 @@ browserTest('the API key step offers Retry after a failed status read', async (b
     const { context, page, dialog } = await openWizard(
       browser,
       width,
-      { 'GET /api/steam-api-keys/status': (route) => route.fulfill(answer) },
+      {
+        'GET /api/steam-api-keys/status': (route) => route.fulfill(answer),
+        'POST /api/steam-api-keys/status/refresh': (route) => route.fulfill(answer)
+      },
       'steam-api-key',
       'input[type="password"]'
     );

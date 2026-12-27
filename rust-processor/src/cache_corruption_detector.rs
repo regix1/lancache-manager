@@ -343,7 +343,6 @@ pub fn url_slice_size(
     cache_dir: &Path,
     service: &str,
     raw_url: &str,
-    normalized_uri: &str,
     key_scheme: cache_utils::CacheKeyScheme,
     slice_sizes: &[u64],
 ) -> std::io::Result<u64> {
@@ -352,14 +351,9 @@ pub fn url_slice_size(
             start: 0,
             end: size - 1,
         };
-        for candidate in repeated_miss_cache_paths(
-            cache_dir,
-            service,
-            raw_url,
-            normalized_uri,
-            &first_slice,
-            key_scheme,
-        ) {
+        for candidate in
+            repeated_miss_cache_paths(cache_dir, service, raw_url, &first_slice, key_scheme)
+        {
             if cache_utils::cache_file_presence(cache_dir, &candidate.path)? {
                 return Ok(true);
             }
@@ -373,7 +367,6 @@ pub fn repeated_miss_cache_paths(
     cache_dir: &Path,
     service: &str,
     raw_url: &str,
-    normalized_uri: &str,
     cache_slice: &CacheSliceKind,
     key_scheme: cache_utils::CacheKeyScheme,
 ) -> Vec<RepeatedMissCachePath> {
@@ -409,33 +402,23 @@ pub fn repeated_miss_cache_paths(
         CacheSliceKind::NoRange => vec![
             RepeatedMissCachePath {
                 cache_slice: CacheSliceKind::NoRange,
-                path: cache_utils::calculate_cache_path_no_range(
-                    cache_dir,
-                    service,
-                    normalized_uri,
-                ),
+                path: cache_utils::calculate_cache_path_no_range(cache_dir, service, raw_url),
                 expected_key: None,
             },
             RepeatedMissCachePath {
                 cache_slice: CacheSliceKind::Noslice,
-                path: cache_utils::calculate_cache_path_noslice(cache_dir, service, normalized_uri),
+                path: cache_utils::calculate_cache_path_noslice(cache_dir, service, raw_url),
                 expected_key: None,
             },
         ],
         CacheSliceKind::Noslice => vec![RepeatedMissCachePath {
             cache_slice: CacheSliceKind::Noslice,
-            path: cache_utils::calculate_cache_path_noslice(cache_dir, service, normalized_uri),
+            path: cache_utils::calculate_cache_path_noslice(cache_dir, service, raw_url),
             expected_key: None,
         }],
         CacheSliceKind::Ranged { start, end } => vec![RepeatedMissCachePath {
             cache_slice: cache_slice.clone(),
-            path: cache_utils::calculate_cache_path(
-                cache_dir,
-                service,
-                normalized_uri,
-                *start,
-                *end,
-            ),
+            path: cache_utils::calculate_cache_path(cache_dir, service, raw_url, *start, *end),
             expected_key: None,
         }],
     }
@@ -668,7 +651,6 @@ impl CorruptionDetector {
                                 &self.cache_dir,
                                 &service,
                                 &entry.raw_url,
-                                &unknown.key().1,
                                 self.key_scheme,
                                 &self.slice_sizes,
                             ) {
@@ -858,7 +840,7 @@ impl CorruptionDetector {
         let observed_range = first_internal.observed_range.clone();
 
         let present = self
-            .paths_for_slice(&service, &raw_url, &normalized_uri, &key.cache_slice)
+            .paths_for_slice(&service, &raw_url, &key.cache_slice)
             .into_iter()
             .filter(|candidate| path_is_safe_regular(&candidate.path))
             .filter(|candidate| {
@@ -947,14 +929,12 @@ impl CorruptionDetector {
         &self,
         service: &str,
         raw_url: &str,
-        normalized_uri: &str,
         cache_slice: &CacheSliceKind,
     ) -> Vec<RepeatedMissCachePath> {
         repeated_miss_cache_paths(
             &self.cache_dir,
             service,
             raw_url,
-            normalized_uri,
             cache_slice,
             self.key_scheme,
         )
@@ -1882,6 +1862,56 @@ mod tests {
         );
         assert_eq!(repeated(&result.candidates[0]).0, raw_url);
         assert_eq!(repeated(&result.candidates[0]).1, "/Builds/o-1/chunk");
+    }
+
+    /// nginx decodes an address once for its `$uri` keys and not at all for its `$request_uri` keys, so an
+    /// encoded `?` or `%` names one file in each layout.
+    #[test]
+    fn an_encoded_address_names_the_file_nginx_stored_in_every_layout() {
+        let cache_dir = Path::new("/cache");
+        let first_slice = CacheSliceKind::Ranged {
+            start: 0,
+            end: 1_048_575,
+        };
+        for (raw_url, decoded) in [
+            ("/files/a%3Fb.chunk", "/files/a?b.chunk"),
+            ("/files/a%2541.chunk", "/files/a%41.chunk"),
+        ] {
+            for (key_scheme, service, slice, key) in [
+                (
+                    cache_utils::CacheKeyScheme::Monolithic,
+                    "steam",
+                    &first_slice,
+                    format!("steam{decoded}bytes=0-1048575"),
+                ),
+                (
+                    cache_utils::CacheKeyScheme::Monolithic,
+                    "steam",
+                    &CacheSliceKind::Noslice,
+                    format!("steam{decoded}::noslice"),
+                ),
+                (
+                    cache_utils::CacheKeyScheme::BareMetal,
+                    "blizzard",
+                    &first_slice,
+                    format!("lancache-blizzard{decoded}bytes=0-1048575"),
+                ),
+                (
+                    cache_utils::CacheKeyScheme::BareMetal,
+                    "epicgames",
+                    &first_slice,
+                    format!("lancache-epicgames{raw_url}"),
+                ),
+            ] {
+                let paths =
+                    repeated_miss_cache_paths(cache_dir, service, raw_url, slice, key_scheme);
+                assert_eq!(
+                    paths.iter().map(|path| &path.path).collect::<Vec<_>>(),
+                    [&cache_path_for_key(cache_dir, &key)],
+                    "{service} {raw_url} in {key_scheme:?}"
+                );
+            }
+        }
     }
 
     #[test]

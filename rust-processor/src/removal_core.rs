@@ -5,7 +5,7 @@
 //! almost-identical TAIL: collect on-disk slices → parallel delete with progress →
 //! clean up empty directories → permission-error gate → delete DB rows → write
 //! report. Only the HEAD differs (how each service maps its identity to a
-//! `HashMap<url, (service, bytes)>`) plus one report wrinkle unique to Steam (its
+//! `HashMap<(service, url), bytes>`) plus one report wrinkle unique to Steam (its
 //! access.log purge targets are depot-scoped, not url-only). This module owns the
 //! shared tail; each bin owns its head and hands the tail a `RemovalPlan`. The bins
 //! never rewrite access.log: the report names the purge targets and the host removes
@@ -20,14 +20,18 @@
 //!     every integer-percent advance only).
 
 use anyhow::Result;
+use futures_util::TryStreamExt;
 use serde::Serialize;
 use serde_json::json;
+use sqlx::postgres::PgRow;
+use sqlx::Row;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::cache_utils;
 use crate::cancel;
+use crate::models::{clamp_chars, LOG_ENTRY_DATASOURCE_MAX_CHARS};
 use crate::progress_events::ProgressReporter;
 use crate::progress_utils;
 
@@ -165,26 +169,155 @@ pub struct CacheRemovalOutcome {
 /// Paths deleted between two reads of the late holders.
 pub const LATE_HOLDER_BATCH_PATHS: usize = 1024;
 
-/// The URLs of `datasource`'s log rows imported after `after_id` (any row with a URL, whether or
-/// not linked to a download): each was requested after the remover read its keep set, so its file
-/// must stay on disk. Reads only the rows past `after_id`, by the primary key.
+/// What a game's own requests share with the downloads that stay.
+#[derive(Default)]
+pub struct SharedWithOthers {
+    /// [`cache_utils::object_file_key`] of the cached objects both requested: their files stay.
+    pub file_keys: HashSet<u128>,
+    /// The URLs both requested, letter for letter: their access.log lines stay.
+    pub urls: HashSet<String>,
+}
+
+impl SharedWithOthers {
+    /// Whether another download uses the cache files of this request.
+    pub fn holds(&self, service: &str, url: &str) -> bool {
+        cache_utils::object_file_key(cache_utils::active_key_scheme(), service, url)
+            .is_some_and(|key| self.file_keys.contains(&key))
+    }
+}
+
+/// Compares the requests in `own_rows` ("Service", "Url") with those of every other download in the
+/// swept `datasource`. `other_download` is the SQL condition for another download `d2` and its log row
+/// `le2`; its $1 is the list of `service` alone, or of the services in `own_rows` when that is `None`,
+/// and its $2 is `game`. A download without a game counts as another one, since it requested the file
+/// too; a download of another datasource holds a file in that datasource's own cache root.
+///
+/// The cache key decides, not the SQL: two stored URLs can name one cached object. The other rows are
+/// streamed, so memory grows with the game and not with the log table.
+pub async fn shared_with_other_downloads(
+    pool: &sqlx::PgPool,
+    other_download: &str,
+    service: Option<&str>,
+    game: &str,
+    datasource: &str,
+    own_rows: &[PgRow],
+) -> Result<SharedWithOthers> {
+    let mut shared = SharedWithOthers::default();
+    if own_rows.is_empty() {
+        return Ok(shared);
+    }
+
+    let scheme = cache_utils::active_key_scheme();
+    let mut own_services: HashSet<String> = HashSet::new();
+    let mut own_urls: HashSet<&str> = HashSet::new();
+    let mut own_keys: HashSet<u128> = HashSet::new();
+    for row in own_rows {
+        let (row_service, url): (&str, &str) = (row.get("Service"), row.get("Url"));
+        own_services.insert(row_service.to_lowercase());
+        own_urls.insert(url);
+        own_keys.extend(cache_utils::object_file_key(scheme, row_service, url));
+    }
+    let services: Vec<String> = match service {
+        Some(service) => vec![service.to_string()],
+        None => own_services.into_iter().collect(),
+    };
+
+    let query = format!(
+        "SELECT le2.\"Service\", le2.\"Url\"
+         FROM \"LogEntries\" le2
+         INNER JOIN \"Downloads\" d2 ON le2.\"DownloadId\" = d2.\"Id\"
+         WHERE le2.\"Url\" IS NOT NULL
+           AND LOWER(le2.\"Datasource\") = LOWER($3)
+           AND {other_download}"
+    );
+    let mut rows = sqlx::query(&query)
+        .bind(services)
+        .bind(game)
+        .bind(clamp_chars(datasource, LOG_ENTRY_DATASOURCE_MAX_CHARS))
+        .fetch(pool);
+    while let Some(row) = rows.try_next().await? {
+        let (row_service, url): (&str, &str) = (row.get("Service"), row.get("Url"));
+        if own_urls.contains(url) {
+            shared.urls.insert(url.to_string());
+        }
+        shared.file_keys.extend(
+            cache_utils::object_file_key(scheme, row_service, url)
+                .filter(|key| own_keys.contains(key)),
+        );
+    }
+    Ok(shared)
+}
+
+/// The distinct non-empty byte ranges logged for each URL.
+pub type LoggedRanges = HashMap<String, Vec<String>>;
+
+/// The requests of `rows` ("Service", "Url", "BytesServed", "HttpRange") whose files a removal takes: all but
+/// those `shared` holds. Returns the most bytes served for each (lowercase service, URL), and the ranges.
+pub fn requests_to_remove(
+    rows: Vec<PgRow>,
+    shared: &SharedWithOthers,
+) -> (HashMap<(String, String), i64>, LoggedRanges) {
+    let mut url_data: HashMap<(String, String), i64> = HashMap::new();
+    let mut range_sets: HashMap<String, HashSet<String>> = HashMap::new();
+
+    for row in rows {
+        let row_service: String = row.get("Service");
+        let url: String = row.get("Url");
+        if shared.holds(&row_service, &url) {
+            continue;
+        }
+        let bytes_served: i64 = row.get("BytesServed");
+        let http_range: Option<String> = row.get("HttpRange");
+        let service_lower = row_service.to_lowercase();
+
+        if let Some(range) = http_range
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty() && *value != "-")
+        {
+            range_sets
+                .entry(url.clone())
+                .or_default()
+                .insert(range.to_string());
+        }
+
+        // Xbox content is cached as `wsus` and as `xboxlive`: one URL under both is two files.
+        let entry = url_data.entry((service_lower, url)).or_insert(0);
+
+        // Track max bytes for chunk calculation
+        *entry = (*entry).max(bytes_served);
+    }
+
+    let logged_ranges: LoggedRanges = range_sets
+        .into_iter()
+        .map(|(url, ranges)| (url, ranges.into_iter().collect()))
+        .collect();
+    (url_data, logged_ranges)
+}
+
+/// The service and URL of each request a removal has to keep because it came after the keep set was read.
+pub type LateRequests = HashSet<(String, String)>;
+
+/// The service and URL of `datasource`'s log rows imported after `after_id` (any row with a URL,
+/// whether or not linked to a download): each was requested after the remover read its keep set, so
+/// its file must stay on disk. Reads only the rows past `after_id`, by the primary key.
 pub async fn late_holder_urls(
     pool: &sqlx::PgPool,
     datasource: &str,
     after_id: i64,
-) -> Result<HashSet<String>> {
-    let urls: Vec<String> = sqlx::query_scalar(
-        "SELECT DISTINCT \"Url\" FROM \"LogEntries\"
+) -> Result<LateRequests> {
+    let requests: Vec<(String, String)> = sqlx::query_as(
+        "SELECT DISTINCT \"Service\", \"Url\" FROM \"LogEntries\"
          WHERE \"Id\" > $1
            AND LOWER(\"Datasource\") = LOWER($2)
            AND \"Url\" IS NOT NULL",
     )
     .persistent(false)
     .bind(after_id)
-    .bind(datasource)
+    .bind(clamp_chars(datasource, LOG_ENTRY_DATASOURCE_MAX_CHARS))
     .fetch_all(pool)
     .await?;
-    Ok(urls.into_iter().collect())
+    Ok(requests.into_iter().collect())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -533,7 +666,7 @@ pub fn late_holder_reader<'a>(
     pool: &'a sqlx::PgPool,
     datasource: &'a str,
     after_id: i64,
-) -> impl Fn() -> Result<HashSet<String>> + 'a {
+) -> impl Fn() -> Result<LateRequests> + 'a {
     move || {
         tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(late_holder_urls(pool, datasource, after_id))
@@ -594,11 +727,13 @@ pub fn report_sweep_progress(
     );
 }
 
-/// Result of [`collect_cache_digests`]: every on-disk digest (with its bare-metal expected key
-/// when needed) paired with the URL it belongs to, and the count of unclaimed cache files whose
-/// KEY header could not be read during the sweep.
+/// One on-disk digest, its bare-metal expected key when needed, and a service and URL it belongs to.
+pub type CollectedFile<'a> = (u128, Option<String>, &'a (String, String));
+
+/// Result of [`collect_cache_digests`]: every on-disk file, listed once, and the count of unclaimed
+/// cache files whose KEY header could not be read during the sweep.
 pub struct CollectedFiles<'a> {
-    pub files: Vec<(u128, Option<String>, &'a str)>,
+    pub files: Vec<CollectedFile<'a>>,
     pub unreadable_keys: usize,
 }
 
@@ -623,11 +758,12 @@ pub struct CollectedFiles<'a> {
 /// cannot reach, unless [`every_slice_claimed`] proves there are none; the count and the delete loop
 /// run this same collection, so both see the whole object and agree.
 ///
-/// Each digest carries the URL it belongs to, so a removal can keep the files of a URL that gained a
-/// holder while it ran.
+/// Each digest carries a service and URL it belongs to, so a removal can keep the files of an object
+/// that gained a holder while it ran. When the game requested one object at several URLs, any of them
+/// stands for it, since they all give the same key.
 pub fn collect_cache_digests<'a>(
     cache_dir: &Path,
-    url_data: &'a HashMap<String, (String, i64)>,
+    url_data: &'a HashMap<(String, String), i64>,
     scheme: cache_utils::CacheKeyScheme,
     slice_sizes: &[u64],
     reach: SliceReach<'_>,
@@ -649,7 +785,7 @@ pub fn collect_cache_digests<'a>(
 #[allow(clippy::too_many_arguments)]
 pub fn collect_cache_digests_with_clock<'a>(
     cache_dir: &Path,
-    url_data: &'a HashMap<String, (String, i64)>,
+    url_data: &'a HashMap<(String, String), i64>,
     scheme: cache_utils::CacheKeyScheme,
     slice_sizes: &[u64],
     reach: SliceReach<'_>,
@@ -669,9 +805,10 @@ pub fn collect_cache_digests_with_clock<'a>(
     let urls_walked = AtomicUsize::new(0);
     let last_reported_percent = AtomicUsize::new(0);
 
-    let mut walked: Vec<(u128, Option<String>, &str)> = url_data
+    let mut walked: Vec<CollectedFile<'a>> = url_data
         .par_iter()
-        .map(|(url, (service, _total_bytes))| {
+        .map(|(object, _total_bytes)| {
+            let (service, url) = object;
             let digests = cache_utils::existing_keyed_digests_for_url_with_scheme(
                 scheme,
                 cache_dir,
@@ -682,7 +819,7 @@ pub fn collect_cache_digests_with_clock<'a>(
             .map(|digests| {
                 digests
                     .into_iter()
-                    .map(|(digest, key)| (digest, key, url.as_str()))
+                    .map(|(digest, key)| (digest, key, object))
                     .collect::<Vec<_>>()
             });
 
@@ -718,6 +855,9 @@ pub fn collect_cache_digests_with_clock<'a>(
         .flatten()
         .collect();
     walked.sort_unstable_by(|a, b| a.2.cmp(b.2));
+    // Two URLs of one object find the same files.
+    let mut claimed: HashSet<u128> = HashSet::new();
+    walked.retain(|(digest, _, _)| claimed.insert(*digest));
 
     let SliceReach::SweepKeyHeaders {
         stage_key,
@@ -728,28 +868,22 @@ pub fn collect_cache_digests_with_clock<'a>(
         let SliceReach::ForwardWalkIsComplete { logged_ranges } = reach else {
             unreachable!()
         };
-        let mut seen: HashSet<u128> = walked.iter().map(|(digest, _, _)| *digest).collect();
-        for (url, (service, _)) in url_data {
+        let mut seen = claimed;
+        for object in url_data.keys() {
+            let (service, url) = object;
             if scheme == cache_utils::CacheKeyScheme::BareMetal
                 && !cache_utils::bare_metal_service_slices(service)
             {
                 continue;
             }
-            let Some(base) = (match scheme {
-                cache_utils::CacheKeyScheme::BareMetal => {
-                    cache_utils::bare_metal_object_key_base(service, url)
-                }
-                cache_utils::CacheKeyScheme::Monolithic => {
-                    cache_utils::object_key_base(service, url)
-                }
-            }) else {
+            let Some(base) = cache_utils::object_key_base_for(scheme, service, url) else {
                 continue;
             };
             let probe_slice =
                 |start: u64,
                  end: u64,
                  seen: &mut HashSet<u128>,
-                 walked: &mut Vec<(u128, Option<String>, &'a str)>|
+                 walked: &mut Vec<CollectedFile<'a>>|
                  -> Result<()> {
                     let key = format!("{base}bytes={start}-{end}");
                     let digest = cache_utils::calculate_md5_digest(&key);
@@ -768,7 +902,7 @@ pub fn collect_cache_digests_with_clock<'a>(
                         seen.insert(digest);
                         let expected_key =
                             (scheme == cache_utils::CacheKeyScheme::BareMetal).then_some(key);
-                        walked.push((digest, expected_key, url.as_str()));
+                        walked.push((digest, expected_key, object));
                     }
                     Ok(())
                 };
@@ -809,21 +943,11 @@ pub fn collect_cache_digests_with_clock<'a>(
         });
     };
 
-    let claimed: HashSet<u128> = walked.iter().map(|(digest, _, _)| *digest).collect();
-
-    // Each object key base back to its URL, so a slice the sweep finds keeps the URL it belongs to.
-    let base_urls: HashMap<u128, &str> = url_data
-        .iter()
-        .filter_map(|(url, (service, _))| {
-            let base = match scheme {
-                cache_utils::CacheKeyScheme::BareMetal => {
-                    cache_utils::bare_metal_object_key_base(service, url)
-                }
-                cache_utils::CacheKeyScheme::Monolithic => {
-                    cache_utils::object_key_base(service, url)
-                }
-            }?;
-            Some((cache_utils::calculate_md5_digest(&base), url.as_str()))
+    // Each object key back to a URL of the object, so a slice the sweep finds keeps what it belongs to.
+    let base_urls: HashMap<u128, &(String, String)> = url_data
+        .keys()
+        .filter_map(|object| {
+            cache_utils::object_file_key(scheme, &object.0, &object.1).map(|key| (key, object))
         })
         .collect();
     let bases: HashSet<u128> = base_urls.keys().copied().collect();
@@ -831,7 +955,7 @@ pub fn collect_cache_digests_with_clock<'a>(
     if bases.is_empty()
         || every_slice_claimed(
             cache_dir,
-            url_data.iter().map(|(url, (service, _))| (service, url)),
+            url_data.keys().map(|(service, url)| (service, url)),
             &claimed,
             slice_sizes,
             one_slice_size,
@@ -879,11 +1003,11 @@ pub fn collect_cache_digests_with_clock<'a>(
                 };
                 let base =
                     cache_utils::calculate_md5_digest(cache_utils::cache_key_base_of(&key));
-                let Some(&url) = base_urls.get(&base) else {
+                let Some(&object) = base_urls.get(&base) else {
                     continue;
                 };
                 seen.insert(digest);
-                files.push((digest, Some(key), url));
+                files.push((digest, Some(key), object));
             }
             let cutoff = std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(
                 index_started_secs.saturating_sub(2),
@@ -899,8 +1023,8 @@ pub fn collect_cache_digests_with_clock<'a>(
                 }
                 let base =
                     cache_utils::calculate_md5_digest(cache_utils::cache_key_base_of(&key));
-                if let Some(&url) = base_urls.get(&base) {
-                    files.push((digest, Some(key), url));
+                if let Some(&object) = base_urls.get(&base) {
+                    files.push((digest, Some(key), object));
                 }
             }
             files.sort_unstable_by(|a, b| a.2.cmp(b.2));
@@ -969,7 +1093,7 @@ pub fn collect_cache_digests_with_clock<'a>(
             let base = cache_utils::calculate_md5_digest(cache_utils::cache_key_base_of(key));
             base_urls
                 .get(&base)
-                .map(|&url| (*digest, Some(key.clone()), url))
+                .map(|&object| (*digest, Some(key.clone()), object))
         }));
         files.sort_unstable_by(|a, b| a.2.cmp(b.2));
         return Ok(CollectedFiles {
@@ -986,7 +1110,7 @@ pub fn collect_cache_digests_with_clock<'a>(
         let base = cache_utils::calculate_md5_digest(cache_utils::cache_key_base_of(key));
         base_urls
             .get(&base)
-            .map(|&url| (*digest, Some(key.clone()), url))
+            .map(|&object| (*digest, Some(key.clone()), object))
     }));
     files.sort_unstable_by(|a, b| a.2.cmp(b.2));
     Ok(CollectedFiles {
@@ -1290,7 +1414,7 @@ pub struct CacheFileCount {
 #[allow(dead_code, clippy::too_many_arguments)]
 pub fn count_cache_files(
     cache_dir: &Path,
-    url_data: &HashMap<String, (String, i64)>,
+    url_data: &HashMap<(String, String), i64>,
     output_json: &Path,
     entity: &str,
     scheme: cache_utils::CacheKeyScheme,
@@ -1343,12 +1467,12 @@ pub fn count_cache_files(
 /// which selects between the two pre-existing emit frequencies.
 ///
 /// A remover that keeps the files other downloads hold passes `late_holders`: before each batch of
-/// paths it returns the URLs a download logged since the remover read its keep set requested, and
-/// those URLs' files are kept.
+/// paths it returns the services and URLs a download logged since the remover read its keep set
+/// requested, and the files of those cached objects are kept, at whichever URL the game requested them.
 #[allow(clippy::too_many_arguments)]
 pub fn remove_cache_files(
     cache_dir: &Path,
-    url_data: &HashMap<String, (String, i64)>,
+    url_data: &HashMap<(String, String), i64>,
     progress_path: &Path,
     reporter: &ProgressReporter,
     keys: &RemovalStageKeys,
@@ -1356,7 +1480,7 @@ pub fn remove_cache_files(
     scheme: cache_utils::CacheKeyScheme,
     slice_sizes: &[u64],
     reach: SliceReach<'_>,
-    late_holders: Option<&dyn Fn() -> Result<HashSet<String>>>,
+    late_holders: Option<&dyn Fn() -> Result<LateRequests>>,
 ) -> Result<CacheRemovalOutcome> {
     use rayon::prelude::*;
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -1404,8 +1528,8 @@ pub fn remove_cache_files(
     let last_reported_percent = AtomicUsize::new(0);
 
     // Parallel deletion with progress reporting
-    let delete_one = |(digest, expected_key, url): &(u128, Option<String>, &str),
-                      kept_urls: &HashSet<String>| {
+    let delete_one = |(digest, expected_key, (service, url)): &CollectedFile<'_>,
+                      kept_keys: &HashSet<u128>| {
         // Cooperative cancellation: skip remaining files if cancel was requested.
         // Already-deleted files stay deleted — consistent partial state that C# reconciles.
         if cancel::is_canceled() {
@@ -1415,8 +1539,11 @@ pub fn remove_cache_files(
         let checked = paths_checked.fetch_add(1, Ordering::Relaxed) + 1;
         let path = cache_utils::cache_path_for_digest(cache_dir, *digest);
 
-        // A URL a download logged since the keep set was read requested keeps its file.
-        let present = !kept_urls.contains(*url) && match cache_utils::cache_file_presence(cache_dir, &path) {
+        // An object a download logged since the keep set was read requested keeps its files.
+        let kept = !kept_keys.is_empty()
+            && cache_utils::object_file_key(scheme, service, url)
+                .is_some_and(|key| kept_keys.contains(&key));
+        let present = !kept && match cache_utils::cache_file_presence(cache_dir, &path) {
             Ok(present) => present,
             Err(e) => {
                 // Behind a folder the app cannot search, or under a linked cache folder whose disk is
@@ -1569,17 +1696,20 @@ pub fn remove_cache_files(
     };
 
     // The keep set was read before this sweep, which can run for minutes, so it is read again before
-    // each batch: a download logged meanwhile that requested a URL keeps that URL's files. A holder
-    // whose lines the import has not read yet is still missed.
-    let mut kept_urls: HashSet<String> = HashSet::new();
+    // each batch: a download logged meanwhile that requested an object keeps that object's files. A
+    // holder whose lines the import has not read yet is still missed.
+    let mut kept_keys: HashSet<u128> = HashSet::new();
     for batch in paths_to_check.chunks(LATE_HOLDER_BATCH_PATHS) {
         if cancel::is_canceled() {
             break;
         }
         if let Some(late_holders) = late_holders {
-            kept_urls = late_holders()?;
+            kept_keys = late_holders()?
+                .iter()
+                .filter_map(|(service, url)| cache_utils::object_file_key(scheme, service, url))
+                .collect();
         }
-        batch.par_iter().for_each(|entry| delete_one(entry, &kept_urls));
+        batch.par_iter().for_each(|entry| delete_one(entry, &kept_keys));
     }
 
     let final_deleted = deleted_files.load(Ordering::Relaxed);
@@ -1766,7 +1896,7 @@ impl RemovalReport {
 #[allow(clippy::too_many_arguments)]
 pub fn run_url_removal_steps(
     cache_dir: &Path,
-    url_data: &HashMap<String, (String, i64)>,
+    url_data: &HashMap<(String, String), i64>,
     progress_path: &Path,
     reporter: &ProgressReporter,
     per_file_keys: &RemovalStageKeys,
@@ -1774,7 +1904,7 @@ pub fn run_url_removal_steps(
     cadence: ProgressCadence,
     slice_sizes: &[u64],
     reach: SliceReach<'_>,
-    late_holders: Option<&dyn Fn() -> Result<HashSet<String>>>,
+    late_holders: Option<&dyn Fn() -> Result<LateRequests>>,
     write_failure_report: &dyn Fn(&RemovalTail) -> Result<()>,
 ) -> Result<Option<RemovalTail>> {
     // Step 1: Remove cache files
@@ -1853,13 +1983,15 @@ pub fn run_url_removal_steps(
     }
 
     // Named only once both gates pass, so a failed run's report leaves the log lines in place. A URL a
-    // download logged during the sweep requested keeps its lines for that download.
-    let kept_urls = match late_holders {
-        Some(late_holders) => late_holders()?,
+    // download logged during the sweep requested keeps its lines for that download. A line is matched
+    // by its whole URL, so another URL of the same cached object does not keep it.
+    let kept_urls: HashSet<String> = match late_holders {
+        Some(late_holders) => late_holders()?.into_iter().map(|(_, url)| url).collect(),
         None => HashSet::new(),
     };
     tail.purge_urls = url_data
         .keys()
+        .map(|(_, url)| url)
         .filter(|url| !kept_urls.contains(*url))
         .cloned()
         .collect();
@@ -1906,7 +2038,7 @@ mod tests {
         scheme: cache_utils::CacheKeyScheme,
         progress_path: &Path,
     ) -> CacheRemovalOutcome {
-        let url_data = HashMap::from([(url.to_string(), (service.to_string(), 0_i64))]);
+        let url_data = HashMap::from([((service.to_string(), url.to_string()), 0_i64)]);
         remove_cache_files(
             cache_dir,
             &url_data,
@@ -1937,7 +2069,7 @@ mod tests {
         let cache_path = cache_utils::calculate_cache_path_no_range(temp.path(), service, url);
         write_cache_file(&cache_path, None);
 
-        let url_data = HashMap::from([(url.to_string(), (service.to_string(), 0_i64))]);
+        let url_data = HashMap::from([((service.to_string(), url.to_string()), 0_i64)]);
         let output_json = temp.path().join("count.json");
         let progress_path = temp.path().join("progress.json");
         let reporter = ProgressReporter::new(false);
@@ -2000,8 +2132,8 @@ mod tests {
             }
         }
         let urls = HashMap::from([
-            ("/depot/1/chunk/eight".to_string(), (service.to_string(), 0_i64)),
-            ("/depot/2/chunk/one".to_string(), (service.to_string(), 0_i64)),
+            ((service.to_string(), "/depot/1/chunk/eight".to_string()), 0_i64),
+            ((service.to_string(), "/depot/2/chunk/one".to_string()), 0_i64),
         ]);
         let progress_path = temp.path().join("progress.json");
         let reporter = ProgressReporter::new(false);
@@ -2056,7 +2188,7 @@ mod tests {
             fs::create_dir_all(cache_path.parent().unwrap()).unwrap();
             fs::write(&cache_path, body).unwrap();
             on_disk += cache_utils::allocated_size(&fs::metadata(&cache_path).unwrap());
-            url_data.insert(url.to_string(), (service.to_string(), 0_i64));
+            url_data.insert((service.to_string(), url.to_string()), 0_i64);
         }
         let output_json = temp.path().join("count.json");
         let progress_path = temp.path().join("progress.json");
@@ -2159,7 +2291,7 @@ mod tests {
         .unwrap();
         let log_bytes = fs::read(&log_path).unwrap();
 
-        let urls = HashMap::from([(url.to_string(), (service.to_string(), 0_i64))]);
+        let urls = HashMap::from([((service.to_string(), url.to_string()), 0_i64)]);
         let tail = run_url_removal_steps(
             &cache_dir,
             &urls,
@@ -2192,7 +2324,7 @@ mod tests {
     /// is written once, and the log step is not named a single URL.
     #[cfg(unix)]
     fn remove_and_expect_the_tail_stopped(cache_dir: &Path, url: &str, service: &str) -> String {
-        let urls = HashMap::from([(url.to_string(), (service.to_string(), 0_i64))]);
+        let urls = HashMap::from([((service.to_string(), url.to_string()), 0_i64)]);
         let failure_reports = std::cell::Cell::new(0);
         let error = run_url_removal_steps(
             cache_dir,
@@ -2274,7 +2406,7 @@ mod tests {
         std::os::unix::fs::symlink(&other_disk, &hex_folder).unwrap();
         write_cache_file(&cache_path, None);
 
-        let urls = HashMap::from([(url.to_string(), ("epicgames".to_string(), 0_i64))]);
+        let urls = HashMap::from([(("epicgames".to_string(), url.to_string()), 0_i64)]);
         let tail = run_url_removal_steps(
             &cache_dir,
             &urls,
@@ -2323,7 +2455,7 @@ mod tests {
         // The disk behind the link is no longer mounted: the file may still be on it, so the slice
         // walk stops the removal before anything is deleted and there is nothing to report.
         fs::remove_dir_all(&other_disk).unwrap();
-        let urls = HashMap::from([(url.to_string(), ("epicgames".to_string(), 0_i64))]);
+        let urls = HashMap::from([(("epicgames".to_string(), url.to_string()), 0_i64)]);
 
         let error = run_url_removal_steps(
             &cache_dir,
@@ -2439,10 +2571,10 @@ mod tests {
         write_cache_file(&held_path, None);
         write_cache_file(&removed_path, None);
         let urls = HashMap::from([
-            (held.to_string(), ("steam".to_string(), 0_i64)),
-            (removed.to_string(), ("steam".to_string(), 0_i64)),
+            (("steam".to_string(), held.to_string()), 0_i64),
+            (("steam".to_string(), removed.to_string()), 0_i64),
         ]);
-        let late_holders = || Ok(HashSet::from([held.to_string()]));
+        let late_holders = || Ok(HashSet::from([("steam".to_string(), held.to_string())]));
 
         let outcome = remove_cache_files(
             temp.path(),
@@ -2505,7 +2637,7 @@ mod tests {
     }
 
     fn count_riot_object(root: &Path, scratch: &Path, progress_path: &Path) -> usize {
-        let urls = HashMap::from([("/bundle/one".to_string(), ("riot".to_string(), 0_i64))]);
+        let urls = HashMap::from([(("riot".to_string(), "/bundle/one".to_string()), 0_i64)]);
         let reporter = ProgressReporter::new(false);
         count_cache_files(
             root,
@@ -2857,7 +2989,7 @@ mod tests {
             cache_utils::calculate_md5_digest(&one_twenty_key),
         );
 
-        let urls = HashMap::from([(url.to_string(), ("riot".to_string(), 0_i64))]);
+        let urls = HashMap::from([(("riot".to_string(), url.to_string()), 0_i64)]);
         let progress_path = temp.path().join("progress.json");
         let reporter = ProgressReporter::new(false);
         let counted = count_cache_files(
@@ -2916,7 +3048,7 @@ mod tests {
         write_cache_file(&p8, Some(&format!("steam{url}bytes=0-{}", eight_mib - 1)));
         write_cache_file(&p1, Some(&format!("steam{url}bytes=0-{}", one_mib - 1)));
 
-        let urls = HashMap::from([(url.to_string(), ("steam".to_string(), 0_i64))]);
+        let urls = HashMap::from([(("steam".to_string(), url.to_string()), 0_i64)]);
         let progress_path = temp.path().join("progress.json");
         let reporter = ProgressReporter::new(false);
         let counted = count_cache_files(
@@ -3014,8 +3146,8 @@ mod tests {
         assert_eq!(open_err.kind(), std::io::ErrorKind::PermissionDenied);
 
         let urls = HashMap::from([(
-            "/bundle/unreadable".to_string(),
-            ("riot".to_string(), 0_i64),
+            ("riot".to_string(), "/bundle/unreadable".to_string()),
+            0_i64,
         )]);
         let output_json = temp.path().join("count.json");
         let progress_path = temp.path().join("progress.json");
@@ -3150,6 +3282,7 @@ mod tests {
             r#"
             CREATE TABLE "LogEntries" (
                 "Id" BIGINT PRIMARY KEY,
+                "Service" TEXT NOT NULL DEFAULT 'steam',
                 "Url" TEXT,
                 "DownloadId" BIGINT,
                 "Datasource" TEXT NOT NULL
@@ -3188,7 +3321,7 @@ mod tests {
             .await;
         admin.close().await;
 
-        let urls = result.unwrap();
+        let urls: HashSet<String> = result.unwrap().into_iter().map(|(_, url)| url).collect();
         assert!(urls.contains("/post-cut/linked"));
         assert!(
             urls.contains("/post-cut/unlinked"),
@@ -3259,7 +3392,7 @@ mod tests {
             for idx in 9..12 {
                 write_keyed_cache_file(&root, &slice_key(&base, idx));
             }
-            let urls = HashMap::from([(url.to_string(), (service.to_string(), 0_i64))]);
+            let urls = HashMap::from([((service.to_string(), url.to_string()), 0_i64)]);
             let sweep_calls = std::sync::atomic::AtomicUsize::new(0);
             let collected = collect_cache_digests(
                 &root,
@@ -3302,7 +3435,7 @@ mod tests {
             for idx in 9..12 {
                 write_keyed_cache_file(&root, &slice_key(&base, idx));
             }
-            let urls = HashMap::from([(url.to_string(), (service.to_string(), 0_i64))]);
+            let urls = HashMap::from([((service.to_string(), url.to_string()), 0_i64)]);
             let fast = collect_cache_digests(
                 &root,
                 &urls,
@@ -3353,7 +3486,7 @@ mod tests {
         write_keyed_cache_file(&root, &slice_key(&base, 12));
         write_keyed_cache_file(&root, &slice_key(&base, 13));
 
-        let urls = HashMap::from([(url.to_string(), ("riot".to_string(), 0_i64))]);
+        let urls = HashMap::from([(("riot".to_string(), url.to_string()), 0_i64)]);
         let logged_ranges = HashMap::from([(
             url.to_string(),
             vec![format!("bytes={}-{}", 12 * one_mib + 10, 13 * one_mib + 500)],
@@ -3392,7 +3525,7 @@ mod tests {
         write_slice_zero(&root, &slice_key(&base, 0), 10 * one_mib + one_mib / 2);
         write_keyed_cache_file(&root, &slice_key(&base, 10));
 
-        let urls = HashMap::from([(url.to_string(), ("steam".to_string(), 0_i64))]);
+        let urls = HashMap::from([(("steam".to_string(), url.to_string()), 0_i64)]);
         let empty_ranges = HashMap::new();
         let collected = collect_cache_digests(
             &root,
@@ -3426,7 +3559,7 @@ mod tests {
         let blizz_slice_12_digest = write_keyed_cache_file(&root, &blizz_slice_12_key);
         let blizz_slice_12_path = cache_utils::cache_path_for_digest(&root, blizz_slice_12_digest);
 
-        let blizz_urls = HashMap::from([(blizz_url.to_string(), ("blizzard".to_string(), 0_i64))]);
+        let blizz_urls = HashMap::from([(("blizzard".to_string(), blizz_url.to_string()), 0_i64)]);
         let blizz_ranges = HashMap::from([(
             blizz_url.to_string(),
             vec![format!("bytes={}-{}", 12 * one_mib, 13 * one_mib - 1)],
@@ -3459,7 +3592,7 @@ mod tests {
         let riot_base = cache_utils::bare_metal_object_key_base("riot", riot_url).unwrap();
         let unsliced_digest = write_keyed_cache_file(&root, &riot_base);
         let stray_ranged_digest = write_keyed_cache_file(&root, &slice_key(&riot_base, 12));
-        let riot_urls = HashMap::from([(riot_url.to_string(), ("riot".to_string(), 0_i64))]);
+        let riot_urls = HashMap::from([(("riot".to_string(), riot_url.to_string()), 0_i64)]);
         let riot_ranges = HashMap::from([(
             riot_url.to_string(),
             vec![format!("bytes={}-{}", 12 * one_mib, 13 * one_mib - 1)],
@@ -3501,7 +3634,7 @@ mod tests {
             let base = cache_utils::object_key_base(service, url).unwrap();
             write_keyed_cache_file(&root, &slice_key(&base, 0));
             write_keyed_cache_file(&root, &slice_key(&base, 12));
-            let urls = HashMap::from([(url.to_string(), (service.to_string(), 0_i64))]);
+            let urls = HashMap::from([((service.to_string(), url.to_string()), 0_i64)]);
 
             let thorough = collect_cache_digests(
                 &root,
@@ -3554,7 +3687,7 @@ mod tests {
         let end = start + three_mib - 1;
         write_keyed_cache_file(&root, &format!("{base}bytes={start}-{end}"));
 
-        let urls = HashMap::from([(url.to_string(), ("riot".to_string(), 0_i64))]);
+        let urls = HashMap::from([(("riot".to_string(), url.to_string()), 0_i64)]);
         let logged_ranges = HashMap::from([(url.to_string(), vec![format!("bytes={start}-{end}")])]);
 
         let fast = collect_cache_digests(
@@ -3603,7 +3736,7 @@ mod tests {
         // Stored on disk under a different host/service prefix than the logged service ("steam").
         write_keyed_cache_file(&root, &format!("otherhost{url}bytes=0-{}", one_mib - 1));
 
-        let urls = HashMap::from([(url.to_string(), ("steam".to_string(), 0_i64))]);
+        let urls = HashMap::from([(("steam".to_string(), url.to_string()), 0_i64)]);
         let logged_ranges = HashMap::from([(url.to_string(), vec![format!("bytes=0-{}", one_mib - 1)])]);
 
         let fast = collect_cache_digests(
@@ -3674,7 +3807,7 @@ mod tests {
 
         // Target 1 (Steam): walks the whole cache (6 files) and writes the key index.
         let t1_max = std::sync::atomic::AtomicUsize::new(0);
-        let t1_urls = HashMap::from([(targets[0].1.to_string(), (targets[0].0.to_string(), 0_i64))]);
+        let t1_urls = HashMap::from([((targets[0].0.to_string(), targets[0].1.to_string()), 0_i64)]);
         let t1 = collect_cache_digests(
             &root,
             &t1_urls,
@@ -3693,7 +3826,7 @@ mod tests {
 
         // Target 2 (Blizzard): reuses the index written by Steam; zero header reads in follow-up sweep.
         let t2_max = std::sync::atomic::AtomicUsize::new(0);
-        let t2_urls = HashMap::from([(targets[1].1.to_string(), (targets[1].0.to_string(), 0_i64))]);
+        let t2_urls = HashMap::from([((targets[1].0.to_string(), targets[1].1.to_string()), 0_i64)]);
         let t2 = collect_cache_digests(
             &root,
             &t2_urls,
@@ -3715,7 +3848,7 @@ mod tests {
 
         // Target 3 (Riot): reuses the index and reads only the 1 file newer than the walk.
         let t3_max = std::sync::atomic::AtomicUsize::new(0);
-        let t3_urls = HashMap::from([(targets[2].1.to_string(), (targets[2].0.to_string(), 0_i64))]);
+        let t3_urls = HashMap::from([((targets[2].0.to_string(), targets[2].1.to_string()), 0_i64)]);
         let t3 = collect_cache_digests(
             &root,
             &t3_urls,
@@ -3752,7 +3885,7 @@ mod tests {
 
         let empty_ranges = HashMap::new();
         let key_index = Some((index_path.as_path(), "default"));
-        let t1_urls = HashMap::from([(t1_url.to_string(), ("steam".to_string(), 0_i64))]);
+        let t1_urls = HashMap::from([(("steam".to_string(), t1_url.to_string()), 0_i64)]);
         collect_cache_digests(
             &root,
             &t1_urls,
@@ -3773,7 +3906,7 @@ mod tests {
         let late_d20 = write_keyed_cache_file(&root, &slice_key(&t2_base, 20));
         let late_path = cache_utils::cache_path_for_digest(&root, late_d20);
 
-        let t2_urls = HashMap::from([(t2_url.to_string(), ("riot".to_string(), 0_i64))]);
+        let t2_urls = HashMap::from([(("riot".to_string(), t2_url.to_string()), 0_i64)]);
         let outcome = remove_cache_files(
             &root,
             &t2_urls,
@@ -3833,7 +3966,7 @@ mod tests {
             true,
         );
 
-        let urls = HashMap::from([(url.to_string(), ("riot".to_string(), 0_i64))]);
+        let urls = HashMap::from([(("riot".to_string(), url.to_string()), 0_i64)]);
         let empty_ranges = HashMap::new();
         let collected = collect_cache_digests(
             &root,
@@ -3884,7 +4017,7 @@ mod tests {
             true,
         );
 
-        let urls = HashMap::from([(url.to_string(), ("riot".to_string(), 0_i64))]);
+        let urls = HashMap::from([(("riot".to_string(), url.to_string()), 0_i64)]);
         let empty_ranges = HashMap::new();
         let collected = collect_cache_digests(
             &root,
@@ -3951,7 +4084,7 @@ mod tests {
             false,
         );
 
-        let urls = HashMap::from([(url.to_string(), ("riot".to_string(), 0_i64))]);
+        let urls = HashMap::from([(("riot".to_string(), url.to_string()), 0_i64)]);
         let empty_ranges = HashMap::new();
         let reporter = ProgressReporter::new(false);
         let progress_path = temp.path().join("progress.json");
@@ -4031,7 +4164,7 @@ mod tests {
             true,
         );
 
-        let urls = HashMap::from([(url.to_string(), ("riot".to_string(), 0_i64))]);
+        let urls = HashMap::from([(("riot".to_string(), url.to_string()), 0_i64)]);
         let empty_ranges = HashMap::new();
         let reporter = ProgressReporter::new(false);
         let progress_path = temp.path().join("progress.json");
@@ -4114,7 +4247,7 @@ mod tests {
             let base = cache_utils::object_key_base("riot", url).unwrap();
             write_keyed_cache_file(&root, &slice_key(&base, 12));
 
-            let urls = HashMap::from([(url.to_string(), ("riot".to_string(), 0_i64))]);
+            let urls = HashMap::from([(("riot".to_string(), url.to_string()), 0_i64)]);
             let empty_ranges = HashMap::new();
             collect_cache_digests(
                 &root,

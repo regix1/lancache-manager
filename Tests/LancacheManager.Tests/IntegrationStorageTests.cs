@@ -731,7 +731,14 @@ internal sealed class IntegrationFixture : IDisposable
         SteamApiKey = "key"
     };
     public void Seed() => Storage.SaveAuthData(Credentials());
-    public string SavedPath(Guid account) => Path.Combine(Storage.GetAuthDirectory(), "saved", $"{account:N}.json");
+    public string SavedPath(Guid account) => SavedFile(PrefillPlatform.Steam, account);
+    public string SavedFile(PrefillPlatform platform, Guid account) => Path.Combine(Folder(platform), "saved", $"{account:N}.json");
+    public string Folder(PrefillPlatform platform) => platform switch
+    {
+        PrefillPlatform.Steam => Storage.GetAuthDirectory(),
+        PrefillPlatform.Epic => Epic.GetAuthDirectory(),
+        _ => Xbox.GetAuthDirectory()
+    };
     public void Dispose() => Directory.Delete(_root, true);
 
     internal sealed class FailingStorage : SteamAuthStorageService

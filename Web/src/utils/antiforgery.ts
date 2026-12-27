@@ -5,9 +5,10 @@ const HEADER_NAME = 'X-Antiforgery-Token';
  * The antiforgery header the server requires on every request that changes something.
  *
  * The value is read back out of a cookie the server writes beside the session status, and that cookie
- * is readable on purpose: a page served by another origin cannot read this origin's cookies, so it
- * cannot produce this header, so the request it forges is refused. The session cookie itself stays
- * out of reach of script and is never read here.
+ * is readable on purpose. A page on another host cannot read it. A page on another port of this host
+ * can, but it cannot send this header, because the browser asks the server first and the server
+ * refuses. So the request either of them forges is refused. The session cookie itself stays out of
+ * reach of script and is never read here.
  *
  * Empty until the first status call has answered, which is why it returns an object to spread rather
  * than a string: a header carrying nothing is worse than no header, because it reads as a token that

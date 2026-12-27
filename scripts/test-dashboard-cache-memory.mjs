@@ -18,8 +18,9 @@
 // Measure the MANAGED heap, not the working set. On Windows the working set does not shrink
 // when the collector frees to its own list, so it climbs monotonically whatever the cache
 // does and will fail this test against correct code. An earlier draft asserted on working
-// set and reported a 2.3 GB "leak" that was not one. managedMB comes from
-// GC.GetTotalMemory after a forced collect, which is what actually reflects retention.
+// set and reported a 2.3 GB "leak" that was not one. managedMB comes from GC.GetTotalMemory,
+// which also counts garbage the collector has not freed yet. So each sample is the lowest
+// reading of its window: garbage goes when the collector runs, retained entries stay.
 //
 // Measured on 120,000 rows. Before the fix: 6 distinct keys retained 804 MB and grew
 // linearly. After: 18 distinct keys oscillate within roughly the 500 MB SizeLimit and return
@@ -46,10 +47,19 @@ async function get(path) {
   return res;
 }
 
-async function memoryMb(forceGc = false) {
-  const res = await get(`/api/memory${forceGc ? '?forceGC=true' : ''}`);
-  const body = await res.json();
+async function memoryMb() {
+  const body = await (await get('/api/memory')).json();
   return { managed: body.managedMB, unmanaged: body.unmanagedMB };
+}
+
+/** Sends each request and returns the lowest managed memory read after any of them. */
+async function lowestManagedMb(paths) {
+  let lowest = Infinity;
+  for (const path of paths) {
+    await (await get(path)).arrayBuffer();
+    lowest = Math.min(lowest, (await memoryMb()).managed);
+  }
+  return lowest;
 }
 
 async function main() {
@@ -94,26 +104,30 @@ async function main() {
   }
 
   const entryMb = firstBytes / (1024 * 1024);
-  const start = await memoryMb(true);
+  // The same key again and again, so the starting window adds no entry.
+  const start = await lowestManagedMb(Array(SAMPLE_EVERY).fill('/api/dashboard/batch'));
   const samples = [];
   const now = Math.floor(Date.now() / 1000);
 
-  for (let i = 1; i <= DISTINCT_KEYS; i++) {
+  for (let sent = 0; sent < DISTINCT_KEYS; sent += SAMPLE_EVERY) {
     // A distinct startTime per request means a distinct cache key, so each mints its own entry.
-    await get(`/api/dashboard/batch?startTime=${now - 9_000_000 - i * 100}&endTime=${now}`);
-    if (i % SAMPLE_EVERY === 0) {
-      const m = await memoryMb(true);
-      samples.push({ keys: i, managed: m.managed });
-      console.log(`  after ${String(i).padStart(2)} distinct keys: managed ${m.managed.toFixed(0)} MB`);
-    }
+    const managed = await lowestManagedMb(
+      Array.from(
+        { length: SAMPLE_EVERY },
+        (_, i) => `/api/dashboard/batch?startTime=${now - 9_000_000 - (sent + i) * 100}&endTime=${now}`
+      )
+    );
+    samples.push(managed);
+    const keys = String(sent + SAMPLE_EVERY).padStart(2);
+    console.log(`  after ${keys} distinct keys: managed ${managed.toFixed(0)} MB`);
   }
 
-  const peak = Math.max(...samples.map((s) => s.managed));
-  const growth = peak - start.managed;
+  const peak = Math.max(...samples);
+  const growth = peak - start;
   const budget = entryMb * MAX_GROWTH_ENTRIES;
 
   console.log(`\n  entry ~${entryMb.toFixed(1)} MB over ${rows} rows`);
-  console.log(`  start ${start.managed.toFixed(0)} MB, peak ${peak.toFixed(0)} MB, growth ${growth.toFixed(0)} MB`);
+  console.log(`  start ${start.toFixed(0)} MB, peak ${peak.toFixed(0)} MB, growth ${growth.toFixed(0)} MB`);
   console.log(`  budget ${budget.toFixed(0)} MB (${MAX_GROWTH_ENTRIES} entries)`);
 
   if (growth > budget) {

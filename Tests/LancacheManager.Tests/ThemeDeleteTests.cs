@@ -117,8 +117,12 @@ public sealed class ThemeDeleteTests : IDisposable
         Assert.Equal("dark-default", preferences.GetPreferences(chose)!.SelectedTheme);
         Assert.Equal("dark-default", state.GetDefaultGuestTheme());
         Assert.Equal(
-            [SignalREvents.UserPreferencesUpdated, SignalREvents.DefaultGuestThemeChanged, SignalREvents.ThemesChanged],
-            sent.Select(item => item.EventName));
+            [
+                (nameof(ISignalRNotificationService.NotifySessionAsync), SignalREvents.UserPreferencesUpdated),
+                (nameof(ISignalRNotificationService.NotifyAllAsync), SignalREvents.DefaultGuestThemeChanged),
+                (nameof(ISignalRNotificationService.NotifyAllAsync), SignalREvents.ThemesChanged)
+            ],
+            sent.Select(item => (item.Method, item.EventName)));
     }
 
     [Theory]

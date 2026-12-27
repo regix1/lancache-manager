@@ -50,7 +50,7 @@
     "keyLocation": "Find the key on the server at",
     "keyRequired": "Enter the installation API key to continue.",
     "changedWhileSaving": "The settings from when you clicked Save were saved. You changed a field while it was saving, so check it and save again.",
-    "passwordStoredBeforeChange": "The username {{username}} and the password from when you clicked Save are stored. To use a different password, finish the setup, then run ./data/scripts/reset-main-admin-password.sh on the host.",
+    "passwordStoredBeforeChange": "The username {{username}} and the password from when you clicked Save are stored. To use a different password, finish the setup, then restart the container and run docker exec -it lancache-manager /scripts/reset-main-admin-password.sh on the host.",
     "ownerSignIn": "Sign in as the existing primary administrator to change this installation's access.",
     "ownerSignInButton": "Sign in as primary administrator",
     "ownerSso": "Use the owner's single sign-on",
@@ -91,6 +91,7 @@
     "advanced": "Advanced settings",
     "advancedHint": "The account used to test this connection is linked to the primary administrator automatically.",
     "allowedSubjects": "Allowed subjects (optional)",
+    "allowedSubjectsHidden": "A list of allowed subjects is saved but cannot be shown here. It stays as it is, unless you connect a different tenant or issuer, or it is not known which service it was saved for. Once the connection works, the primary administrator can see and change it here.",
     "acknowledge": "I understand that anyone who can reach this app will have management access without signing in, and that every account is deleted.",
     "wipeConfirm": {
       "title": "Delete every account",
@@ -186,7 +187,7 @@
         "testing": "The issuer URL can use HTTP or HTTPS. For a self-signed or private certificate, put its CA certificate in /data/certs and restart the app.",
         "credentials": "Enter the issuer URL, client ID, and client secret from that registration.",
         "subjects": "Subject IDs from this issuer (the sub claim), one per line. Do not use email addresses or display names.",
-        "subjectsKept": "If you enter a different issuer URL, this list is cleared unless you edit it."
+        "subjectsKept": "If you enter a different issuer URL, or if it is not known which service this list was saved for, it is cleared unless you edit it."
       }
     },
     "login": {
@@ -1170,7 +1171,7 @@
       "logsLabel": "Logs, first create or rotate only",
       "logsCommand": "docker logs lancache-manager",
       "forgotTitle": "Forgot the main administrator password?",
-      "forgotPassword": "On the host, run <code>./data/scripts/reset-main-admin-password.sh</code>. That opens a one-hour window. The setup screen then asks for the username and a new password. See <docs>Password Recovery</docs>.",
+      "forgotPassword": "On the host, restart the container, then run <code>docker exec -it lancache-manager /scripts/reset-main-admin-password.sh</code>. That opens a one-hour window. The setup screen then asks for the username and a new password. See <docs>Password Recovery</docs>.",
       "docsHref": "https://regix1.github.io/lancache-manager/password-recovery/"
     },
     "success": "Authentication successful! Upgrading to full access...",
@@ -1237,6 +1238,8 @@
         "editTitle": "Edit {{username}}",
         "username": "Username",
         "password": "Password",
+        "currentPassword": "Current password",
+        "currentPasswordHint": "Needed only to set a new password.",
         "newPassword": "New password",
         "passwordHint": "Leave this blank to keep the current password."
       },
@@ -4683,10 +4686,10 @@
         },
         "ban": {
           "title": "Ban User",
-          "message": "This bans the user associated with this session. For a guest, it also stops their other prefill sessions across all platforms. For sessions with a game account (Steam/Epic/Xbox), the ban applies to that username; for anonymous sessions (Battle.net/Riot), it applies to this device's session.",
+          "message": "This bans the person behind this session and stops all prefill sessions they are running, except persistent containers. An account stays banned on every prefill service after a new sign-in. A guest stays banned in this browser, also after starting again as a guest. If the session used a game account (Steam/Epic/Xbox), that username is banned as well, whoever uses it.",
           "reasonLabel": "Reason (optional)",
           "reasonPlaceholder": "Enter ban reason...",
-          "warning": "The same user cannot create a new prefill session while banned.",
+          "warning": "While banned, the account or guest cannot start a prefill session. A person whose account is banned can still come in as a guest while guest access is on, and a banned guest can come back after clearing the browser's data.",
           "confirm": "Ban User"
         },
         "liftBan": {
@@ -8093,10 +8096,12 @@
       "wipeRequiresMainAdmin": "Only the account that owns this installation can delete every account.",
       "selfProtected": "You cannot delete or disable the account you are signed in as.",
       "ownAccountOnly": "You can change only your own account.",
+      "ownPassword": "Your own password can only be changed together with your current one.",
       "usernameTaken": "That username is already taken.",
       "credentialsRejected": "The username or password does not meet the requirements.",
       "environmentManaged": "An environment variable allows this account. Remove it from that variable and restart the app before deleting the account.",
-      "signInOff": "Sign-in is turned off, which keeps no accounts. Turn sign-in on before creating an account."
+      "signInOff": "Sign-in is turned off, which keeps no accounts. Turn sign-in on before creating an account.",
+      "mainAdminMissing": "There is no main administrator, so no account can be created. Create the main administrator first."
     },
     "cache": {
       "readOnly": "Cannot clear cache: cache directory is read-only. This is typically caused by incorrect PUID/PGID settings in your docker-compose.yml. The LANCache container is configured to run as UID/GID {{uidGid}} (configured via PUID/PGID environment variables).",

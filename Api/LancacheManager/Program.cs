@@ -237,7 +237,8 @@ builder.Services.AddSingleton<HubLifetimeManager<DownloadHub>, DownloadHubLifeti
 // Configure CORS
 // Security:AllowedOrigins can be set to restrict origins (comma-separated list)
 // Empty = same-origin only (safe default for reverse-proxy deployments).
-// "*"   = any origin, WITHOUT credentials (browsers reject "*" + credentials anyway).
+// "*"   = any origin, WITHOUT credentials (browsers reject "*" + credentials anyway), except for the token
+//         of the live connections (see UseCors below).
 // List  = restricted origins with credentials (e.g. "https://lancache.local,https://admin.lancache.local").
 var allowedOrigins = builder.Configuration["Security:AllowedOrigins"];
 var corsMode = "same-origin-only";
@@ -280,10 +281,11 @@ builder.Services.AddCors(options =>
 // Three deployment modes:
 //   1. Direct HTTP (LAN, no proxy): defaults are fine - no X-Forwarded-* expected.
 //   2. nginx/Traefik in front (typical Docker setup): set Security:KnownProxyNetworks
-//      to the proxy's network (e.g. "172.16.0.0/12,10.0.0.0/8" for Docker bridges) so
-//      X-Forwarded-Proto is honored and Secure cookies activate on HTTPS.
-//   3. Fully trusted network (every upstream is trusted to set X-Forwarded-*):
-//      set Security:TrustAllProxies=true. NEVER use on internet-exposed hosts.
+//      to the proxy's own address (e.g. "172.18.0.5/32") so X-Forwarded-Proto is honored and
+//      Secure cookies activate on HTTPS. Never a whole Docker range: every container in it could
+//      then claim to be any client.
+//   3. Local development: Security:TrustAllProxies=true trusts X-Forwarded-* from every caller,
+//      so any caller can claim any address.
 var trustAllProxies = builder.Configuration.GetValue<bool>("Security:TrustAllProxies");
 var knownProxyNetworks = builder.Configuration["Security:KnownProxyNetworks"];
 builder.Services.Configure<ForwardedHeadersOptions>(options =>
@@ -306,7 +308,7 @@ builder.Services.Configure<ForwardedHeadersOptions>(options =>
             }
             else
             {
-                Console.Error.WriteLine($"WARNING: Security:KnownProxyNetworks entry '{cidr}' is not valid CIDR (e.g. 172.16.0.0/12). Skipping.");
+                Console.Error.WriteLine($"WARNING: Security:KnownProxyNetworks entry '{cidr}' is not valid CIDR (e.g. 172.18.0.5/32). Skipping.");
             }
         }
     }
@@ -326,15 +328,10 @@ builder.Services.Configure<PrefillNetworkOptions>(
 if (OperatingSystemDetector.IsWindows)
 {
     builder.Services.AddSingleton<IPathResolver, WindowsPathResolver>();
-    builder.Services.AddSingleton<IMemoryManager, WindowsMemoryManager>();
-    Console.WriteLine("Platform: Windows - Using WindowsMemoryManager");
 }
 else if (OperatingSystemDetector.IsLinux)
 {
     builder.Services.AddSingleton<IPathResolver, LinuxPathResolver>();
-    builder.Services.AddSingleton<IMemoryManager, LinuxMemoryManager>();
-    Console.WriteLine("Platform: Linux - Using LinuxMemoryManager with glibc malloc optimizations");
-    // Malloc configuration details are logged by LinuxMemoryManager
 }
 else
 {
@@ -678,8 +675,9 @@ builder.Services.AddAuthorization(options =>
         .Build();
 
     // Both claim values an account holder can present. CreateTicket lowercases the session type
-    // (SessionAuthenticationHandler.CreateTicket). A user passes this policy like an admin and reads what an
-    // admin reads; UserRoleRefusalFilter refuses it the changes. A guest presents "guest" and is still refused.
+    // (SessionAuthenticationHandler.CreateTicket). A user passes this policy like an admin and reads what its
+    // pages show; the reads of an admin's pages also ask for the role "admin", and UserRoleRefusalFilter refuses
+    // a user the changes. A guest presents "guest" and is still refused.
     options.AddPolicy("AccountHolder", policy =>
         policy.RequireClaim("SessionType", "admin", "user"));
 
@@ -714,11 +712,15 @@ builder.Services.AddAuthorization(options =>
 // cookie less than about two minutes old on a cross-site POST. A GET /api/auth/status renews the session
 // token at most once an hour and writes the cookie again (SessionService.RotateSessionTokenAsync), which
 // resets that age, so on a session somebody is actually using the window keeps reopening. What closes it is a value
-// the page has to read from one cookie and send back in a header, because a page served by another
-// origin can do neither.
+// the page has to read from one cookie and send back in a header. A page on another host can do neither. A page on
+// another port of this host can read the cookie, because cookies do not know ports, but it cannot send the header:
+// the browser asks this app first, and the CORS policy above refuses.
 builder.Services.AddAntiforgery(options =>
 {
     options.HeaderName = AntiforgeryToken.HeaderName;
+
+    // A form can be sent from any page without asking, so a token in a form field proves nothing.
+    options.SuppressReadingTokenFromFormBody = true;
 
     // The framework's own cookie holds the other half of the pair and nothing reads it from script,
     // so it keeps the default HttpOnly. Its Secure flag follows the same rule as the session cookie:
@@ -729,14 +731,18 @@ builder.Services.AddAntiforgery(options =>
         : CookieSecurePolicy.SameAsRequest;
 });
 builder.Services.AddSingleton<AntiforgeryToken>();
+builder.Services.AddSingleton<ProtectedSessionIds>();
+builder.Services.AddSingleton<GuestBanCookie>();
 
 // One filter covers every controller. Explicit bootstrap and sign-in actions opt out because they
 // run before a caller can obtain the antiforgery pair. The user-role refusal is added after it, so
-// a request without the token is answered as a forged one first.
+// a request without the token is answered as a forged one first. The live-session check is an action filter
+// added after ValidationFilter, so it is the last question before the action.
 builder.Services.Configure<Microsoft.AspNetCore.Mvc.MvcOptions>(options =>
 {
     options.Filters.Add<AntiforgeryFilter>();
     options.Filters.Add<UserRoleRefusalFilter>();
+    options.Filters.Add<LiveSessionFilter>();
 });
 
 // Register SignalR connection tracking service for targeted messaging
@@ -1091,7 +1097,7 @@ if (trustAllProxies)
 {
     app.Logger.LogWarning(
         "ForwardedHeaders: Security:TrustAllProxies=true - KnownProxies/KnownIPNetworks cleared. " +
-        "Any upstream can spoof X-Forwarded-For. Only enable this on trusted networks.");
+        "Any caller can spoof X-Forwarded-For. Only enable this for local development.");
 }
 else if (!string.IsNullOrWhiteSpace(knownProxyNetworks))
 {
@@ -1103,7 +1109,7 @@ else
     app.Logger.LogInformation(
         "ForwardedHeaders: trusting loopback proxies only. " +
         "If running behind nginx/Traefik on a different IP (Docker bridge, LAN), set Security:KnownProxyNetworks " +
-        "(e.g. \"172.16.0.0/12,10.0.0.0/8\") so cookies are correctly marked Secure on HTTPS and the sign-in rate " +
+        "to the proxy's own address (e.g. \"172.18.0.5/32\", never a whole Docker range) so cookies are correctly marked Secure on HTTPS and the sign-in rate " +
         "limit sees each client instead of counting everyone against the proxy's address.");
 }
 
@@ -1319,7 +1325,12 @@ app.Use(async (context, next) =>
     await next();
 });
 
-app.UseCors("AllowAll");
+// With "*" no other website may read the token of the live connections: with sign-in off, a request without a
+// cookie gets the token of the session everybody shares, and that session may do everything.
+app.UseWhen(
+    context => allowedOrigins != "*" || !context.Request.Path.StartsWithSegments("/api/auth/hub-token"),
+    branch => branch.UseCors("AllowAll")
+);
 
 // Response compression - skip for WebSocket/SignalR to avoid corrupting frames
 app.UseWhen(
@@ -1372,6 +1383,7 @@ app.UseRateLimiter();
 // SessionAuthenticationHandler populates HttpContext.Items["Session"] for backward compatibility.
 app.UseAuthentication();
 app.UseMiddleware<AccessSetupMiddleware>();
+app.UseMiddleware<HubTokenMiddleware>();
 app.UseAuthorization();
 
 // MetricsAuthenticationMiddleware applies the optional API-key gate to /metrics.

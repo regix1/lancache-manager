@@ -2,6 +2,7 @@ using LancacheManager.Core.Interfaces;
 using LancacheManager.Infrastructure.Extensions;
 using LancacheManager.Infrastructure.Data;
 using LancacheManager.Infrastructure.Services.Base;
+using LancacheManager.Models;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 
@@ -493,13 +494,17 @@ public class DownloadCleanupService : ScopedScheduledBackgroundService
                     continue;
                 }
 
-                var normalizedName = validNames.FirstOrDefault(
-                    name => name.Equals(currentName, StringComparison.OrdinalIgnoreCase));
-                if (normalizedName == null || string.Equals(currentName, normalizedName, StringComparison.Ordinal))
+                // Two long names can share the characters a log row holds. Nothing then says whose rows these are.
+                List<string> storedNames = validNames
+                    .Select(LogEntryRecord.StoredDatasource)
+                    .Where(stored => string.Equals(stored, currentName, StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+                if (storedNames.Count != 1 || string.Equals(currentName, storedNames[0], StringComparison.Ordinal))
                 {
                     continue;
                 }
 
+                string normalizedName = storedNames[0];
                 var logCount = await context.LogEntries
                     .Where(entry => entry.Datasource == currentName)
                     .ExecuteUpdateAsync(

@@ -90,7 +90,7 @@ public sealed class SavedDatabaseFormStartTests
         }
     }
 
-    private static async Task RelayAsync(TcpListener listener, string host, int port, CancellationToken cancellationToken)
+    internal static async Task RelayAsync(TcpListener listener, string host, int port, CancellationToken cancellationToken)
     {
         var connections = new List<Task>();
         try

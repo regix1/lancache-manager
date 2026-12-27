@@ -101,4 +101,30 @@ public sealed class FailedStateSaveKeepsCachedStateTests
         Assert.True(changedAfterFailure.Count == 0,
             "the save failed with 503, but the app's state already holds the change of: " + string.Join(", ", changedAfterFailure));
     }
+
+    /// <summary>Several settings saved as one: a failure between them stores none, and the next save works again.</summary>
+    [Fact]
+    public void AnUpdateThatStopsHalfWay_StoresNoneOfItsSettings()
+    {
+        using var fixture = new IntegrationFixture();
+        StateService state = fixture.State;
+
+        Assert.Throws<InvalidOperationException>(() => state.UpdateState((AppState _) =>
+        {
+            state.SetEpicGuestPrefillEnabledByDefault(true);
+            throw new InvalidOperationException("stopped between two settings");
+        }));
+        Assert.False(state.GetEpicGuestPrefillEnabledByDefault(), "the setting before the failure was stored");
+
+        state.SetXboxGuestPrefillEnabledByDefault(true);
+        Assert.True(state.GetXboxGuestPrefillEnabledByDefault(), "a save after the failure is lost");
+        Assert.False(state.GetEpicGuestPrefillEnabledByDefault(), "a later save brought the setting back");
+
+        state.UpdateState((AppState _) =>
+        {
+            state.SetEpicGuestPrefillEnabledByDefault(true);
+            state.SetXboxGuestPrefillEnabledByDefault(false);
+        });
+        Assert.Equal((true, false), (state.GetEpicGuestPrefillEnabledByDefault(), state.GetXboxGuestPrefillEnabledByDefault()));
+    }
 }

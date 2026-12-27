@@ -330,7 +330,7 @@ public class DatabaseService
     {
         var terminalOutcome = OperationStatus.Failed;
         // The sessions whose delete committed; null until it does, so an ending before the commit tells no window.
-        IReadOnlyCollection<Guid>? deletedSessionIds = null;
+        IReadOnlyCollection<SessionAudience>? endedSessions = null;
         // The tables this reset clears; null until they are known, so a failure before then names none.
         List<string>? resetTables = null;
         // The sign-outs run before the delete and do not roll back with it, so an unfinished reset names them.
@@ -440,7 +440,7 @@ public class DatabaseService
 
             // The sessions the reset deleted, so the prefill each one started stops once the delete commits.
             // Kept across attempts: a retry after a commit that did land finds no rows left to read.
-            var clearedSessions = new Dictionary<Guid, SessionType>();
+            var clearedSessions = new Dictionary<Guid, SessionAudience>();
 
             if (tablesToClear.Contains("UserSessions"))
             {
@@ -453,11 +453,14 @@ public class DatabaseService
                 // Each sign-out waits on its platform's sign-in lock, which a sign-in can hold for minutes, so
                 // the wait takes the reset's token: a stop ends the reset here and the sign-out finishes on its own.
                 // So each platform counts as signed out from before its wait, until its sign-out fails.
+                // A sign-out ends the login in force; the copies the accounts saved for their next sign-in go after it.
                 try
                 {
                     clearedSignIns.Add("Steam");
                     // SteamKit2Service.ClearAllSteamAuthAsync takes no token
                     await _steamKit2Service.ClearAllSteamAuthAsync().WaitAsync(cancellationToken);
+                    await ClearSavedLoginsAsync("Steam", () => scope.ServiceProvider
+                        .GetRequiredService<SteamAuthStorageService>().ClearAccountLoginsAsync(accountIds: null, cancellationToken));
                 }
                 catch (Exception steamEx) when (steamEx is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
                 {
@@ -471,6 +474,8 @@ public class DatabaseService
                     clearedSignIns.Add("Xbox");
                     // XboxCatalogMappingService.LogoutAsync takes no token
                     await _xboxCatalogMappingService.LogoutAsync().WaitAsync(cancellationToken);
+                    await ClearSavedLoginsAsync("Xbox", () => scope.ServiceProvider
+                        .GetRequiredService<XboxAuthStorageService>().ClearAccountLoginsAsync(accountIds: null, cancellationToken));
                 }
                 catch (Exception xboxEx) when (xboxEx is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
                 {
@@ -484,12 +489,28 @@ public class DatabaseService
                     clearedSignIns.Add("Epic");
                     // EpicMappingService.LogoutAsync takes no token
                     await _epicMappingService.LogoutAsync().WaitAsync(cancellationToken);
+                    await ClearSavedLoginsAsync("Epic", () => scope.ServiceProvider
+                        .GetRequiredService<EpicAuthStorageService>().ClearAccountLoginsAsync(accountIds: null, cancellationToken));
                 }
                 catch (Exception epicEx) when (epicEx is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
                 {
                     clearedSignIns.Remove("Epic");
                     signInsNotReset.Add("Epic");
                     _logger.LogWarning(epicEx, "Error clearing Epic auth during session reset");
+                }
+
+                // The platform is signed out by now, so a clear that fails leaves it among the signed-out ones.
+                async Task ClearSavedLoginsAsync(string platform, Func<Task> clear)
+                {
+                    try
+                    {
+                        await clear();
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+                    {
+                        signInsNotReset.Add(platform);
+                        _logger.LogWarning(ex, "Error clearing the saved {Platform} logins during session reset", platform);
+                    }
                 }
 
                 // The prefill daemons keep their own persistent logins in named Docker volumes,
@@ -757,9 +778,16 @@ public class DatabaseService
                             // One statement deletes the rows and names them, so the windows are told about exactly the
                             // sessions it ended, a sign-in that landed just before it included.
                             var deletedSessions = await SessionService.DeleteAllSessionRowsAsync(context, cancellationToken);
+                            Guid? mainAdminId = await context.UserAccounts
+                                .Where(account => account.IsMainAdmin)
+                                .Select(account => (Guid?)account.Id)
+                                .FirstOrDefaultAsync(cancellationToken);
                             foreach (var cleared in deletedSessions)
                             {
-                                clearedSessions.TryAdd(cleared.Id, cleared.SessionType);
+                                clearedSessions.TryAdd(cleared.Id, new SessionAudience(
+                                    cleared.Id,
+                                    MainAdminOnly: cleared.AccountId is not null && cleared.AccountId == mainAdminId,
+                                    OwnGroup: cleared.SessionType == SessionType.Guest));
                             }
                             var userSessionsCount = deletedSessions.Count;
                             _logger.LogInformation($"Cleared {userSessionsCount:N0} user sessions");
@@ -1158,7 +1186,7 @@ public class DatabaseService
 
             if (tablesToClear.Contains("UserSessions"))
             {
-                deletedSessionIds = clearedSessions.Keys;
+                endedSessions = clearedSessions.Values;
             }
 
             var logPositionsNotReset = false;
@@ -1320,7 +1348,7 @@ public class DatabaseService
                 // clears every session. After the commit, so a prefill start still finishing for one of these
                 // sessions finds it gone and ends itself, and a reset that rolls back cancels no guest's start. The
                 // delete is committed, so the stop does not take the reset's token.
-                var clearedGuestIds = clearedSessions.Where(cleared => cleared.Value == SessionType.Guest).Select(cleared => cleared.Key).ToList();
+                List<Guid> clearedGuestIds = clearedSessions.Where(cleared => cleared.Value.OwnGroup).Select(cleared => cleared.Key).ToList();
                 foreach (var guestId in clearedGuestIds)
                     PrefillDaemonServiceBase.GuestGate.EnterStop(guestId);
                 try
@@ -1480,22 +1508,31 @@ public class DatabaseService
             // the windows. With sign-in on, each window whose session this event names signs out, and each
             // deleted session's open windows lose their connection and their presence, as when every session is
             // cleared for a new API key. After the terminal report, because the window that started the reset
-            // holds one of these sessions and would otherwise miss its ending.
-            if (deletedSessionIds is not null)
+            // holds one of these sessions and would otherwise miss its ending. Each window hears only of the sessions
+            // it may see: a guest of its own, an account holder of all but the main administrator's.
+            if (endedSessions is not null)
             {
-                _logger.LogInformation("Broadcasting UserSessionsCleared event to all clients");
-                await _notifications.NotifyAllAsync(SignalREvents.UserSessionsCleared, new
+                _logger.LogInformation("Telling the open windows which sessions the reset ended");
+                await SendEndedAsync(DownloadHub.MainAdminGroup, endedSessions);
+                await SendEndedAsync(DownloadHub.OtherAdminGroup, endedSessions.Where(session => !session.MainAdminOnly));
+                foreach (SessionAudience guest in endedSessions.Where(session => session.OwnGroup))
                 {
-                    stageKey = "signalr.dbReset.sessionsCleared.logout",
-                    context = new Dictionary<string, object?>(),
-                    clearCookies = true, // Signal frontend to clear all auth cookies
-                    sessionIds = deletedSessionIds.Select(sessionId => sessionId.ToString()).ToList(),
-                    timestamp = DateTime.UtcNow
-                });
+                    await SendEndedAsync(DownloadHub.SessionGroup(guest.SessionId), [guest]);
+                }
+
+                Task SendEndedAsync(string group, IEnumerable<SessionAudience> named)
+                    => _notifications.NotifyGroupAsync(group, SignalREvents.UserSessionsCleared, new
+                    {
+                        stageKey = "signalr.dbReset.sessionsCleared.logout",
+                        context = new Dictionary<string, object?>(),
+                        clearCookies = true, // Signal frontend to clear all auth cookies
+                        sessionIds = named.Select(session => session.SessionId.ToString()).ToList(),
+                        timestamp = DateTime.UtcNow
+                    });
 
                 var connections = scope.ServiceProvider.GetService<ConnectionTrackingService>();
                 var activity = scope.ServiceProvider.GetService<IActivityRegistry>();
-                foreach (var sessionId in deletedSessionIds)
+                foreach (Guid sessionId in endedSessions.Select(session => session.SessionId))
                 {
                     connections?.DisconnectSession(sessionId);
                     if (activity is not null)

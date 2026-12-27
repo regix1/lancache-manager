@@ -34,6 +34,7 @@ public class EpicGameMappingController : ControllerBase
     /// Gets all Epic game mappings, optionally paginated and sorted.
     /// </summary>
     [HttpGet]
+    [Authorize(Roles = "admin")]
     [ProducesResponseType(typeof(List<EpicGameMappingDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<List<EpicGameMappingDto>>> GetAllMappingsAsync(
         [FromQuery] int? skip = null,
@@ -202,6 +203,7 @@ public class EpicGameMappingController : ControllerBase
     /// Search games by name (case-insensitive partial match).
     /// </summary>
     [HttpGet("search")]
+    [Authorize(Roles = "admin")]
     [ProducesResponseType(typeof(List<EpicGameMappingDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<List<EpicGameMappingDto>>> SearchGamesAsync(
         [FromQuery] string q,

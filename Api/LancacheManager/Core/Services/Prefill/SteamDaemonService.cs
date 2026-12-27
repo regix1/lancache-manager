@@ -143,6 +143,12 @@ public partial class SteamDaemonService : PrefillDaemonServiceBase
     protected override string EventPrefillHistoryUpdated => SignalREvents.PrefillHistoryUpdated;
     protected override string EventSessionEnded => SignalREvents.SessionEnded;
 
+    /// <summary>
+    /// A name that is banned after it was typed has passed the check in <see cref="ProvideCredentialAsync"/>, so the
+    /// finished sign-in asks again.
+    /// </summary>
+    protected override Task OnAuthenticatedAsync() => KickBannedSessionsAsync();
+
     // === Steam-specific credential handling (ban checking) ===
 
     /// <summary>

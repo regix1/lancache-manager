@@ -651,7 +651,7 @@ public class GameDetectionVisibilityRaceTests
 
         public async Task<OperationInfo> WaitForTerminalAsync(Guid operationId)
         {
-            while (Repairs.Tracker.GetOperation(operationId) is not { } operation || !operation.Status.IsTerminal())
+            while (Repairs.Tracker.GetOperation(operationId) is not { } operation || !CacheScanDetectionPhaseTests.HasEnded(operation))
             {
                 await Task.Delay(25);
             }

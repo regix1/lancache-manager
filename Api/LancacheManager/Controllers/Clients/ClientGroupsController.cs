@@ -115,18 +115,19 @@ public class ClientGroupsController : CrudControllerBase<ClientGroup, ClientGrou
     // made on the answer, or the refetch the event triggers, is served the old client rows.
 
     // Each hook runs under _stampedWriteLock, so it starts its push rather than waiting for it.
+    // Every open page hears these events, a guest's too, so they name the group by its id alone.
 
     protected override Task OnCreatedAsync(ClientGroup entity, ClientGroupDto dto)
     {
         _dashboardBatchService.InvalidateAllCache();
-        PushOrder.Send(() => _notifications.NotifyAllAsync(SignalREvents.ClientGroupCreated, dto));
+        PushOrder.Send(() => _notifications.NotifyAllAsync(SignalREvents.ClientGroupCreated, entity.Id));
         return Task.CompletedTask;
     }
 
     protected override Task OnUpdatedAsync(ClientGroup entity, ClientGroupDto dto)
     {
         _dashboardBatchService.InvalidateAllCache();
-        PushOrder.Send(() => _notifications.NotifyAllAsync(SignalREvents.ClientGroupUpdated, dto));
+        PushOrder.Send(() => _notifications.NotifyAllAsync(SignalREvents.ClientGroupUpdated, entity.Id));
         return Task.CompletedTask;
     }
 
@@ -286,7 +287,7 @@ public class ClientGroupsController : CrudControllerBase<ClientGroup, ClientGrou
             // Membership decides how client stats rows are built in every time range, not just the live
             // one, so the whole dashboard batch expires before the answer, and this goes out as a group update.
             _dashboardBatchService.InvalidateAllCache();
-            PushOrder.Send(() => _notifications.NotifyAllAsync(SignalREvents.ClientGroupUpdated, dto));
+            PushOrder.Send(() => _notifications.NotifyAllAsync(SignalREvents.ClientGroupUpdated, id));
 
             return Ok(new SetMembersResponse { Group = dto, RejectedIps = rejectedIps });
         }
@@ -305,7 +306,7 @@ public class ClientGroupsController : CrudControllerBase<ClientGroup, ClientGrou
     /// for scripted or external use.
     /// </remarks>
     [HttpGet("mapping")]
-    [Authorize(Policy = "AccountHolder")]
+    [Authorize(Policy = "AccountHolder", Roles = "admin")]
     [ProducesResponseType(typeof(Dictionary<string, ClientGroupAssignment>), StatusCodes.Status200OK)]
     public async Task<ActionResult<Dictionary<string, ClientGroupAssignment>>> GetMappingAsync(CancellationToken cancellationToken = default)
     {
@@ -317,6 +318,10 @@ public class ClientGroupsController : CrudControllerBase<ClientGroup, ClientGrou
     /// Lists every client group. An account holder always gets it; a guest gets it only while the
     /// guest nickname switch is on, because the list is what labels clients with nicknames.
     /// </summary>
+    /// <remarks>
+    /// Everybody but an administrator gets it without the notes, without the addresses of Hidden
+    /// clients, and without a nickname that has only such addresses.
+    /// </remarks>
     [HttpGet]
     public override async Task<IActionResult> GetAllAsync(CancellationToken cancellationToken = default)
     {
@@ -326,16 +331,36 @@ public class ClientGroupsController : CrudControllerBase<ClientGroup, ClientGrou
         // before in every sign-in mode.
         var accountHolder = (await services.GetRequiredService<IAuthorizationService>()
             .AuthorizeAsync(User, "AccountHolder")).Succeeded;
-        if (!accountHolder && !services.GetRequiredService<IStateService>().GetState().DefaultGuestShowClientNicknames)
+        IStateService state = services.GetRequiredService<IStateService>();
+        if (!accountHolder && !state.GetState().DefaultGuestShowClientNicknames)
         {
             return Forbid();
         }
 
-        return await base.GetAllAsync(cancellationToken);
+        if (HttpContext.GetUserSession()?.SessionType == SessionType.Admin)
+        {
+            return await base.GetAllAsync(cancellationToken);
+        }
+
+        List<string> hiddenClientIps = state.GetHiddenClientIps();
+        List<ClientGroup> groups = await _clientGroupsRepository.GetAllAsync(cancellationToken);
+        var shown = new List<ClientGroupDto>();
+        foreach (ClientGroup group in groups)
+        {
+            ClientGroupDto answer = ToDto(group);
+            answer.Description = null;
+            // A nickname nobody gave an address yet names no Hidden client, so it stays.
+            if (answer.MemberIps.RemoveAll(hiddenClientIps.Contains) == 0 || answer.MemberIps.Count > 0)
+            {
+                shown.Add(answer);
+            }
+        }
+
+        return Ok(shown);
     }
 
     [HttpGet("{id}")]
-    [Authorize(Policy = "AccountHolder")]
+    [Authorize(Policy = "AccountHolder", Roles = "admin")]
     public override Task<IActionResult> GetByIdAsync(long id, CancellationToken cancellationToken = default)
         => base.GetByIdAsync(id, cancellationToken);
 

@@ -74,18 +74,10 @@ else
     echo "  Ensure directories are pre-owned by UID:$PUID GID:$PGID on the host."
 fi
 
-# Keep operator-run scripts in the persistent data mount. Replacing the managed copy on each start
-# means an image upgrade also updates the recovery procedure instead of leaving an obsolete script
-# in the host's data directory.
-if install -D -m 0755 /scripts/reset-main-admin-password.sh \
-    /data/scripts/reset-main-admin-password.sh 2>/dev/null; then
-    if [ "$IS_ROOT" -eq 1 ]; then
-        chown "$PUID:$PGID" /data/scripts /data/scripts/reset-main-admin-password.sh 2>/dev/null || true
-    fi
-    echo "Password recovery script installed at /data/scripts/reset-main-admin-password.sh"
-else
-    echo "WARNING: Could not install the password recovery script in /data/scripts."
-fi
+# Earlier versions copied the password recovery script into the data mount, where the app's own user
+# can change what the owner or root later runs. The script runs from the image now, so that copy is
+# removed. A link in place of the folder is left alone, because it can point anywhere.
+[ -L /data/scripts ] || rm -f /data/scripts/reset-main-admin-password.sh 2>/dev/null || true
 
 # Trust the certificate authorities placed in /data/certs, such as the one that signed a LAN sign-in
 # service's self-signed certificate. update-ca-certificates adds them to the system bundle the app

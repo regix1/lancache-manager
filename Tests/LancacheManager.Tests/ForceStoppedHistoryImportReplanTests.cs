@@ -93,6 +93,7 @@ public sealed class ForceStoppedHistoryImportReplanTests
                 checker,
                 upgrade)
             {
+                ControllerContext = StateTestMethods.RequestWithSignInOff(),
                 BatchCommitted = async () =>
                 {
                     if (Interlocked.Increment(ref batches) == 2)

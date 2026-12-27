@@ -470,12 +470,12 @@ fn register_late_owner(
     let owner_idx = late.owners.len() as u32;
     let mut registered = false;
     for (service, url, _bytes_served) in service_urls {
-        if let Some(base) = cache_utils::object_key_base(service, url) {
+        if let Some(key) =
+            cache_utils::object_file_key(cache_utils::active_key_scheme(), service, url)
+        {
             // First owner wins a shared base, matching the claimed-set union where a file
             // shared across owners counts once under whichever matcher reached it first.
-            late.bases
-                .entry(cache_utils::calculate_md5_digest(&base))
-                .or_insert(owner_idx);
+            late.bases.entry(key).or_insert(owner_idx);
             registered = true;
         }
     }

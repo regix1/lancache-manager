@@ -328,6 +328,8 @@ public partial class XboxCatalogMappingService
                 {
                     _authStorage.UpdateAuthData(stored =>
                     {
+                        // Another account signed in meanwhile, so this count is not its own.
+                        if (stored.Xuid != account.Xuid) throw new OperationCanceledException();
                         stored.GamesDiscovered = mappedTitles.Count;
                         _gamesDiscovered = mappedTitles.Count;
                     }, expectedReleaseVersion: releaseVersion);
@@ -392,8 +394,9 @@ public partial class XboxCatalogMappingService
                     new Dictionary<string, object?> { ["count"] = failedSteps }));
             }
 
-            // An account that was signed out or deleted since the count was stored has no games to count here.
-            if (_authStorage.IntegrationReleaseVersion != releaseVersion) throw new OperationCanceledException();
+            // An account that was signed out, deleted or replaced since the count was stored has no games to count here.
+            if (_authStorage.IntegrationReleaseVersion != releaseVersion || _xuid != account.Xuid)
+                throw new OperationCanceledException();
             var done = CreateXboxMappingContext(resolved: resolved);
             done["count"] = _gamesDiscovered;
             await reporter.CompleteAsync(success: true, stageKey: "signalr.xboxMapping.mappingDone", context: done);
@@ -556,16 +559,7 @@ public partial class XboxCatalogMappingService
                 await _authSessionLock.WaitAsync();
                 try
                 {
-                    // The process signs out even when the file write fails, so a kept file never keeps the old
-                    // account collecting until a restart.
-                    try
-                    {
-                        _authStorage.CompleteIntegrationRelease(release);
-                    }
-                    finally
-                    {
-                        ClearSession();
-                    }
+                    _authStorage.CompleteIntegrationRelease(release);
                 }
                 finally { _authSessionLock.Release(); }
             }
@@ -577,7 +571,7 @@ public partial class XboxCatalogMappingService
         }
     }
 
-    // Under the store's lock when an account delete calls it, so it takes no lock of its own.
+    // Called under the store's lock when a sign-out or an account delete removed the login, so it takes no lock of its own.
     private void ClearSession()
     {
         DropSignIn();

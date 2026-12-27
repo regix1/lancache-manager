@@ -253,6 +253,7 @@ public class ActivityRegistryTests
             return Task.CompletedTask;
         }
         public Task NotifyAdminAsync(string eventName, object? body, bool mainAdminOnly) => NotifyAdminAsync(eventName, body);
+        public Task NotifySessionAsync(string eventName, object? body, SessionAudience audience) => Task.CompletedTask;
         public Task NotifyGuestAsync(string eventName, object? data = null) => Task.CompletedTask;
         public Task NotifyGroupAsync(string groupName, string eventName, object? message = null)
         {

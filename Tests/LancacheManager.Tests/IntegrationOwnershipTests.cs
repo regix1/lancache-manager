@@ -130,9 +130,24 @@ public sealed class IntegrationOwnershipTests
         using var services = new ServiceCollection()
             .AddSingleton<IConfiguration>(new ConfigurationBuilder().Build())
             .AddDbContextFactory<AppDbContext>(options => options.UseInMemoryDatabase(Guid.NewGuid().ToString()))
+            .AddSingleton(built => new SessionService(
+                built.GetRequiredService<IDbContextFactory<AppDbContext>>(),
+                apiKeyService: null!,
+                NullLogger<SessionService>.Instance,
+                stateService: null!,
+                signalR: null!,
+                built.GetRequiredService<IConfiguration>()))
             .BuildServiceProvider();
+        var owner = new UserSession
+        {
+            Id = fixture.Other.SessionId!.Value,
+            AccountId = fixture.Other.AccountId,
+            SessionType = SessionType.User,
+            ExpiresAtUtc = DateTime.UtcNow.AddDays(1)
+        };
         await using (var accounts = await services.GetRequiredService<IDbContextFactory<AppDbContext>>().CreateDbContextAsync())
         {
+            accounts.UserSessions.Add(owner);
             accounts.UserAccounts.Add(new UserAccount { Id = fixture.Owner.AccountId!.Value, Username = "ordinary", Role = SessionType.Admin });
             accounts.UserAccounts.Add(new UserAccount { Id = fixture.Other.AccountId!.Value, Username = "owner", Role = SessionType.User, IsMainAdmin = true });
             await accounts.SaveChangesAsync();
@@ -153,8 +168,7 @@ public sealed class IntegrationOwnershipTests
         Assert.Equal(0, clients.Calls);
         Assert.Equal(before, File.ReadAllBytes(fixture.Storage.GetCredentialsFilePath()));
 
-        controller.HttpContext.Items["Session"] = new UserSession
-        { Id = fixture.Other.SessionId!.Value, AccountId = fixture.Other.AccountId, SessionType = SessionType.User };
+        controller.HttpContext.Items["Session"] = owner;
         Assert.IsType<CreatedResult>((await controller.SaveKeyAsync(new SaveApiKeyRequest { ApiKey = "changed" })).Result);
         Assert.Equal(1, clients.Calls);
         Assert.Equal("changed", fixture.Storage.GetAuthData().SteamApiKey);
@@ -164,7 +178,7 @@ public sealed class IntegrationOwnershipTests
         Assert.Null(fixture.Storage.GetAuthData().SteamApiKey);
         Assert.Equal("token", fixture.Storage.GetAuthData().RefreshToken);
         var writes = fixture.Storage.Writes;
-        await controller.GetStatusAsync(forceRefresh: true);
+        await controller.RefreshStatusAsync();
         Assert.Equal(writes, fixture.Storage.Writes);
     }
     [Fact]

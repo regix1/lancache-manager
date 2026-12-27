@@ -36,6 +36,7 @@ interface AccessSetupRequest {
     /** Absent when an environment variable sets it. */
     clientId?: string;
     clientSecret?: string;
+    /** Left out, the server keeps the stored name. */
     displayName?: string;
     tenant?: string;
     authority?: string;
@@ -88,7 +89,10 @@ export interface AuthStatusResponse {
   ownerPasswordEnabled: boolean;
   /** Every tested connection, dormant ones included. Filter with signInServices() before showing. */
   loginServices: LoginService[];
-  /** Services environment variables set but left incomplete; sent like `environmentFields`. */
+  /**
+   * Services that lack a setting they need. Those environment variables set are sent like
+   * `environmentFields`, those only stored to whoever may set sign-in up.
+   */
   incompleteLoginServices: LoginService[];
   /** Ids from loginServices the stored owner may reauthenticate through. */
   ownerLoginServices: string[];

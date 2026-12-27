@@ -8,8 +8,8 @@ namespace LancacheManager.Security;
 /// Clears every session on a start that finds no account. An installation upgraded from a version
 /// with no accounts still has live sessions in UserSessions, and their cookies keep working; the
 /// people holding them would carry on as administrators while the installation is waiting for its
-/// first account to be created. Nothing is deleted besides the sessions, because an installation
-/// with no accounts has nothing else to remove.
+/// first account to be created. Besides the sessions only game logins go: on every start, those of an
+/// account that no longer exists.
 ///
 /// The condition is the account count alone, so it keeps holding rather than firing once: while no
 /// account exists the installation is unclaimed, and no session should outlive a restart into that
@@ -45,6 +45,18 @@ public class FirstAdminSessionResetService : IHostedService
         // Program.cs's startup session clear (its startupScope) resolves it the same way for the same reason.
         using var scope = _scopeFactory.CreateScope();
         var sessionService = scope.ServiceProvider.GetRequiredService<SessionService>();
+
+        // The services that use the game logins start after this one. A failure must not stop the app from starting; the
+        // next start tries again.
+        try
+        {
+            await scope.ServiceProvider.GetRequiredService<AccessService>()
+                .ClearMissingAccountLoginsAsync(scope.ServiceProvider, cancellationToken);
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            _logger.LogError(ex, "Game logins of deleted accounts were not all cleared at the start");
+        }
 
         if (!sessionService.IsAuthenticationEnabled())
         {

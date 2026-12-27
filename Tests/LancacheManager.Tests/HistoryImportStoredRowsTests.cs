@@ -259,7 +259,7 @@ public sealed class HistoryImportStoredRowsTests
         return Assert.IsType<MigrationImportResponse>(Assert.IsType<OkObjectResult>(answer).Value);
     }
 
-    private static DataMigrationController CreateController(
+    internal static DataMigrationController CreateController(
         TestDatabase target,
         ISignalRNotificationService notifications,
         UnifiedOperationTracker tracker,
@@ -277,7 +277,8 @@ public sealed class HistoryImportStoredRowsTests
             checker,
             null!)
         {
-            BatchCommitted = batchCommitted
+            BatchCommitted = batchCommitted,
+            ControllerContext = StateTestMethods.RequestWithSignInOff()
         };
     }
 }

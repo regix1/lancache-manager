@@ -238,7 +238,7 @@ public sealed class AccountPasswordTests
     /// account. The shared admin-client helper makes an account of its own each time it is called and
     /// cannot be asked for a second session on the first one.
     /// </summary>
-    private static async Task<HttpClient> SignedInClientAsync(
+    internal static async Task<HttpClient> SignedInClientAsync(
         EndpointAuthorizationHost host,
         string username,
         string password)

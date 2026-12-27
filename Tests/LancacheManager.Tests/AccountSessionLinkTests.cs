@@ -1,5 +1,7 @@
+using System.Reflection;
 using LancacheManager.Infrastructure.Data;
 using LancacheManager.Infrastructure.Services;
+using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
 using LancacheManager.Models;
 using LancacheManager.Security;
@@ -297,7 +299,7 @@ public sealed class AccountSessionLinkTests : IDisposable
             _apiKeyService,
             NullLogger<SessionService>.Instance,
             stateService!,
-            signalR: null!,
+            DispatchProxy.Create<ISignalRNotificationService, NullReturningProxy>(),
             _configuration,
             connectionTrackingService: connectionTrackingService);
 

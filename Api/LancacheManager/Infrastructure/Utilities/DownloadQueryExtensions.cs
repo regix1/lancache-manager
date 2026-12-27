@@ -150,11 +150,12 @@ public static class DownloadQueryExtensions
         IEnumerable<long> downloadIds,
         string datasource)
     {
+        string storedDatasource = LogEntryRecord.StoredDatasource(datasource);
         return entries.Where(entry => !allEntries.Any(other =>
             other.Url == entry.Url
             && other.DownloadId != null
             && !downloadIds.Contains(other.DownloadId.Value)
-            && other.Datasource.ToLower() == datasource
+            && other.Datasource.ToLower() == storedDatasource
             // Service names are stored lowercase, so both sides compare as stored.
             && other.Download!.Service == entry.Download!.Service));
     }

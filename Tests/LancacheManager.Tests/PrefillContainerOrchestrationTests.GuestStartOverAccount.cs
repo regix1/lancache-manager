@@ -130,7 +130,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         var controller = ActivatorUtilities.CreateInstance<AuthController>(app);
         controller.ControllerContext = new ControllerContext { HttpContext = secondTab };
 
-        var started = await controller.StartGuestAsync();
+        ActionResult<LoginResponse> started = await controller.StartGuestAsync(AccountLoginTests.NewGuestBanCookie(contexts));
 
         var body = Assert.IsType<LoginResponse>(Assert.IsType<OkObjectResult>(started.Result).Value);
         Assert.Equal(SessionType.Guest, body.SessionType);

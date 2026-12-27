@@ -76,7 +76,7 @@ public sealed class GameImagesControllerCacheContractTests
         Assert.Equal(GameImagesController.CacheGeneration, body.CacheGeneration);
 
         releasePass.Set();
-        await WaitForPassesToFinishAsync(tracker);
+        await GameImageFetchFollowUpPassTests.WaitForPassesToFinishAsync(tracker);
     }
 
     [Fact]
@@ -163,7 +163,7 @@ public sealed class GameImagesControllerCacheContractTests
         Assert.Equal("Game Image Fetch", queue.DisplayName);
         Assert.Equal(RunTrigger.Manual, Assert.IsType<RunNotice>(queue.Notice).Trigger);
         Assert.False(passStarted.IsSet);
-        await WaitForPassesToFinishAsync(tracker);
+        await GameImageFetchFollowUpPassTests.WaitForPassesToFinishAsync(tracker);
     }
 
     /// <summary>
@@ -203,6 +203,9 @@ public sealed class GameImagesControllerCacheContractTests
         // start beside it.
         Assert.Equal(OperationType.GameImageFetch, queue.GatedType);
         Assert.Equal(ConflictScope.Bulk(), queue.GatedScope);
+
+        // A pass that is still ending would take the next test's request.
+        await GameImageFetchFollowUpPassTests.WaitForPassesToFinishAsync(tracker);
     }
 
     /// <summary>
@@ -262,6 +265,9 @@ public sealed class GameImagesControllerCacheContractTests
 
         passes.ReleaseFirstPass();
         Assert.True(passes.WaitForSecondPass(), "the deleted rows were left with nothing to refill them");
+
+        // A pass that is still ending would take the next test's request.
+        await GameImageFetchFollowUpPassTests.WaitForPassesToFinishAsync(tracker);
     }
 
     [Fact]
@@ -401,6 +407,10 @@ public sealed class GameImagesControllerCacheContractTests
         context.GameImages.AddRange(
             new GameImage { AppId = "wow", Service = "epicgames", ImageData = ArtBytes, FetchedAtUtc = epicStoredAtUtc },
             new GameImage { AppId = "pro2x", Service = "epicgames", ImageData = ArtBytes, FetchedAtUtc = epicStoredAtUtc });
+        // An Epic picture is listed only for a game that was downloaded here.
+        context.Downloads.AddRange(
+            new Download { Service = "epicgames", ClientIp = "10.0.0.1", EpicAppId = "wow" },
+            new Download { Service = "epicgames", ClientIp = "10.0.0.2", EpicAppId = "pro2x" });
         await context.SaveChangesAsync();
         var controller = EmbeddedBannerVersionTests.CreateController(context);
 
@@ -704,16 +714,6 @@ public sealed class GameImagesControllerCacheContractTests
         new ProcessManager(NullLogger<ProcessManager>.Instance),
         NullLogger<UnifiedOperationTracker>.Instance);
 
-    private static async Task WaitForPassesToFinishAsync(UnifiedOperationTracker tracker)
-    {
-        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
-        while (tracker.GetActiveOperations(OperationType.GameImageFetch).Any())
-        {
-            Assert.True(DateTime.UtcNow < deadline, "a fetch pass never finished");
-            await Task.Delay(10);
-        }
-    }
-
     /// <summary>
     /// Stands in for the fetch service's root provider and counts the passes that reach the point of
     /// opening their scope. The first one is held there until the test lets it go, so "a fetch pass
@@ -737,6 +737,7 @@ public sealed class GameImagesControllerCacheContractTests
 
         public IServiceScope CreateScope()
         {
+            GameImageFetchFollowUpPassTests.MarkLastLineAhead();
             switch (Interlocked.Increment(ref _passes))
             {
                 case 1:
@@ -783,7 +784,11 @@ public sealed class GameImagesControllerCacheContractTests
         /// <summary>The first service the pass asks for inside its scope, so a test can name it.</summary>
         public Type? FirstResolved { get; private set; }
 
-        public IServiceScope CreateScope() => this;
+        public IServiceScope CreateScope()
+        {
+            GameImageFetchFollowUpPassTests.MarkLastLineAhead();
+            return this;
+        }
 
         public void Dispose()
         {

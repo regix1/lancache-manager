@@ -308,8 +308,8 @@ public sealed class AccountManagementTests : IDisposable
     }
 
     /// <summary>
-    /// A direct-controller accountless compatibility call creates an ordinary row. Live authenticated
-    /// routes still require a real session.
+    /// With sign-in on, an admin session without an account is the one everybody shared before the switch. The app
+    /// refuses it at each request, so a create that began before the switch leaves no account.
     /// </summary>
     [Fact]
     public async Task WithAuthenticationEnabledACallerWithNoAccountCannotCreateAnAdministrator()
@@ -320,13 +320,11 @@ public sealed class AccountManagementTests : IDisposable
 
         var controller = NewController(database.Factory, session);
 
-        var administrator = await controller.CreateAccountAsync(NewAccountRequest("minted-with-a-key"));
-        Assert.Equal(StatusCodes.Status201Created, StatusOf(administrator));
-        Assert.Equal(SessionType.User, AccountOf(administrator).Role);
+        ActionResult<AccountResponse> created = await controller.CreateAccountAsync(NewAccountRequest("minted-with-a-key"));
 
-        var reader = await controller.CreateAccountAsync(NewAccountRequest("reader-with-a-key"));
-        Assert.Equal(StatusCodes.Status201Created, StatusOf(reader));
-        Assert.Equal(SessionType.User, AccountOf(reader).Role);
+        Assert.IsType<ChallengeResult>(created.Result);
+        await using AppDbContext context = database.Factory.CreateDbContext();
+        Assert.Equal(["owner"], await context.UserAccounts.Select(account => account.Username).ToListAsync());
     }
 
     /// <summary>
@@ -413,10 +411,16 @@ public sealed class AccountManagementTests : IDisposable
         Assert.Equal(SessionType.User, unchanged.Role);
         Assert.False(unchanged.IsDisabled);
 
-        // Renaming and setting a password on your own account are what the two refusals must leave
-        // open: neither signs the caller out, and both are how a person maintains their own account.
-        var renamed = await controller.EditAccountAsync(
+        // Renaming your own account stays open: it does not sign the caller out. A new password is
+        // refused here, because this request does not ask for the current one.
+        ActionResult<AccountResponse> withPassword = await controller.EditAccountAsync(
             caller.Id, new EditAccountRequest { Username = "renamed-itself", Password = NewPassword });
+        Assert.Equal(StatusCodes.Status403Forbidden, StatusOf(withPassword));
+        Assert.Equal(AccountRefusalResponse.OwnPassword, StageKeyOf(withPassword.Result));
+        Assert.Equal("second-admin", (await ReadAccountAsync(database, caller.Id)).Username);
+
+        ActionResult<AccountResponse> renamed = await controller.EditAccountAsync(
+            caller.Id, new EditAccountRequest { Username = "renamed-itself" });
         Assert.Equal(StatusCodes.Status200OK, StatusOf(renamed));
         Assert.Equal("renamed-itself", (await ReadAccountAsync(database, caller.Id)).Username);
 
@@ -1070,7 +1074,7 @@ public sealed class AccountManagementTests : IDisposable
                 new ApiKeyService(NullLogger<ApiKeyService>.Instance, configuration, pathResolver: null!),
                 NullLogger<SessionService>.Instance,
                 stateService: null!,
-                signalR: null!,
+                signalR: DispatchProxy.Create<ISignalRNotificationService, NullReturningProxy>(),
                 configuration))
             .AddSingleton(auditService ?? new IdentityAuditService(factory, NullLogger<IdentityAuditService>.Instance))
             .AddSingleton(lockout ?? new AccountLockout(NullLogger<AccountLockout>.Instance))

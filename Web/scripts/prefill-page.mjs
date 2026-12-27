@@ -5,6 +5,7 @@ import {
   compileToUrl,
   compileTree,
   fakeHub,
+  hubConnectionUrl,
   moduleUrl,
   server,
   settle,
@@ -358,6 +359,7 @@ const aliases = {
     export const LogLevel = { Information: 2 };
   `),
   '@/i18n': moduleUrl('export default { t: (key) => key };'),
+  '@services/hubConnection': hubConnectionUrl,
   // The run list goes through `fetch`; a test that ends or cancels a run gives the server it mounts on
   // `endRun` or `cancelRun`.
   '@services/api.service': moduleUrl(`

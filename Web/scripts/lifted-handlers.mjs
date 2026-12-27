@@ -285,7 +285,7 @@ export const openForm = ({ mode = 'password', switchMode, storePassword, status 
           if (server.password !== null)
             throw new ApiError({
               error:
-                'Local credentials are already set; to change the password, run ./data/scripts/reset-main-admin-password.sh on the host'
+                'Local credentials are already set; to change the password, restart the container and run docker exec -it lancache-manager /scripts/reset-main-admin-password.sh on the host'
             });
           server.password = password;
         },

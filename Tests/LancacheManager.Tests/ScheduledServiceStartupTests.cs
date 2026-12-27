@@ -128,6 +128,7 @@ public class ScheduledServiceStartupTests
             .GetField("_executionLock", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
         Assert.True(SpinWait.SpinUntil(
             () => operation.Status.IsTerminal() && executionLock.CurrentCount == 1, TimeSpan.FromSeconds(10)));
+        await GameImageFetchFollowUpPassTests.WaitForPassesToFinishAsync(tracker);
     }
 
     [Theory]
@@ -302,7 +303,7 @@ public class ScheduledServiceStartupTests
         var tracker = CreateRealTracker();
         return new ServiceCollection()
             .AddScoped(_ => new AppDbContext(options))
-            .AddSingleton(CreateDefaultProxy<IHttpClientFactory>())
+            .AddSingleton<IHttpClientFactory>(new SingleHandlerHttpClients(new HttpClientHandler()))
             .AddSingleton<IOperationWaitlist>(new OperationWaitlistService(
                 tracker,
                 OperationConflictTestServices.Create(tracker, NullLogger<OperationConflictChecker>.Instance),

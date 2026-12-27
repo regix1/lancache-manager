@@ -1,3 +1,4 @@
+using System.Reflection;
 using LancacheManager.Controllers;
 using LancacheManager.Core.Services;
 using LancacheManager.Hubs;
@@ -114,13 +115,18 @@ public sealed class CacheMountStallBoundsAndClearFailureKeyTests
             harness.Gate,
             new ServiceCollection().BuildServiceProvider());
 
-        TaskCompletionSource<bool> mount = await StalledCacheMountReasonTests.StallAsync(cachePath);
+        var mount = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        // The record a read leaves once it ran past its limit, made without waiting that limit out: what is tested
+        // here begins after it.
+        typeof(LogMount).GetMethod("RecordUnanswered", BindingFlags.NonPublic | BindingFlags.Static)!
+            .Invoke(null, [cachePath, mount.Task, Environment.TickCount64, true]);
         try
         {
             IActionResult serviceStart = await harness.Controller.ClearServiceCacheAsync(
                 "riot", CacheRemovalScope.CacheFiles);
             Guid serviceOpId = Assert.IsType<CacheOperationResponse>(Assert.IsType<AcceptedResult>(serviceStart).Value).OperationId!.Value;
-            await harness.WaitForEndAsync(serviceOpId);
+            // The ending event goes out after the tracker shows the run as ended, so the event itself is waited for.
+            await harness.Notifications.WhenEventAsync(SignalREvents.ServiceRemovalComplete).WaitAsync(AnswerWindow);
 
             ServiceRemovalProgress serviceProgress = Assert.Single(
                 harness.Notifications.PayloadsFor<ServiceRemovalProgress>(SignalREvents.ServiceRemovalProgress),
@@ -136,7 +142,7 @@ public sealed class CacheMountStallBoundsAndClearFailureKeyTests
             IActionResult gameStart = await games.RemoveNamedGameFromCacheAsync(
                 "riot", "Valorant", CacheRemovalScope.CacheFiles, "valorant");
             Guid gameOpId = Assert.IsType<GameRemovalStartResponse>(Assert.IsType<AcceptedResult>(gameStart).Value).OperationId;
-            await harness.WaitForEndAsync(gameOpId);
+            await harness.Notifications.WhenEventAsync(SignalREvents.GameRemovalComplete).WaitAsync(AnswerWindow);
 
             GameRemovalProgress gameProgress = Assert.Single(
                 harness.Notifications.PayloadsFor<GameRemovalProgress>(SignalREvents.GameRemovalProgress),

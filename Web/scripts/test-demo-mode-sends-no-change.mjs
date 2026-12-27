@@ -197,8 +197,12 @@ test('with Demo Mode on, no request that changes something leaves the page, and 
       `the scan found no ${family} to judge`
     );
   const requests = Object.values(families).flat();
-  // Only its forced form starts a scan.
-  requests.push({ name: 'getCacheSize', stays: true, send: () => ApiService.getCacheSize() });
+  // Only its forced form, a POST, starts a scan.
+  requests.push({
+    name: 'getCacheSize, plain',
+    stays: true,
+    send: () => ApiService.getCacheSize()
+  });
   const unsent = async () => {
     const names = [];
     for (const { name, send } of requests) if (!(await sends(t, send))) names.push(name);

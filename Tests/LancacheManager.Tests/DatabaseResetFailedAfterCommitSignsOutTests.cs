@@ -60,9 +60,10 @@ public sealed class DatabaseResetFailedAfterCommitSignsOutTests
 
         var wrong = new List<string>();
         if (!sent.Invocations.Any(call =>
-                call.Method == nameof(ISignalRNotificationService.NotifyAllAsync)
-                && Equals(call.Args[0], SignalREvents.UserSessionsCleared)))
-            wrong.Add("no window was sent UserSessionsCleared, so the guest's window stays drawn signed in on a deleted session");
+                call.Method == nameof(ISignalRNotificationService.NotifyGroupAsync)
+                && Equals(call.Args[0], DownloadHub.SessionGroup(sessionId))
+                && Equals(call.Args[1], SignalREvents.UserSessionsCleared)))
+            wrong.Add("the guest's window was not sent UserSessionsCleared, so the guest's window stays drawn signed in on a deleted session");
         if (!closed.Task.IsCompleted)
             wrong.Add("the guest's live connection is still open");
         Assert.True(

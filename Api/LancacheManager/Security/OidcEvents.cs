@@ -62,6 +62,8 @@ public sealed class OidcEvents : OpenIdConnectEvents
 
         var issuer = context.SecurityToken.Issuer;
         var subject = Subject(settings, context.Principal, issuer);
+        // Before the list is asked: it can be out of force until a sign-in shows that the service is the same.
+        _accessService.SaveProvenAddress(loginId, settings.Authority, issuer);
         if (string.IsNullOrWhiteSpace(issuer)
             || string.IsNullOrWhiteSpace(subject)
             || !_accessService.IdentityAllowed(loginId, revision, setup, ownerOnly, issuer, subject))
@@ -116,7 +118,7 @@ public sealed class OidcEvents : OpenIdConnectEvents
             ? await _signInService.EnterSetupAsync(httpContext.RequestAborted)
             : null;
         var settings = _accessService.GetLoginSettings(loginId, setup);
-        if (settings is null || settings.Revision != revision)
+        if (settings is null || settings.Revision != revision || !_signInService.ShownKeyIsCurrent(properties))
         {
             return FailureLocation("expired", setup || ownerOnly);
         }
@@ -143,11 +145,13 @@ public sealed class OidcEvents : OpenIdConnectEvents
                 ? null
                 : await _signInService.TryCreateSessionAsync(
                     settings,
-                    setup || IsOwner(settings, issuer, subject),
+                    setup || AccessService.IsOwner(settings, issuer, subject),
                     issuer,
                     subject,
                     httpContext,
-                    setupStartedWithSignInOff);
+                    setupStartedWithSignInOff,
+                    setup,
+                    ExternalSignInService.ShownKeyHash(properties));
         }
         catch (ValidationException ex)
         {
@@ -177,7 +181,8 @@ public sealed class OidcEvents : OpenIdConnectEvents
             {
                 promoted = await _signInService.CompleteSetupAsync(
                     signIn,
-                    () => _accessService.PromotePendingLogin(loginId, revision, issuer, subject, signIn?.AccountId));
+                    () => _signInService.ShownKeyIsCurrent(properties)
+                        && _accessService.PromotePendingLogin(loginId, revision, issuer, subject, signIn?.AccountId));
             }
             catch (ServiceUnavailableException ex)
             {
@@ -248,10 +253,6 @@ public sealed class OidcEvents : OpenIdConnectEvents
         context.Response.Redirect(FailureLocation(code, returnToSetup));
         return Task.CompletedTask;
     }
-
-    private static bool IsOwner(OidcSettings settings, string issuer, string subject)
-        => AccessService.SameIssuer(settings.OwnerIssuer, issuer)
-            && string.Equals(settings.OwnerSubject, subject, StringComparison.Ordinal);
 
     private static string? Subject(OidcSettings settings, ClaimsPrincipal? principal, string issuer)
     {

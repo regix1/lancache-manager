@@ -572,9 +572,10 @@ public sealed class ResolverUnmatchedScanTests
     internal static EpicMappingService NewEpicService(
         DbContextOptions<AppDbContext> options,
         ILogger<EpicMappingService> logger,
-        IUnifiedOperationTracker? tracker = null)
+        IUnifiedOperationTracker? tracker = null,
+        ISignalRNotificationService? notifications = null)
     {
-        var notifications = DispatchProxy.Create<ISignalRNotificationService, NullReturningProxy>();
+        notifications ??= DispatchProxy.Create<ISignalRNotificationService, NullReturningProxy>();
         var scopes = DispatchProxy.Create<IServiceScopeFactory, NullReturningProxy>();
         var state = DispatchProxy.Create<IStateService, NullReturningProxy>();
         return new EpicMappingService(

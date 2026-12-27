@@ -48,11 +48,13 @@ const localLayout = (curlBody) => {
   return { root, script, bin };
 };
 
-test('the container installs the recovery script in the persistent data folder', () => {
+test('the recovery script runs from the image and the start removes the copy in the data folder', () => {
   assert.match(dockerfile, /COPY scripts\/ \/scripts\//);
-  assert.match(entrypoint, /\/scripts\/reset-main-admin-password\.sh/);
-  assert.match(entrypoint, /\/data\/scripts\/reset-main-admin-password\.sh/);
-  assert.match(entrypoint, /install -D -m 0755/);
+  assert.match(
+    entrypoint,
+    /\[ -L \/data\/scripts \] \|\| rm -f \/data\/scripts\/reset-main-admin-password\.sh/
+  );
+  assert.doesNotMatch(entrypoint, /\b(install|cp|mv|chown)\b[^\n]*\/data\/scripts/);
 });
 
 test('the host-side script restarts and enters the selected container', () => {
@@ -72,7 +74,7 @@ test('the host-side script restarts and enters the selected container', () => {
     assert.deepEqual(readFileSync(log, 'utf8').trim().split('\n'), [
       'inspect custom-lcm',
       'restart custom-lcm',
-      'exec -it custom-lcm /data/scripts/reset-main-admin-password.sh --inside-container'
+      'exec -it custom-lcm /scripts/reset-main-admin-password.sh --inside-container'
     ]);
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -97,7 +99,7 @@ test('the host-side script forwards the username and pipes the password in', () 
     assert.deepEqual(readFileSync(log, 'utf8').trim().split('\n'), [
       'inspect custom-lcm',
       'restart custom-lcm',
-      'exec -i custom-lcm /data/scripts/reset-main-admin-password.sh --inside-container --username owner --password-stdin'
+      'exec -i custom-lcm /scripts/reset-main-admin-password.sh --inside-container --username owner --password-stdin'
     ]);
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -182,17 +184,22 @@ test('local recovery takes the username in the command and the password on stdin
 
 test('both guides send omitted credentials to the browser', () => {
   for (const guide of [englishGuide, chineseGuide]) {
-    assert.match(guide, /\.\/data\/scripts\/reset-main-admin-password\.sh/);
-    assert.match(guide, /--username/);
-    assert.match(guide, /--password-stdin/);
-    assert.match(guide, /--container my-lancache-manager --username admin --password-stdin/);
+    assert.match(guide, /docker restart lancache-manager/);
+    assert.match(
+      guide,
+      /docker exec -it lancache-manager \/scripts\/reset-main-admin-password\.sh/
+    );
+    assert.match(
+      guide,
+      /docker exec -i my-lancache-manager \/scripts\/reset-main-admin-password\.sh --username admin --password-stdin/
+    );
     assert.match(
       guide,
       /--local --url http:\/\/127\.0\.0\.1:8080 --username admin --password-stdin/
     );
     assert.match(
       guide,
-      /docker exec -i lancache-manager \/data\/scripts\/reset-main-admin-password\.sh --username admin --password-stdin/
+      /docker exec -i lancache-manager \/scripts\/reset-main-admin-password\.sh --username admin --password-stdin/
     );
     assert.doesNotMatch(guide, /--password(?!-stdin)/);
     assert.doesNotMatch(guide, /LCM_API_KEY|LCM_USERNAME|LCM_PASSWORD/);

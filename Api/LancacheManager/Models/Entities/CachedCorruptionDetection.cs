@@ -22,7 +22,7 @@ public class CachedCorruptionDetection
     public string ServiceName { get; set; } = string.Empty;
 
     /// <summary>The datasource whose log/cache roots own the candidate paths.</summary>
-    [MaxLength(100)]
+    [MaxLength(LogEntryRecord.DatasourceMaxLength)]
     public string DatasourceName { get; set; } = "default";
 
     /// <summary>

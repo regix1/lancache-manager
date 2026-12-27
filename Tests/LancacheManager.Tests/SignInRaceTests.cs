@@ -232,7 +232,8 @@ public sealed class SignInRaceTests : IDisposable
 
         var deleted = (await access.DeleteEveryAccountAsync(null, null, scene.App)).Deleted;
 
-        Assert.Equal(3, loads());
+        // Three attempts, and one more look for an account that was saved meanwhile.
+        Assert.Equal(4, loads());
         Assert.Equal(3, deleted);
         Assert.Empty((await scene.LeftoverAccountsAsync()).Usernames);
         Assert.Equal(

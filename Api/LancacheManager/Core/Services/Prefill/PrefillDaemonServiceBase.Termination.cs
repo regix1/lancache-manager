@@ -10,34 +10,37 @@ namespace LancacheManager.Core.Services;
 public abstract partial class PrefillDaemonServiceBase
 {
     /// <summary>
-    /// Checks every authenticated session against the username ban list and terminates the banned ones.
-    /// This is the STRONG (re-auth-proof) username ban, for platforms whose auth flow does not reveal a
-    /// username until AFTER authentication: OAuth (Epic) and device-code (Xbox) both learn the display
-    /// name from the daemon, so the ban cannot be applied at credential time. A session whose daemon
-    /// reports no stable display name is skipped and stays covered by the UserId ban enforced at
-    /// session-create (which works, but is evadable by re-authenticating).
+    /// Ends every running session of a banned person or a banned username and returns how many of them could
+    /// not be ended. A persistent container goes on, because it belongs to the administrator and not to the
+    /// person who is banned.
     ///
-    /// OPT-IN: the base deliberately never calls this. Steam rejects a banned user earlier, at credential
-    /// time, so invoking it from the base would bolt a second, later enforcement point onto a flow that
-    /// has already refused the login. Services that need post-auth enforcement call it themselves, from
-    /// <see cref="OnAuthenticatedAsync"/>.
+    /// Both ban routes call this after they stored the ban. Steam, Epic and Xbox also call it from
+    /// <see cref="OnAuthenticatedAsync"/>: Epic and Xbox learn the username only after the sign-in, and a Steam
+    /// username can be banned after it was typed and before the sign-in finished.
     /// </summary>
-    protected async Task KickBannedSessionsAsync()
+    internal async Task<int> KickBannedSessionsAsync()
     {
-        foreach (var session in _sessions.Values)
+        var stops = new List<Task>();
+        foreach (DaemonSession session in _sessions.Values.Where(PrefillSessionService.IsTerminatableByAdmin))
         {
-            if (session.AuthState != DaemonAuthState.Authenticated) continue;
-            if (string.IsNullOrEmpty(session.Username)) continue;
+            bool nameBanned = session.AuthState == DaemonAuthState.Authenticated
+                && !string.IsNullOrEmpty(session.Username)
+                && await _sessionService.IsUsernameBannedAsync(session.Username);
+            if (!nameBanned && !await _sessionService.IsUserIdBannedAsync(session.UserId, session.EarlierGuestSessionIds))
+                continue;
 
-            if (await _sessionService.IsUsernameBannedAsync(session.Username))
-            {
-                _logger.LogWarning(
-                    "Blocked banned {ServiceName} user after authentication. Terminating session {SessionId}",
-                    ServiceName, session.Id);
-
-                await TerminateSessionAsync(session.Id, "Banned by admin", true, reasonKey: BannedReasonKey);
-            }
+            _logger.LogWarning(
+                "Terminating {ServiceName} session {SessionId} of a banned user",
+                ServiceName, session.Id);
+            stops.Add(TerminateSessionAsync(session.Id, "Banned by admin", true, reasonKey: BannedReasonKey));
         }
+
+        try { await Task.WhenAll(stops); }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "{ServiceName} cleanup after a ban is incomplete; unfinished stages remain available for retry", ServiceName);
+        }
+        return stops.Count(stop => !stop.IsCompletedSuccessfully);
     }
 
     /// <summary>

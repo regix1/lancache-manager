@@ -42,10 +42,7 @@ public sealed class DownloadHubLifetimeManager : DefaultHubLifetimeManager<Downl
     public override async Task OnDisconnectedAsync(HubConnectionContext connection)
     {
         _connections.TryRemove(connection.ConnectionId, out _);
-        foreach (var members in _groups.Values)
-        {
-            members.TryRemove(connection.ConnectionId, out _);
-        }
+        LeaveGroups(connection.ConnectionId);
 
         await base.OnDisconnectedAsync(connection);
     }
@@ -60,13 +57,32 @@ public sealed class DownloadHubLifetimeManager : DefaultHubLifetimeManager<Downl
             return;
         }
 
-        var members = _groups.GetOrAdd(groupName, static _ => new ConcurrentDictionary<string, ConnectionQueue>());
-        members[connectionId] = entry;
+        lock (_groups)
+        {
+            var members = _groups.GetOrAdd(groupName, static _ => new ConcurrentDictionary<string, ConnectionQueue>());
+            members[connectionId] = entry;
+        }
 
         // The base class's rule: a disconnect that raced this add has already cleared the groups.
         if (entry.Connection.ConnectionAborted.IsCancellationRequested)
         {
-            members.TryRemove(connectionId, out _);
+            LeaveGroups(connectionId);
+        }
+    }
+
+    // Every session has a group of its own, so a group without a connection is dropped, as the base class does.
+    // The lock keeps an add from putting its connection into a group that is dropped at that moment.
+    private void LeaveGroups(string connectionId)
+    {
+        lock (_groups)
+        {
+            foreach ((string groupName, ConcurrentDictionary<string, ConnectionQueue> members) in _groups)
+            {
+                if (members.TryRemove(connectionId, out _) && members.IsEmpty)
+                {
+                    _groups.TryRemove(groupName, out _);
+                }
+            }
         }
     }
 

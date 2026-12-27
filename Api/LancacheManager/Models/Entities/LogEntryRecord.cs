@@ -7,6 +7,11 @@ namespace LancacheManager.Models;
 /// </summary>
 public class LogEntryRecord
 {
+    /// <summary>
+    /// The width of the datasource column, here and on the corruption results. The settings accept a longer name.
+    /// </summary>
+    public const int DatasourceMaxLength = 100;
+
     [Key]
     public long Id { get; set; }
 
@@ -49,7 +54,7 @@ public class LogEntryRecord
     /// The datasource this log entry belongs to (for multi-datasource support).
     /// Defaults to "default" for backward compatibility.
     /// </summary>
-    [MaxLength(100)]
+    [MaxLength(DatasourceMaxLength)]
     public string Datasource { get; set; } = "default";
 
     // Foreign key to associate with download session
@@ -58,4 +63,11 @@ public class LogEntryRecord
 
     // Index hints for performance
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+
+    /// <summary>
+    /// A datasource's name as the column holds it. Downloads and the settings keep the whole name, so it is cut
+    /// before it is compared with a stored one, or the two never match.
+    /// </summary>
+    public static string StoredDatasource(string name) =>
+        name.Length > DatasourceMaxLength ? name[..DatasourceMaxLength] : name;
 }

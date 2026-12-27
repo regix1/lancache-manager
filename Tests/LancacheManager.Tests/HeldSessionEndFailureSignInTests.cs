@@ -46,7 +46,8 @@ public sealed class HeldSessionEndFailureSignInTests : IDisposable
                 new AccountCredentialsRequest { Username = "owner", Password = NewPassword, ApiKey = door.ApiKeys.GetApiKey() },
                 door.Sessions,
                 new AccountLockout(NullLogger<AccountLockout>.Instance))).Result!),
-            ("guest start", async door => (await door.Auth.StartGuestAsync()).Result!)
+            ("guest start", async door => (await door.Auth.StartGuestAsync(
+                AccountLoginTests.NewGuestBanCookie(door.Contexts))).Result!)
         };
         Assert.NotEmpty(doors);
 
@@ -193,7 +194,7 @@ public sealed class HeldSessionEndFailureSignInTests : IDisposable
             ControllerContext = controllerContext
         };
 
-        return new SignInDoor(auth, setup, sessions, apiKeys, request);
+        return new SignInDoor(auth, setup, sessions, apiKeys, request, contexts);
     }
 
     private sealed record SignInDoor(
@@ -201,7 +202,8 @@ public sealed class HeldSessionEndFailureSignInTests : IDisposable
         AccountSetupController Setup,
         SessionService Sessions,
         ApiKeyService ApiKeys,
-        DefaultHttpContext Request);
+        DefaultHttpContext Request,
+        IDbContextFactory<AppDbContext> Contexts);
 
     public void Dispose()
     {

@@ -111,7 +111,7 @@ public sealed class GitHubEvents : OAuthEvents
             ? await _signInService.EnterSetupAsync(context.HttpContext.RequestAborted)
             : null;
         var settings = _accessService.GetLoginSettings(loginId, setup);
-        if (settings is null || settings.Revision != revision)
+        if (settings is null || settings.Revision != revision || !_signInService.ShownKeyIsCurrent(properties))
         {
             OidcEvents.RedirectFailure(context, "expired", setup || ownerOnly);
             return;
@@ -140,11 +140,13 @@ public sealed class GitHubEvents : OAuthEvents
                 ? null
                 : await _signInService.TryCreateSessionAsync(
                     settings,
-                    setup || IsOwner(settings, subject),
+                    setup || AccessService.IsOwner(settings, Issuer, subject),
                     Issuer,
                     subject,
                     context.HttpContext,
-                    setupStartedWithSignInOff);
+                    setupStartedWithSignInOff,
+                    setup,
+                    ExternalSignInService.ShownKeyHash(properties));
         }
         catch (ValidationException ex)
         {
@@ -177,7 +179,8 @@ public sealed class GitHubEvents : OAuthEvents
             {
                 promoted = await _signInService.CompleteSetupAsync(
                     signIn,
-                    () => _accessService.PromotePendingLogin(loginId, revision, Issuer, subject, signIn?.AccountId));
+                    () => _signInService.ShownKeyIsCurrent(properties)
+                        && _accessService.PromotePendingLogin(loginId, revision, Issuer, subject, signIn?.AccountId));
             }
             catch (ServiceUnavailableException ex)
             {
@@ -259,10 +262,6 @@ public sealed class GitHubEvents : OAuthEvents
         context.Response.Redirect(OidcEvents.FailureLocation(code, returnToSetup));
         return Task.CompletedTask;
     }
-
-    private static bool IsOwner(OidcSettings settings, string subject)
-        => string.Equals(settings.OwnerIssuer, Issuer, StringComparison.Ordinal)
-            && string.Equals(settings.OwnerSubject, subject, StringComparison.Ordinal);
 
     private static bool TryReadTransaction(
         AuthenticationProperties properties,

@@ -148,59 +148,22 @@ public class CacheController : ControllerBase
     }
 
     /// <summary>
-    /// Reads the cached cache size, or asks the operation queue for a rescan when force is true.
+    /// Reads the cached cache size.
     /// </summary>
     /// <remarks>
-    /// An ordinary read never triggers the scan itself: it returns the last persisted result, a
-    /// stale one if a scan is not currently running, or an explicit unavailable state if neither
-    /// exists yet.
+    /// Never starts a scan: it returns the last persisted result, a stale one if a scan is not
+    /// currently running, or an explicit unavailable state if neither exists yet.
+    /// <see cref="StartCacheSizeScanAsync"/> starts one.
     /// </remarks>
-    /// <param name="force">Asks the operation queue for a full rescan instead of reading the cached result.</param>
     [Authorize(Policy = "AccountHolder")]
     [HttpGet("size")]
     [Authorize]
     [ProducesResponseType(typeof(CacheSizeResponse), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(CacheSizeUnavailableResponse), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(CacheSizeScanningResponse), StatusCodes.Status202Accepted)]
-    [ProducesResponseType(typeof(OperationStartResponse), StatusCodes.Status202Accepted)]
-    public async Task<IActionResult> GetCacheSizeAsync(
-        [FromQuery] bool force = false,
-        CancellationToken cancellationToken = default)
+    public async Task<IActionResult> GetCacheSizeAsync(CancellationToken cancellationToken = default)
     {
-        if (force)
-        {
-            // Only the explicit rescan is refused while a client download is writing. The
-            // ordinary read below must keep answering, because the Cache card calls it on
-            // mount and on every reconnect.
-            var downloadDenial = _cacheScanGate.CheckDownloadInProgress();
-            if (downloadDenial != null)
-            {
-                // Coded so the caller can render this as "try again later" rather than as a
-                // failure, which is what every other 400 on this route means.
-                return BadRequest(ApiResponse.DownloadInProgress(downloadDenial));
-            }
-
-            // An explicit full rescan is a heavy operation. Always enter through the queue gate,
-            // even when no conflict is visible yet: the gate closes the check/start race, starts
-            // immediately when eligible, and parks/deduplicates otherwise. The singleton service
-            // owns the promoted worker, so it outlives this HTTP request. The button is a person's
-            // run of the cache file scan schedule, so it draws in that schedule's mode.
-            var notice = new RunNotice(_cacheSizeScan.EffectiveNotificationMode, RunTrigger.Manual);
-            Task<Guid?> StartCacheSizeScanAsync() => _cacheService.StartCacheSizeScanInBackgroundAsync(notice: notice);
-
-            return Accepted(await _operationQueue.EnqueueAsync(
-                OperationType.CacheSizeScan,
-                ConflictScope.Bulk(),
-                "Cache File Scan",
-                StartCacheSizeScanAsync,
-                OperationRequestKey.Plain,
-                reportRefusal: false,
-                notice: notice,
-                target: null,
-                cancellationToken));
-        }
-
-        CacheSizeResponse? result = await _cacheService.GetCacheSizeAsync(force, onScanStarted: null, notice: null, cancellationToken);
+        CacheSizeResponse? result = await _cacheService.GetCacheSizeAsync(force: false, onScanStarted: null, notice: null, cancellationToken);
         if (result == null)
         {
             OperationInfo? activeScan = _operationTracker.GetActiveOperations(OperationType.CacheSizeScan).FirstOrDefault();
@@ -223,6 +186,45 @@ public class CacheController : ControllerBase
         }
 
         return Ok(result);
+    }
+
+    /// <summary>
+    /// Starts a full rescan of the cache size, or queues it behind the job it conflicts with.
+    /// </summary>
+    /// <remarks>
+    /// Refused while a client download is writing. <see cref="GetCacheSizeAsync"/> keeps answering
+    /// then, because the Cache card reads it on mount and on every reconnect.
+    /// </remarks>
+    [Authorize(Policy = "AccountHolder")]
+    [HttpPost("size/scan")]
+    [ProducesResponseType(typeof(OperationStartResponse), StatusCodes.Status202Accepted)]
+    public async Task<IActionResult> StartCacheSizeScanAsync()
+    {
+        string? downloadDenial = _cacheScanGate.CheckDownloadInProgress();
+        if (downloadDenial != null)
+        {
+            // Coded so the caller can render this as "try again later" rather than as a
+            // failure, which is what every other 400 on this route means.
+            return BadRequest(ApiResponse.DownloadInProgress(downloadDenial));
+        }
+
+        // An explicit full rescan is a heavy operation. Always enter through the queue gate,
+        // even when no conflict is visible yet: the gate closes the check/start race, starts
+        // immediately when eligible, and parks/deduplicates otherwise. The singleton service
+        // owns the promoted worker, so it outlives this HTTP request. The button is a person's
+        // run of the cache file scan schedule, so it draws in that schedule's mode.
+        var notice = new RunNotice(_cacheSizeScan.EffectiveNotificationMode, RunTrigger.Manual);
+
+        return Accepted(await _operationQueue.EnqueueAsync(
+            OperationType.CacheSizeScan,
+            ConflictScope.Bulk(),
+            "Cache File Scan",
+            () => _cacheService.StartCacheSizeScanInBackgroundAsync(notice: notice),
+            OperationRequestKey.Plain,
+            reportRefusal: false,
+            notice: notice,
+            target: null,
+            CancellationToken.None));
     }
 
     /// <summary>
@@ -586,7 +588,7 @@ public class CacheController : ControllerBase
     /// <summary>
     /// Loads validated, read-only evidence for one retained snapshot and service.
     /// </summary>
-    [Authorize(Policy = "AccountHolder")]
+    [Authorize(Policy = "AccountHolder", Roles = "admin")]
     [HttpGet("corruption/history/{scanId:guid}/services/{service}")]
     [ProducesResponseType(typeof(List<CorruptionCandidateResponse>), StatusCodes.Status200OK)]
     public async Task<IActionResult> GetCorruptionHistoryDetailsAsync(
@@ -847,7 +849,7 @@ public class CacheController : ControllerBase
     /// <remarks>
     /// Returns the exact stored candidates from the requested completed scan.
     /// </remarks>
-    [Authorize(Policy = "AccountHolder")]
+    [Authorize(Policy = "AccountHolder", Roles = "admin")]
     [HttpGet("services/{service}/corruption")]
     [ProducesResponseType(typeof(List<CorruptionCandidateResponse>), StatusCodes.Status200OK)]
     public async Task<IActionResult> GetCorruptionDetailsAsync(

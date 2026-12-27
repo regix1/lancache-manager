@@ -247,7 +247,7 @@ public sealed class CacheDashboardRefreshTests
             "GetRequiredService<IDashboardBatchService>().InvalidateAllCache()",
             StringComparison.Ordinal);
         var broadcastIndex = notificationSource.IndexOf(
-            "ClientsFor(eventName).SendAsync(eventName, data)",
+            "await SendToAudienceAsync(eventName, data)",
             StringComparison.Ordinal);
 
         Assert.Contains(
@@ -307,12 +307,18 @@ public sealed class CacheDashboardRefreshTests
             }
 
             // The dashboard's refetch, asked for as the event goes out: it is either served the cached entry or
-            // starts a build, which shows as the first database context being opened.
+            // starts a build, which shows as the first database context being opened. The event is sent twice, in
+            // full to account holders and shortened to guests; the guests' send starts no refetch of its own.
             using var refetch = new CancellationTokenSource();
             Task<DashboardBatchResponse>? request = null;
             bool? servedTheCachedEntry = null;
-            var hub = HubSending(async () =>
+            IHubContext<DownloadHub> hub = HubSending(async (target, _, _) =>
             {
+                if (target.Names.Contains(DownloadHub.GuestGroup))
+                {
+                    return;
+                }
+
                 request = batches.GetBatchAsync(RangeStart, RangeEnd, null, "UTC", false, includeClientNicknames: true, refetch.Token);
                 var first = await Task.WhenAny(request, contexts.FirstCreateStarted.Task)
                     .WaitAsync(TimeSpan.FromSeconds(10));
@@ -676,7 +682,7 @@ public sealed class CacheDashboardRefreshTests
             branch,
             StringComparison.Ordinal);
         var invalidation = source.IndexOf("InvalidateAllCache()", status, StringComparison.Ordinal);
-        var broadcast = source.IndexOf("ClientsFor(eventName).SendAsync(eventName, data)", StringComparison.Ordinal);
+        int broadcast = source.IndexOf("await SendToAudienceAsync(eventName, data)", StringComparison.Ordinal);
 
         Assert.True(branch >= 0 && status > branch);
         Assert.True(invalidation > status && invalidation < broadcast);
@@ -687,14 +693,14 @@ public sealed class CacheDashboardRefreshTests
     {
         var source = ReadSource("Infrastructure", "Services", "SignalRNotificationService.cs");
         var guestEvents = source.IndexOf("private static readonly HashSet<string> _guestEvents", StringComparison.Ordinal);
-        var guestEventsEnd = source.IndexOf("private IClientProxy ClientsFor", guestEvents, StringComparison.Ordinal);
+        int guestEventsEnd = source.IndexOf("private Task SendToAudienceAsync", guestEvents, StringComparison.Ordinal);
         var guestEvent = source.IndexOf("SignalREvents.DownloadHistoryMergeComplete", guestEvents, StringComparison.Ordinal);
         var branch = source.IndexOf(
             "eventName == SignalREvents.DownloadHistoryMergeComplete",
             guestEventsEnd,
             StringComparison.Ordinal);
         var invalidation = source.IndexOf("InvalidateAllCache()", branch, StringComparison.Ordinal);
-        var broadcast = source.IndexOf("ClientsFor(eventName).SendAsync(eventName, data)", StringComparison.Ordinal);
+        int broadcast = source.IndexOf("await SendToAudienceAsync(eventName, data)", StringComparison.Ordinal);
 
         Assert.True(guestEvent > guestEvents && guestEvent < guestEventsEnd);
         Assert.True(branch > guestEventsEnd && invalidation > branch && invalidation < broadcast);

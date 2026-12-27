@@ -1,3 +1,5 @@
+using Microsoft.Extensions.DependencyInjection;
+
 namespace LancacheManager.Tests;
 
 /// <summary>
@@ -49,6 +51,11 @@ public sealed class CredentialsFolderRefusedAtStartTests
 
     private static void StartAndStop(string root)
     {
-        using var host = new EndpointAuthorizationHost(temporaryRoot: root, keepTemporaryRoot: true);
+        var stops = new GameLoginOfADeletedAccountTests.StopsOfTheApp();
+        new EndpointAuthorizationHost(
+            temporaryRoot: root,
+            keepTemporaryRoot: true,
+            testServices: services => services.AddHostedService(_ => stops)).Dispose();
+        stops.WaitForBoth();
     }
 }

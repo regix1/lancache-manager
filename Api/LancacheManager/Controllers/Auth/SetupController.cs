@@ -82,9 +82,9 @@ public class SetupController : ControllerBase
     /// with nothing proved at all. AccountSetupController accepts no session at all for the first-admin
     /// endpoint, and shares the reason: a guest must not be able to claim the installation.
     ///
-    /// The account holder has to be an admin, too. A user-role account changes only itself, and these
-    /// two change the database every account runs on; UserRoleRefusalFilter cannot refuse it here
-    /// because these routes carry no AccountHolder policy.
+    /// The account holder has to be the main administrator, too. These two change the database every
+    /// account runs on, which nobody but the owner of the installation may do; UserRoleRefusalFilter
+    /// cannot refuse the role "user" here because these routes carry no AccountHolder policy.
     ///
     /// Returns null when the caller may proceed.
     /// </summary>
@@ -97,18 +97,27 @@ public class SetupController : ControllerBase
         }
 
         if (_accessService.IsAuthenticationEnabled()
-            && HttpContext.GetUserSession()?.SessionType.IsAccountHolder() == true)
+            && HttpContext.GetUserSession() is { } session
+            && session.SessionType.IsAccountHolder())
         {
-            if (await _antiforgery.IsRequestValidAsync(HttpContext))
+            if (!await _antiforgery.IsRequestValidAsync(HttpContext))
             {
-                return HttpContext.GetUserSession()?.SessionType == SessionType.User ? Forbid() : null;
+                return BadRequest(new ErrorResponse
+                {
+                    Error = AntiforgeryToken.MissingTokenMessage,
+                    StageKey = AntiforgeryToken.MissingTokenStageKey
+                });
             }
-
-            return BadRequest(new ErrorResponse
+            if (!await _accessService.IsMainAdminAsync(session))
             {
-                Error = AntiforgeryToken.MissingTokenMessage,
-                StageKey = AntiforgeryToken.MissingTokenStageKey
-            });
+                return Forbid();
+            }
+            // The request keeps the session it arrived with, and the owner can have ended it since. Its caller is
+            // answered like one without the key.
+            if (await HttpContext.RequestServices.GetRequiredService<SessionService>().GetLiveSessionAsync(session.Id) is not null)
+            {
+                return null;
+            }
         }
 
         // AuthenticationHelper.ValidateApiKey answers 429 only for the invalid-key throttle; 401 and
@@ -489,6 +498,13 @@ public class SetupController : ControllerBase
         await _credentialsWriteLock.WaitAsync();
         try
         {
+            // Asked again: the server the caller named answers in its own time, and the key can be replaced meanwhile.
+            denied = await RequireApiKeyAsync();
+            if (denied != null)
+            {
+                return denied;
+            }
+
             var directory = Path.GetDirectoryName(configPath);
             if (!string.IsNullOrEmpty(directory))
             {

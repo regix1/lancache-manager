@@ -34,8 +34,7 @@ const initialKind = (pendingLoginKind, loginServices, incompleteLoginServices = 
 /** `setByEnvironment`, run with the connected and incomplete service for the selected kind. */
 const setByEnvironment = (selectedConnected, incompleteService) =>
   bindLifted(liftConstArrow(accessSetup, 'setByEnvironment'), {
-    selectedConnected,
-    incompleteService
+    storedService: selectedConnected ?? incompleteService
   });
 
 const environmentOidc = {
@@ -110,8 +109,9 @@ test('the incomplete-environment warning shows only for an incomplete service', 
   );
   // The same check against a copy whose condition no longer reads the service must fail.
   const source = readFileSync(new URL(`../${accessSetup}`, import.meta.url), 'utf8');
-  const condition = 'selectedConnected === undefined && incompleteService !== undefined && (';
-  assert.ok(source.includes(condition));
+  const condition =
+    /selectedConnected === undefined &&\s+incompleteService !== undefined &&\s+incompleteService\.environmentFields\.length > 0 && \(/;
+  assert.match(source, condition);
   const unguarded = typescript.createSourceFile(
     accessSetup,
     source.replace(condition, 'false && ('),

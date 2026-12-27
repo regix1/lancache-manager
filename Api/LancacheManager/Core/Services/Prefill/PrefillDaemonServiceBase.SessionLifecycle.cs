@@ -595,8 +595,13 @@ public abstract partial class PrefillDaemonServiceBase
         DateTime? persistentExpiresAtOverrideUtc = null,
         bool involuntaryRecreate = false,
         DateTime? persistentLastLoginAtUtc = null,
+        IReadOnlyCollection<Guid>? earlierGuestSessionIds = null,
         CancellationToken cancellationToken = default)
     {
+        // Before a running session is handed back below, so a ban also closes the prefill that already runs.
+        if (!isPersistent)
+            await RefuseBannedAsync(userId, earlierGuestSessionIds ?? []);
+
         await ConnectDockerAsync(cancellationToken);
         await RunOwedDockerStartWorkAsync(cancellationToken);
         if (!_containerGateway.IsAvailable)
@@ -644,11 +649,16 @@ public abstract partial class PrefillDaemonServiceBase
                         () => CreateSessionCoreAsync(userId, ipAddress, userAgent, sessionType, isPersistent,
                             reuseExistingSession, persistentExpiresAtOverrideUtc, involuntaryRecreate, createCts.Token, guestStart: start),
                         createCts.Token);
+                    // Before the question, so a ban that is stored after it finds these ids on the running prefill.
+                    session.EarlierGuestSessionIds = earlierGuestSessionIds ?? [];
+                    await EndBannedStartAsync(session);
                     GuestGate.Check(start);
                     if (!IsSessionLive(session))
                         throw new ForbiddenException("This prefill session was stopped.") { StageKey = "errors.prefill.sessionStopped" };
                     GuestGate.CompleteCreate(start);
                     completed = true;
+                    // An admin may have extended the guest's right while the container started.
+                    await MoveGuestEndAsync(userId);
                     return session;
                 }
                 catch (Exception ex)
@@ -683,10 +693,12 @@ public abstract partial class PrefillDaemonServiceBase
                     start.Cancellation.Dispose();
                 }
             }
-            return await CreateTemporarySessionAsync(userId,
+            DaemonSession ownSession = await CreateTemporarySessionAsync(userId,
                 () => CreateSessionCoreAsync(userId, ipAddress, userAgent, sessionType, isPersistent, reuseExistingSession,
                     persistentExpiresAtOverrideUtc, involuntaryRecreate, cancellationToken),
                 cancellationToken);
+            await EndBannedStartAsync(ownSession);
+            return ownSession;
         }
 
         // Persistent starts are serialized per service (this instance) so two concurrent "Start
@@ -723,6 +735,70 @@ public abstract partial class PrefillDaemonServiceBase
         }
     }
 
+    // The username bans are enforced when the username is known; Battle.net and Riot have no username, so there
+    // this is the only check.
+    private async Task RefuseBannedAsync(Guid userId, IReadOnlyCollection<Guid> earlierGuestSessionIds)
+    {
+        if (await _sessionService.IsUserIdBannedAsync(userId, earlierGuestSessionIds))
+        {
+            _logger.LogWarning("Refusing to create {ServiceName} session for banned user {UserId}", ServiceName, userId);
+            throw new ForbiddenException("You are banned from using the prefill feature.")
+            {
+                StageKey = "errors.prefill.banned"
+            };
+        }
+    }
+
+    // A ban stored while the container started found no running session to end.
+    private async Task EndBannedStartAsync(DaemonSession session)
+    {
+        try { await RefuseBannedAsync(session.UserId, session.EarlierGuestSessionIds); }
+        catch (ForbiddenException)
+        {
+            await TerminateSessionAsync(session.Id, "Banned by admin", force: true, reasonKey: BannedReasonKey);
+            throw;
+        }
+    }
+
+    // A guest's prefill ends with the first of three times: the full duration, the guest's right for this service,
+    // and the guest's session. A guest without the right has no time left.
+    private DateTime GuestEnd(DateTime limitAtUtc, UserSession? guest)
+    {
+        if (guest is null || Security.SessionService.GetPrefillExpiresAt(guest, Platform) is not { } rightEndsAtUtc)
+            return DateTime.UtcNow;
+        return new[] { limitAtUtc, rightEndsAtUtc, guest.ExpiresAtUtc }.Min();
+    }
+
+    /// <summary>
+    /// Sets the end of a guest's running prefill again after the guest's right for this service changed. A failure
+    /// leaves the end the prefill had.
+    /// </summary>
+    internal async Task MoveGuestEndAsync(Guid guestId)
+    {
+        await _guestEndGate.WaitAsync();
+        try
+        {
+            DaemonSession? session = _sessions.Values.FirstOrDefault(s => s.UserId == guestId && s.GuestLimitAtUtc != null);
+            if (session?.GuestLimitAtUtc is not { } limitAtUtc)
+                return;
+
+            DateTime endsAtUtc = GuestEnd(limitAtUtc, await _sessionService.GetGuestSessionAsync(guestId));
+            if (endsAtUtc == session.ExpiresAt)
+                return;
+
+            session.ExpiresAt = endsAtUtc;
+            await SaveLoginStateAsync(session);
+            await NotifyHubAsync(session, EventSessionUpdated, DaemonSessionDto.FromSession(session));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not move the end of the {ServiceName} prefill of guest {UserId}", ServiceName, guestId);
+        }
+        finally
+        {
+            _guestEndGate.Release();
+        }
+    }
 
     /// <summary>
     /// Reconnects to a running persistent container as its session; each caller first checks that the
@@ -847,18 +923,6 @@ public abstract partial class PrefillDaemonServiceBase
                 _logger.LogInformation("Returning existing active session {SessionId} for user {UserId}", existingSession.Id, userId);
                 return existingSession;
             }
-        }
-
-        // Enforce UserId-based bans at session-create time. For anonymous services (e.g. Battle.net)
-        // there is no credential step, so this is the only point at which a ban can be enforced.
-        // Username-based (Steam/Epic) bans continue to be enforced at credential-provide time.
-        if (await _sessionService.IsUserIdBannedAsync(userId))
-        {
-            _logger.LogWarning("Refusing to create {ServiceName} session for banned user {UserId}", ServiceName, userId);
-            throw new ForbiddenException("You are banned from using the prefill feature.")
-            {
-                StageKey = "errors.prefill.banned"
-            };
         }
 
         resolvedImageId ??= await EnsureImageExistsAsync(cancellationToken);
@@ -1403,11 +1467,12 @@ public abstract partial class PrefillDaemonServiceBase
             // Check internet and DNS from inside the container so a broken network shows on the session.
             var networkDiagnostics = await TestContainerConnectivityAsync(containerId, containerName, isHostMode, cancellationToken);
 
-            // Guests end at the admin's per-service duration, never at the shorter standard timeout, which would
-            // cut a duration above 2 hours short. Own sessions use the standard timeout; persistent sessions date
+            // Guests end at the admin's per-service duration or earlier, never at the shorter standard timeout, which
+            // would cut a duration above 2 hours short. Own sessions use the standard timeout; persistent sessions date
             // from their last sign-in below.
             var createdAtUtc = DateTime.UtcNow;
             var isTemporary = sessionType == SessionType.Guest;
+            DateTime? guestLimitAtUtc = isTemporary ? createdAtUtc.AddHours(GetGuestPermissionDurationHours()) : null;
             var standardExpiresAt = createdAtUtc.AddMinutes(GetSessionTimeoutMinutes());
             DateTime expiresAt;
             // A persistent create carries the sign-in time of the life it replaces: an image update and a
@@ -1430,9 +1495,9 @@ public abstract partial class PrefillDaemonServiceBase
                 expiresAt = persistentExpiresAtOverrideUtc
                     ?? ComputePersistentExpiry(lastLoginAtUtc, _stateService.GetAdminPersistentLoginValidityDays());
             }
-            else if (isTemporary)
+            else if (guestLimitAtUtc is { } limitAtUtc)
             {
-                expiresAt = createdAtUtc.AddHours(GetGuestPermissionDurationHours());
+                expiresAt = GuestEnd(limitAtUtc, await _sessionService.GetGuestSessionAsync(userId));
             }
             else
             {
@@ -1470,7 +1535,8 @@ public abstract partial class PrefillDaemonServiceBase
                     imageChange,
                     configuredImage: imageName,
                     imageId: resolvedImageId,
-                    replacedSession: replacedSession);
+                    replacedSession: replacedSession,
+                    guestLimitAtUtc: guestLimitAtUtc);
             }
             // Only here, not in the connect itself: the startup re-adopt reads the missing socket's own exception. A
             // daemon that takes the connection and never answers ends the connect as a cancel carrying a TimeoutException.
@@ -1579,7 +1645,8 @@ public abstract partial class PrefillDaemonServiceBase
         PersistentImageChange? imageChange = null,
         string? configuredImage = null,
         string? imageId = null,
-        DaemonSession? replacedSession = null)
+        DaemonSession? replacedSession = null,
+        DateTime? guestLimitAtUtc = null)
     {
         // Parse user agent for OS and browser info
         var (os, browser) = UserAgentParser.Parse(userAgent);
@@ -1598,6 +1665,7 @@ public abstract partial class PrefillDaemonServiceBase
             CreatedAt = createdAtUtc,
             LastLoginAt = lastLoginAtUtc,
             ExpiresAt = expiresAt,
+            GuestLimitAtUtc = guestLimitAtUtc,
             IsTemporary = isTemporary,
             IsPersistent = isPersistent,
             Platform = ServiceName,

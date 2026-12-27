@@ -607,6 +607,10 @@ public sealed partial class CacheScanDetectionPhaseTests
             Assert.Equal(1, ctx.Notifications.Count(
                 SignalREvents.EvictionRemovalStarted,
                 value => value is EvictionRemovalStarted started && started.OperationId == firstId));
+            // The ending event goes out after the tracker shows the run as ended, and the repair can finish before it.
+            await ctx.Notifications.WaitForAsync(
+                SignalREvents.EvictionRemovalComplete,
+                value => value is EvictionRemovalComplete complete && complete.OperationId == firstId);
             Assert.Equal(1, ctx.Notifications.Count(
                 SignalREvents.EvictionRemovalComplete,
                 value => value is EvictionRemovalComplete complete && complete.OperationId == firstId));
@@ -4694,7 +4698,7 @@ public sealed partial class CacheScanDetectionPhaseTests
         {
             OperationInfo? operation = tracker.GetOperation(operationId, followHandoff);
             Assert.NotNull(operation);
-            if (operation.Status.IsTerminal())
+            if (HasEnded(operation))
             {
                 return operation;
             }
@@ -4705,6 +4709,18 @@ public sealed partial class CacheScanDetectionPhaseTests
                 : $"Operation {operationId} did not reach a terminal state{Environment.NewLine}{details}";
             Assert.True(DateTime.UtcNow < deadline, message);
             await Task.Delay(10);
+        }
+    }
+
+    /// <summary>
+    /// Whether the operation has ended with its whole ending written. The tracker writes the status first and then
+    /// the message and the id of the next run, all under this lock.
+    /// </summary>
+    internal static bool HasEnded(OperationInfo operation)
+    {
+        lock (operation)
+        {
+            return operation.Status.IsTerminal();
         }
     }
 

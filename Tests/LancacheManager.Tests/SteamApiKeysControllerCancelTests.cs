@@ -9,10 +9,7 @@ using LancacheManager.Hubs;
 using LancacheManager.Infrastructure.Services;
 using LancacheManager.Middleware;
 using LancacheManager.Models;
-using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.Extensions.Configuration;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace LancacheManager.Tests;
@@ -36,7 +33,7 @@ public sealed class SteamApiKeysControllerCancelTests
         SteamApiKeysController controller = NewController(steamWebApi);
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
-            () => controller.GetStatusAsync(forceRefresh: true, canceled.Token));
+            () => controller.RefreshStatusAsync(canceled.Token));
     }
 
     private const string ValidV1Body = """{"response":{"apps":[]}}""";
@@ -145,7 +142,7 @@ public sealed class SteamApiKeysControllerCancelTests
                 Assert.Single(status.FailureReason.Context);
             }
 
-            ActionResult<SteamApiStatusResponse> wireAction = await controller.GetStatusAsync(forceRefresh: true, CancellationToken.None);
+            ActionResult<SteamApiStatusResponse> wireAction = await controller.RefreshStatusAsync(CancellationToken.None);
             OkObjectResult wireOk = Assert.IsType<OkObjectResult>(wireAction.Result);
             SteamApiStatusResponse wireResponse = Assert.IsType<SteamApiStatusResponse>(wireOk.Value);
             Assert.Equal(expectedVersion.ToString(), wireResponse.Version);
@@ -261,17 +258,7 @@ public sealed class SteamApiKeysControllerCancelTests
             notifications ?? DispatchProxy.Create<ISignalRNotificationService, NullReturningProxy>(),
             NullLogger<SteamApiKeysController>.Instance)
         {
-            ControllerContext = new ControllerContext
-            {
-                HttpContext = new DefaultHttpContext
-                {
-                    RequestServices = new ServiceCollection()
-                        .AddSingleton<IConfiguration>(new ConfigurationBuilder()
-                            .AddInMemoryCollection(new Dictionary<string, string?> { ["Security:EnableAuthentication"] = "false" })
-                            .Build())
-                        .BuildServiceProvider()
-                }
-            }
+            ControllerContext = StateTestMethods.RequestWithSignInOff()
         };
 
     [Fact]

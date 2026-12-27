@@ -142,7 +142,11 @@ public sealed partial class PrefillContainerOrchestrationTests
         {
             if (state == "revoked") session.IsRevoked = true;
             if (state == "expired") session.ExpiresAtUtc = DateTime.UtcNow.AddHours(-1);
-            if (state == "account") session.SessionType = SessionType.Admin;
+            if (state == "account")
+            {
+                session.SessionType = SessionType.User;
+                session.AccountId = Guid.NewGuid();
+            }
         });
         var history = new PrefillSessionService(contexts, NullLogger<PrefillSessionService>.Instance);
         var deps = MakeDeps(contexts, history, Config(PersistenceMode.FullPersistence, true));
@@ -181,7 +185,8 @@ public sealed partial class PrefillContainerOrchestrationTests
             Assert.Empty(await history.GetActiveBansAsync());
         }
         else Assert.IsType<OkObjectResult>(result);
-        var stopsOwner = state is "revoked" or "expired";
+        // Stopping one prefill of a guest stops the guest. A ban stops whoever it keeps out, an account too.
+        bool stopsOwner = state is "revoked" or "expired" || (ban && state is "missing" or "account");
         Assert.Equal(!stopsOwner, firstGateway.ContainsContainer(firstSession.ContainerId));
         Assert.Equal(!stopsOwner, secondGateway.ContainsContainer(secondSession.ContainerId));
     }
@@ -735,7 +740,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         await daemon.TerminateSessionAsync(second.Id, force: true);
     }
 
-    private static DaemonSession AddGuest(PrefillDaemonServiceBase daemon, RecordingContainerGateway gateway,
+    internal static DaemonSession AddGuest(PrefillDaemonServiceBase daemon, RecordingContainerGateway gateway,
         Guid owner, bool temporary = true, bool persistent = false)
     {
         var id = Guid.NewGuid().ToString("N")[..16];
@@ -818,7 +823,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         var auth = new SessionService(contexts, null!, NullLogger<SessionService>.Instance, null!, deps.Notifications, deps.Configuration);
         var request = new DefaultHttpContext();
         request.Request.Headers.Cookie = $"LancacheManager.Session={rawToken}";
-        var hub = new SteamDaemonHub(daemon, auth, NullLogger<SteamDaemonHub>.Instance)
+        var hub = new SteamDaemonHub(daemon, auth, AccountLoginTests.NewGuestBanCookie(contexts), NullLogger<SteamDaemonHub>.Instance)
         {
             Context = new GuestHubContext(request, owner)
         };
@@ -875,7 +880,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         var auth = new SessionService(contexts, null!, NullLogger<SessionService>.Instance, null!, deps.Notifications, deps.Configuration);
         var request = new DefaultHttpContext();
         request.Request.Headers.Cookie = $"LancacheManager.Session={rawToken}";
-        var hub = new SteamDaemonHub(daemon, auth, NullLogger<SteamDaemonHub>.Instance)
+        var hub = new SteamDaemonHub(daemon, auth, AccountLoginTests.NewGuestBanCookie(contexts), NullLogger<SteamDaemonHub>.Instance)
         {
             Context = new GuestHubContext(request, owner)
         };
@@ -905,7 +910,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         var auth = new SessionService(contexts, null!, NullLogger<SessionService>.Instance, null!, deps.Notifications, deps.Configuration);
         var request = new DefaultHttpContext();
         request.Request.Headers.Cookie = $"LancacheManager.Session={rawToken}";
-        var hub = new SteamDaemonHub(daemon, auth, NullLogger<SteamDaemonHub>.Instance)
+        var hub = new SteamDaemonHub(daemon, auth, AccountLoginTests.NewGuestBanCookie(contexts), NullLogger<SteamDaemonHub>.Instance)
         {
             Context = new GuestHubContext(request, owner)
         };
@@ -936,7 +941,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         var auth = new SessionService(contexts, null!, NullLogger<SessionService>.Instance, null!, deps.Notifications, deps.Configuration);
         var request = new DefaultHttpContext();
         request.Request.Headers.Cookie = $"LancacheManager.Session={rawToken}";
-        var hub = new SteamDaemonHub(daemon, auth, NullLogger<SteamDaemonHub>.Instance)
+        var hub = new SteamDaemonHub(daemon, auth, AccountLoginTests.NewGuestBanCookie(contexts), NullLogger<SteamDaemonHub>.Instance)
         {
             Context = new GuestHubContext(request, owner)
         };
@@ -967,7 +972,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         var auth = new SessionService(contexts, null!, NullLogger<SessionService>.Instance, null!, deps.Notifications, deps.Configuration);
         var request = new DefaultHttpContext();
         request.Request.Headers.Cookie = $"LancacheManager.Session={rawToken}";
-        var hub = new SteamDaemonHub(daemon, auth, NullLogger<SteamDaemonHub>.Instance)
+        var hub = new SteamDaemonHub(daemon, auth, AccountLoginTests.NewGuestBanCookie(contexts), NullLogger<SteamDaemonHub>.Instance)
         {
             Context = new GuestHubContext(request, owner)
         };
@@ -1004,7 +1009,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         var auth = new SessionService(contexts, null!, NullLogger<SessionService>.Instance, null!, deps.Notifications, deps.Configuration);
         var request = new DefaultHttpContext();
         request.Request.Headers.Cookie = $"LancacheManager.Session={rawToken}";
-        var hub = new SteamDaemonHub(daemon, auth, NullLogger<SteamDaemonHub>.Instance)
+        var hub = new SteamDaemonHub(daemon, auth, AccountLoginTests.NewGuestBanCookie(contexts), NullLogger<SteamDaemonHub>.Instance)
         {
             Context = new GuestHubContext(request, owner)
         };
@@ -1036,7 +1041,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         var auth = new SessionService(contexts, null!, NullLogger<SessionService>.Instance, null!, deps.Notifications, deps.Configuration);
         var request = new DefaultHttpContext();
         request.Request.Headers.Cookie = $"LancacheManager.Session={rawToken}";
-        var hub = new SteamDaemonHub(daemon, auth, NullLogger<SteamDaemonHub>.Instance)
+        var hub = new SteamDaemonHub(daemon, auth, AccountLoginTests.NewGuestBanCookie(contexts), NullLogger<SteamDaemonHub>.Instance)
         {
             Context = new GuestHubContext(request, owner)
         };
@@ -1072,7 +1077,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         var auth = new SessionService(contexts, null!, NullLogger<SessionService>.Instance, null!, deps.Notifications, deps.Configuration);
         var request = new DefaultHttpContext();
         request.Request.Headers.Cookie = $"LancacheManager.Session={rawToken}";
-        var hub = new SteamDaemonHub(daemon, auth, NullLogger<SteamDaemonHub>.Instance)
+        var hub = new SteamDaemonHub(daemon, auth, AccountLoginTests.NewGuestBanCookie(contexts), NullLogger<SteamDaemonHub>.Instance)
         {
             Context = new GuestHubContext(request, owner)
         };
@@ -1112,7 +1117,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         var auth = new SessionService(contexts, null!, NullLogger<SessionService>.Instance, null!, deps.Notifications, deps.Configuration);
         var request = new DefaultHttpContext();
         request.Request.Headers.Cookie = $"LancacheManager.Session={rawToken}";
-        var hub = new SteamDaemonHub(daemon, auth, NullLogger<SteamDaemonHub>.Instance)
+        var hub = new SteamDaemonHub(daemon, auth, AccountLoginTests.NewGuestBanCookie(contexts), NullLogger<SteamDaemonHub>.Instance)
         {
             Context = new GuestHubContext(request, owner)
         };
@@ -1149,7 +1154,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         var auth = new SessionService(contexts, null!, NullLogger<SessionService>.Instance, null!, deps.Notifications, deps.Configuration);
         var request = new DefaultHttpContext();
         request.Request.Headers.Cookie = $"LancacheManager.Session={rawToken}";
-        var hub = new SteamDaemonHub(daemon, auth, NullLogger<SteamDaemonHub>.Instance)
+        var hub = new SteamDaemonHub(daemon, auth, AccountLoginTests.NewGuestBanCookie(contexts), NullLogger<SteamDaemonHub>.Instance)
         {
             Context = new GuestHubContext(request, owner)
         };
@@ -1185,7 +1190,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         var auth = new SessionService(contexts, null!, NullLogger<SessionService>.Instance, null!, deps.Notifications, deps.Configuration);
         var request = new DefaultHttpContext();
         request.Request.Headers.Cookie = $"LancacheManager.Session={rawToken}";
-        var hub = new SteamDaemonHub(daemon, auth, NullLogger<SteamDaemonHub>.Instance)
+        var hub = new SteamDaemonHub(daemon, auth, AccountLoginTests.NewGuestBanCookie(contexts), NullLogger<SteamDaemonHub>.Instance)
         {
             Context = new GuestHubContext(request, owner)
         };
@@ -1322,7 +1327,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         var auth = new SessionService(contexts, null!, NullLogger<SessionService>.Instance, null!, deps.Notifications, deps.Configuration);
         var request = new DefaultHttpContext();
         request.Request.Headers.Cookie = $"LancacheManager.Session={rawToken}";
-        var hub = new SteamDaemonHub(daemon, auth, NullLogger<SteamDaemonHub>.Instance)
+        var hub = new SteamDaemonHub(daemon, auth, AccountLoginTests.NewGuestBanCookie(contexts), NullLogger<SteamDaemonHub>.Instance)
         {
             Context = new GuestHubContext(request, owner)
         };
@@ -1367,7 +1372,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         var auth = new SessionService(contexts, null!, NullLogger<SessionService>.Instance, null!, deps.Notifications, deps.Configuration);
         var request = new DefaultHttpContext();
         request.Request.Headers.Cookie = $"LancacheManager.Session={rawToken}";
-        var hub = new SteamDaemonHub(daemon, auth, NullLogger<SteamDaemonHub>.Instance)
+        var hub = new SteamDaemonHub(daemon, auth, AccountLoginTests.NewGuestBanCookie(contexts), NullLogger<SteamDaemonHub>.Instance)
         {
             Context = new GuestHubContext(request, owner)
         };

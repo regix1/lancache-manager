@@ -10,23 +10,20 @@ namespace LancacheManager.Tests;
 /// <summary>
 /// Proves that a credential challenge received for a
 /// session (the same event that populates <see cref="DaemonSession.PendingLoginChallenge"/> - see
-/// PersistentLoginChallengeResumeTests.cs) is also pushed to the group of the role Admin, and
-/// to the main admin's group alone for the main admin's own session. This is what lets the persistent-container config modal -
+/// PersistentLoginChallengeResumeTests.cs) is also pushed to the group of the role Admin when the
+/// session is an always-on one. This is what lets the persistent-container config modal -
 /// which never calls <c>SubscribeToSessionAsync</c>, unlike the mapping-flow live login - receive
 /// the challenge instantly instead of waiting on the REST challenge poll.
 /// </summary>
 public class PersistentLoginChallengePushTests
 {
-    [Theory]
-    [InlineData(false, DownloadHub.AdminRoleGroup)]
-    [InlineData(true, DownloadHub.MainAdminGroup)]
-    public async Task OnCredentialChallengeAsync_PushesChallengeToDownloadHub(bool ownedByMainAdmin, string group)
+    [Fact]
+    public async Task OnCredentialChallengeAsync_PushesChallengeToDownloadHub()
     {
         var (daemon, session) = TestableSteamDaemonService.CreateSessionWithClient(
             DispatchProxy.Create<IDaemonClient, NullReturningProxy>(),
             notifications: DispatchProxy.Create<ISignalRNotificationService, RecordingNotificationsProxy>());
         var recorder = (RecordingNotificationsProxy)daemon.Notifications;
-        session.OwnedByMainAdmin = ownedByMainAdmin;
 
         var challenge = new CredentialChallenge
         {
@@ -37,7 +34,7 @@ public class PersistentLoginChallengePushTests
         await daemon.InvokeOnCredentialChallengeAsync(session, challenge);
 
         var pushed = Assert.Single(recorder.AdminCalls);
-        Assert.Equal(group, pushed.Group);
+        Assert.Equal(DownloadHub.AdminRoleGroup, pushed.Group);
         Assert.Equal(SignalREvents.CredentialChallenge, pushed.EventName);
         Assert.Equal(session.Id, pushed.SessionId);
         Assert.Equal("chal-push-1", pushed.ChallengeId);

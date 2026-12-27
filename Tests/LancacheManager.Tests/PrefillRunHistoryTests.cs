@@ -873,7 +873,7 @@ public sealed class PrefillRunHistoryTests
     }
 
     /// <summary>Lets the first commit land, then reports a transient failure as if its answer was lost.</summary>
-    private sealed class LostCommitAnswer : DbTransactionInterceptor
+    internal sealed class LostCommitAnswer : DbTransactionInterceptor
     {
         public bool Lost { get; private set; }
 

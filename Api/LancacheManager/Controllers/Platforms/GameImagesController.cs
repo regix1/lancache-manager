@@ -108,8 +108,16 @@ public class GameImagesController : ControllerBase
         long? version = null,
         CancellationToken cancellationToken = default)
     {
-        var (imageData, contentType, storedAtUtc) = await _imageCacheService.GetImageAsync(
-            epicAppId, "epicgames", cancellationToken) ?? default;
+        // A game the list below leaves out answers as a game without a picture, to everybody: the answer would
+        // otherwise tell which games the signed-in Epic account owns. The exact id comes first, because only that
+        // question can use the index.
+        string lowerCaseId = epicAppId.ToLowerInvariant();
+        bool seen = await EpicAppIdsSeen().AnyAsync(id => id == epicAppId, cancellationToken)
+            || await EpicAppIdsSeen().AnyAsync(id => id.ToLower() == lowerCaseId, cancellationToken);
+
+        (byte[]? imageData, string contentType, DateTime storedAtUtc) = seen
+            ? await _imageCacheService.GetImageAsync(epicAppId, "epicgames", cancellationToken) ?? default
+            : default;
 
         if (imageData == null)
         {
@@ -119,6 +127,14 @@ public class GameImagesController : ControllerBase
         return ImageResponse(
             imageData, contentType ?? "image/jpeg", $"epic-{epicAppId}", ImageVersion(storedAtUtc), version);
     }
+
+    // The Epic games a download or a cached detection names.
+    private IQueryable<string> EpicAppIdsSeen() => _context.Downloads
+        .Where(download => download.EpicAppId != null)
+        .Select(download => download.EpicAppId!)
+        .Union(_context.CachedGameDetections
+            .Where(detection => detection.EpicAppId != null)
+            .Select(detection => detection.EpicAppId!));
 
     /// <summary>
     /// Returns the cached banner image for a keyed service.
@@ -207,6 +223,9 @@ public class GameImagesController : ControllerBase
     /// The frontend uses this to skip rendering image components for games without images, and puts
     /// each version in that image's URL so one game's new artwork re-fetches one banner. An id only
     /// means something with its store, so a game is looked up in its own service's set.
+    ///
+    /// Epic's pictures are stored for every game of the signed-in Epic account, so a game is listed
+    /// only once the cache saw it; the list would otherwise show what that account owns.
     /// </remarks>
     [HttpGet("available")]
     [ProducesResponseType(typeof(AvailableGameImagesResponse), StatusCodes.Status200OK)]
@@ -242,8 +261,17 @@ public class GameImagesController : ControllerBase
             return set;
         }
 
+        List<string> seenEpicAppIds = await EpicAppIdsSeen().ToListAsync(cancellationToken);
+        // Without regard to case, as the page looks an id up.
+        HashSet<string> epicGamesSeen = seenEpicAppIds.ToHashSet(StringComparer.OrdinalIgnoreCase);
+
         foreach (var image in stored)
         {
+            if (image.Service == "epicgames" && !epicGamesSeen.Contains(image.AppId))
+            {
+                continue;
+            }
+
             // The header route never serves a stored row for a key whose banner ships in the
             // assembly, so that row's stored-at second is not the version of anything it serves.
             // The curated loop below versions the key instead.

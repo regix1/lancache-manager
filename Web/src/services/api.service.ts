@@ -209,7 +209,7 @@ interface OperationResponse {
   estimatedApps?: number;
 }
 
-/** What GET /depots/rebuild/check-incremental answers with. Every field is always sent. */
+/** What POST /depots/rebuild/check-incremental answers with. Every field is always sent. */
 export interface IncrementalViabilityCheck {
   isViable: boolean;
   lastChangeNumber: number;
@@ -342,8 +342,6 @@ interface ApiFetchOptions extends RequestInit {
    * person's own display settings; every other change is refused there.
    */
   allowedInMockMode?: boolean;
-  /** A GET that starts work on the server, which Demo Mode refuses like a change. */
-  startsWork?: boolean;
 }
 
 /**
@@ -490,11 +488,10 @@ class ApiService {
   // request takes longer brings its own signal, or `null` for no limit.
   static getFetchOptions({
     allowedInMockMode = false,
-    startsWork = false,
     ...options
   }: ApiFetchOptions = {}): RequestInit {
     const changes = options.method !== undefined && options.method !== 'GET';
-    if (this.mockMode && (changes || startsWork) && !allowedInMockMode) {
+    if (this.mockMode && changes && !allowedInMockMode) {
       throw new Error(i18n.t('management.sections.settings.mockModeActive'));
     }
     const needsLimit = changes && options.signal === undefined;
@@ -1404,11 +1401,8 @@ class ApiService {
     try {
       const res = await fetch(
         `${API_BASE}/depots/rebuild/check-incremental`,
-        this.getFetchOptions({
-          method: 'GET',
-          signal,
-          startsWork: true
-        })
+        // No limit by default: the check signs in to Steam first, which can take longer than a save.
+        this.getFetchOptions({ method: 'POST', signal: signal ?? null })
       );
       return await this.handleResponse<IncrementalViabilityCheck>(res);
     } catch (error: unknown) {
@@ -1524,13 +1518,14 @@ class ApiService {
     CacheSizeInfo | CacheSizeScanningInfo | CacheSizeUnavailableInfo | CacheSizeScanStartInfo
   > {
     try {
-      const params = new URLSearchParams();
-      if (force) params.set('force', 'true');
-      const queryString = params.toString();
-      const url = queryString ? `${API_BASE}/cache/size?${queryString}` : `${API_BASE}/cache/size`;
-      // No timeout - cache size calculation can take a very long time for large caches. The
-      // optional signal lets a caller abort an in-flight request (e.g. superseded by a newer one).
-      const res = await fetch(url, this.getFetchOptions({ signal, startsWork: force }));
+      // Both answer at once: the scan itself runs on the server. The optional signal lets a caller
+      // abort an in-flight request (e.g. superseded by a newer one).
+      const res = force
+        ? await fetch(
+            `${API_BASE}/cache/size/scan`,
+            this.getFetchOptions({ method: 'POST', signal })
+          )
+        : await fetch(`${API_BASE}/cache/size`, this.getFetchOptions({ signal }));
       return await this.handleResponse<
         CacheSizeInfo | CacheSizeScanningInfo | CacheSizeUnavailableInfo | CacheSizeScanStartInfo
       >(res);
@@ -4846,7 +4841,6 @@ interface CachedAppDto {
   depotCount: number;
   totalBytes: number;
   cachedAtUtc: string;
-  cachedBy?: string;
 }
 
 interface PrefillCacheStatusDto {

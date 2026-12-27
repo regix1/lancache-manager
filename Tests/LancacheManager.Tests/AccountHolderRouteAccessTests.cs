@@ -45,10 +45,29 @@ public sealed class AccountHolderRouteAccessTests
         "xboxPrefillExpiresAt"
     ];
 
+    /// <summary>The reads that only a page or a script of an administrator makes. A user is refused them.</summary>
+    private static readonly string[] AdminOnlyReads =
+    [
+        "CacheController.GetCorruptionDetailsAsync",
+        "CacheController.GetCorruptionHistoryDetailsAsync",
+        "ClientGroupsController.GetByIdAsync",
+        "ClientGroupsController.GetMappingAsync",
+        "EpicGameMappingController.GetAllMappingsAsync",
+        "EpicGameMappingController.SearchGamesAsync",
+        "PersistentPrefillController.GetGamesAsync",
+        "PersistentPrefillController.GetRunFailedGamesAsync",
+        "PersistentPrefillController.GetRuns",
+        "ScheduleController.GetHistoryAsync",
+        "StatsController.GetExcludedClients",
+        "XboxGameMappingController.GetAllMappingsAsync",
+        "XboxGameMappingController.SearchGamesAsync"
+    ];
+
     /// <summary>
-    /// Every route the application authorizes reaches the same verdict for a user as for an admin. No
-    /// route is skipped, so narrowing a policy back to admins alone fails here rather than passing by
-    /// being left out of the comparison. A guest is refused on the same routes as before, which
+    /// Every route the application authorizes reaches the same verdict for a user as for an admin, but
+    /// for <see cref="AdminOnlyReads"/>. No route is skipped, so narrowing another policy to admins alone,
+    /// or opening one of these reads, fails here rather than passing by being left out of the comparison.
+    /// A guest is refused on the same routes as before, which
     /// <see cref="EndpointAuthorizationContractTests"/> asserts endpoint by endpoint.
     /// </summary>
     [Fact]
@@ -72,10 +91,9 @@ public sealed class AccountHolderRouteAccessTests
             }
         }
 
-        Assert.True(
-            differences.Count == 0,
-            $"{differences.Count} route(s) answer a user differently from an admin:{Environment.NewLine}"
-            + string.Join(Environment.NewLine, differences));
+        Assert.Equal(
+            AdminOnlyReads.Select(read => $"LancacheManager.Controllers.{read} (LancacheManager): admin=True, user=False"),
+            differences.Order(StringComparer.Ordinal));
     }
 
     /// <summary>
@@ -299,7 +317,8 @@ public sealed class AccountHolderRouteAccessTests
     /// <summary>
     /// The client-list, cache-health and schedule reads are refused to a guest and answered to a user,
     /// and the LAN event reads stay open to a guest. One list drives both callers, so closing a read to a
-    /// guest without leaving it reachable by a user fails here rather than in the browser.
+    /// guest without leaving it reachable by a user fails here rather than in the browser. The reads that
+    /// only an administrator's page or script makes are refused to both.
     /// </summary>
     [Fact]
     public async Task TheClosedReadsRefuseAGuestAndAnswerAUserWhileTheEventReadsStayOpen()
@@ -335,14 +354,18 @@ public sealed class AccountHolderRouteAccessTests
             .Select(entry => entry.GetProperty("key").GetString())
             .First(key => !string.IsNullOrEmpty(key));
 
-        // Five client-list reads, four cache-health reads, four schedule reads and the run list.
+        string[] closedToAUser =
+        [
+            $"/api/client-groups/{groupId}",
+            "/api/client-groups/mapping",
+            "/api/stats/exclusions"
+        ];
+
+        // Two client-list reads, four cache-health reads, four schedule reads and the run list.
         string[] closedToAGuest =
         [
             "/api/client-groups",
-            $"/api/client-groups/{groupId}",
-            "/api/client-groups/mapping",
             "/api/stats/clients",
-            "/api/stats/exclusions",
             "/api/cache",
             "/api/cache/size/scan/status",
             "/api/stats/eviction",
@@ -368,8 +391,25 @@ public sealed class AccountHolderRouteAccessTests
             $"/api/dashboard/event-compare?eventIds={eventId}"
         ];
 
-        Assert.Equal(14, closedToAGuest.Length);
+        Assert.Equal(11, closedToAGuest.Length);
         Assert.Equal(7, openToAGuest.Length);
+
+        foreach (string route in closedToAUser)
+        {
+            using HttpResponseMessage guestResponse = await guestClient.GetAsync(route);
+            using HttpResponseMessage userResponse = await userClient.GetAsync(route);
+            using HttpResponseMessage adminResponse = await adminClient.GetAsync(route);
+
+            Assert.True(
+                guestResponse.StatusCode == HttpStatusCode.Forbidden,
+                $"GET {route} answered a guest {(int)guestResponse.StatusCode}, not 403.");
+            Assert.True(
+                userResponse.StatusCode == HttpStatusCode.Forbidden,
+                $"GET {route} answered a user {(int)userResponse.StatusCode}, not 403.");
+            Assert.True(
+                adminResponse.StatusCode == HttpStatusCode.OK,
+                $"GET {route} answered an administrator {(int)adminResponse.StatusCode}, not 200.");
+        }
 
         foreach (var route in closedToAGuest)
         {
@@ -564,7 +604,8 @@ public sealed class AccountHolderRouteAccessTests
         return result.Principal!;
     }
 
-    internal static async Task<HttpClient> CreateUserClientAsync(EndpointAuthorizationHost host)
+    internal static async Task<HttpClient> CreateUserClientAsync(
+        EndpointAuthorizationHost host, SessionType role = SessionType.User)
     {
         var client = host.Application.CreateClient();
 
@@ -573,6 +614,7 @@ public sealed class AccountHolderRouteAccessTests
             using var scope = host.Application.Services.CreateScope();
             var factory = scope.ServiceProvider.GetRequiredService<IDbContextFactory<AppDbContext>>();
             var account = NewAccount();
+            account.Role = role;
             await using (var context = await factory.CreateDbContextAsync())
             {
                 context.UserAccounts.Add(account);

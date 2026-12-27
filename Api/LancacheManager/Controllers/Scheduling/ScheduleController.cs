@@ -39,7 +39,7 @@ public class ScheduleController : ControllerBase
     /// Returns one page of completed schedule runs, newest first.
     /// </summary>
     [HttpGet("history")]
-    [Authorize(Policy = "AccountHolder")]
+    [Authorize(Policy = "AccountHolder", Roles = "admin")]
     [ProducesResponseType(typeof(ScheduleExecutionResponse), StatusCodes.Status200OK)]
     public async Task<ActionResult<ScheduleExecutionResponse>> GetHistoryAsync(
         [FromQuery] int page = 1,

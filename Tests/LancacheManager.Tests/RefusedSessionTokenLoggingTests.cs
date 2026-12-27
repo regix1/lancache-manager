@@ -1,7 +1,9 @@
 using System.Net;
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Encodings.Web;
+using LancacheManager.Core.Interfaces;
 using LancacheManager.Security;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Http;
@@ -43,7 +45,7 @@ public sealed class RefusedSessionTokenLoggingTests : IDisposable
             apiKeyService,
             serviceLogger,
             stateService,
-            signalR: null!,
+            DispatchProxy.Create<ISignalRNotificationService, NullReturningProxy>(),
             configuration);
 
         var expiredCreated = await sessionService.CreateGuestSessionAsync(new DefaultHttpContext());

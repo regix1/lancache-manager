@@ -4448,7 +4448,7 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
         return (options, daemon, gateway, priorSessionId);
     }
 
-    private static PrefillDaemonServiceBase BuildDaemon(
+    internal static PrefillDaemonServiceBase BuildDaemon(
         PrefillPlatform platform, DaemonDeps deps, IPrefillContainerGateway gateway, IDaemonClient? client = null)
         => platform switch
         {

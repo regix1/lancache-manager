@@ -43,10 +43,40 @@ public class SignalRNotificationService : ISignalRNotificationService
         _serviceProvider = serviceProvider;
     }
 
-    // A guest sees no management page, so a run's start, progress and end and the schedule state reach
-    // account holders only. A guest keeps the completions its dashboard and downloads list refetch on
-    // (SIGNALR_REFRESH_EVENTS in Web/src/contexts/SignalRContext/types.ts) and the database reset progress
-    // its dashboard and sign-in screen read. Every other event is unchanged.
+    // What every browser may hear, a guest's too: the settings, downloads, calendar and cache changes a guest's
+    // own pages read again. An event that is on none of the lists here reaches account holders only, so a new
+    // event is told to guests only when somebody puts it on a list.
+    private static readonly HashSet<string> _everyoneEvents =
+    [
+        SignalREvents.AccountsChanged, SignalREvents.AllowedTimeFormatsChanged,
+        SignalREvents.BattleNetGuestPrefillConfigChanged, SignalREvents.CacheRemovalModeChanged,
+        SignalREvents.CacheScanBlockedChanged, SignalREvents.CacheSizeOutdated, SignalREvents.CacheSliceSizeChanged,
+        SignalREvents.ClientGroupCreated, SignalREvents.ClientGroupDeleted, SignalREvents.ClientGroupsCleared,
+        SignalREvents.ClientGroupUpdated, SignalREvents.ClientHostnamesChanged, SignalREvents.DatasourceCacheSizeChanged,
+        SignalREvents.DefaultGuestPreferencesChanged, SignalREvents.DefaultGuestRefreshRateChanged,
+        SignalREvents.DefaultGuestThemeChanged, SignalREvents.DirectoryPermissionsChanged,
+        SignalREvents.DownloadHistoryChanged, SignalREvents.DownloadSpeedUpdate, SignalREvents.DownloadsRefresh,
+        SignalREvents.EpicGuestPrefillConfigChanged, SignalREvents.EventCreated, SignalREvents.EventDeleted,
+        SignalREvents.EventsCleared, SignalREvents.EventUpdated, SignalREvents.EvictionSettingsChanged,
+        SignalREvents.GameImagesUpdated, SignalREvents.GuestDurationUpdated, SignalREvents.GuestModeLockChanged,
+        SignalREvents.GuestPrefillConfigChanged, SignalREvents.GuestRefreshRateLockChanged,
+        SignalREvents.NginxReopenAvailabilityChanged, SignalREvents.PrefillCacheChanged,
+        SignalREvents.PrefillDefaultsChanged, SignalREvents.PrefillTrafficSettingChanged,
+        SignalREvents.RiotGuestPrefillConfigChanged, SignalREvents.ServiceCountsChanged,
+        SignalREvents.SignInConnectionsChanged, SignalREvents.SystemRefreshRateChanged, SignalREvents.ThemesChanged,
+        SignalREvents.UserPreferencesReset, SignalREvents.XboxGuestPrefillConfigChanged
+    ];
+
+    // The state of the saved Steam, Epic and Xbox logins, which only an administrator may see.
+    private static readonly HashSet<string> _gameLoginEvents =
+    [
+        SignalREvents.IntegrationLoginEnded, SignalREvents.SteamAutoLogout, SignalREvents.SteamSessionError,
+        SignalREvents.XboxMappingAuthStateChanged
+    ];
+
+    // The completions a guest's dashboard and downloads list refetch on (SIGNALR_REFRESH_EVENTS in
+    // Web/src/contexts/SignalRContext/types.ts) and the database reset progress its dashboard and sign-in
+    // screen read. Account holders hear these events whole, a guest what ForGuest leaves of them.
     private static readonly HashSet<string> _guestEvents =
     [
         SignalREvents.LogProcessingComplete, SignalREvents.DepotMappingComplete, SignalREvents.LogRemovalComplete,
@@ -56,17 +86,45 @@ public class SignalRNotificationService : ISignalRNotificationService
         SignalREvents.DownloadHistoryMergeComplete, SignalREvents.UnmappedFileRemovalComplete
     ];
 
-    private IClientProxy ClientsFor(string eventName) =>
-        !_guestEvents.Contains(eventName)
-        && (eventName.EndsWith("Started", StringComparison.Ordinal)
-            || eventName.EndsWith("Progress", StringComparison.Ordinal)
-            || eventName.EndsWith("Complete", StringComparison.Ordinal)
-            || eventName.EndsWith("Completed", StringComparison.Ordinal)
-            || eventName.EndsWith("PrefillHistoryUpdated", StringComparison.Ordinal)
-            || eventName is SignalREvents.SchedulesUpdated or SignalREvents.AutomaticScanSkipped
-                or SignalREvents.SteamWebApiKeyChanged)
-            ? _downloadHubContext.Clients.Group(DownloadHub.AdminGroup)
-            : _downloadHubContext.Clients.All;
+    // The numbers and the name the texts of a database reset show (signalr.dbReset in
+    // Web/src/i18n/locales/en.json). A guest gets no other value of its progress, so a new one reaches guests
+    // only when somebody puts it here.
+    private static readonly HashSet<string> _guestResetValues = ["count", "deleted", "total", "percent", "tableName"];
+
+    // Both sends of a guest event start before the first await, so a later event cannot overtake either.
+    private Task SendToAudienceAsync(string eventName, object? body)
+    {
+        IHubClients clients = _downloadHubContext.Clients;
+        if (_everyoneEvents.Contains(eventName))
+        {
+            return clients.All.SendAsync(eventName, body);
+        }
+
+        if (_gameLoginEvents.Contains(eventName))
+        {
+            return clients.Group(DownloadHub.AdminRoleGroup).SendAsync(eventName, body);
+        }
+
+        Task accountHolders = clients.Group(DownloadHub.AdminGroup).SendAsync(eventName, body);
+        return _guestEvents.Contains(eventName)
+            ? Task.WhenAll(accountHolders, clients.Group(DownloadHub.GuestGroup).SendAsync(eventName, ForGuest(body)))
+            : accountHolders;
+    }
+
+    // How a run ended, without the folders, names and error texts of its report. Never null: a guest's page
+    // reads the ending from the event.
+    private static object ForGuest(object? body) => body switch
+    {
+        DatabaseResetProgress progress => progress with
+        {
+            Message = null,
+            Context = progress.Context
+                .Where(entry => _guestResetValues.Contains(entry.Key))
+                .ToDictionary(entry => entry.Key, entry => entry.Value)
+        },
+        IOperationComplete run => new { success = run.Success, status = run.Status, canceled = run.Canceled },
+        _ => new { }
+    };
 
     public async Task NotifyAllAsync(string eventName, object? data = null)
     {
@@ -176,7 +234,7 @@ public class SignalRNotificationService : ISignalRNotificationService
                 _serviceProvider.GetRequiredService<IDashboardBatchService>().InvalidateLiveCache();
             }
 
-            await ClientsFor(eventName).SendAsync(eventName, data);
+            await SendToAudienceAsync(eventName, data);
             _logger.LogDebug("SignalR notification sent: {EventName}", eventName);
         }
         catch (Exception ex)
@@ -191,7 +249,7 @@ public class SignalRNotificationService : ISignalRNotificationService
         {
             try
             {
-                await ClientsFor(eventName).SendAsync(eventName, data);
+                await SendToAudienceAsync(eventName, data);
                 _logger.LogDebug("SignalR fire-and-forget notification sent: {EventName}", eventName);
             }
             catch (Exception ex)
@@ -259,6 +317,15 @@ public class SignalRNotificationService : ISignalRNotificationService
 
     public Task NotifyAdminAsync(string eventName, object? body, bool mainAdminOnly)
         => NotifyGroupAsync(mainAdminOnly ? DownloadHub.MainAdminGroup : DownloadHub.AdminGroup, eventName, body);
+
+    // Both sends start before the first await, as in SendToAudienceAsync.
+    public Task NotifySessionAsync(string eventName, object? body, SessionAudience audience)
+    {
+        Task accountHolders = NotifyAdminAsync(eventName, body, audience.MainAdminOnly);
+        return audience.OwnGroup
+            ? Task.WhenAll(accountHolders, NotifyGroupAsync(DownloadHub.SessionGroup(audience.SessionId), eventName, body))
+            : accountHolders;
+    }
 
     public Task NotifyGuestAsync(string eventName, object? data = null)
         => NotifyGroupAsync(DownloadHub.GuestGroup, eventName, data);

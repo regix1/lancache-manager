@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using LancacheManager.Infrastructure.Data;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace LancacheManager.Tests;
 
@@ -23,19 +24,20 @@ public sealed class PersistedSettingsRestartTests
         await using AppDbContext context = new(fixture.ScratchOptions());
         string connection = context.Database.GetConnectionString()!;
         string root = Path.Combine(Path.GetTempPath(), $"persisted-settings-restart-{Guid.NewGuid():N}");
+        var firstStops = new GameLoginOfADeletedAccountTests.StopsOfTheApp();
         try
         {
             await context.Database.MigrateAsync();
             switch (setting)
             {
                 case "metrics-interval":
-                    await AssertMetricsIntervalPersistsAsync(root, connection);
+                    await AssertMetricsIntervalPersistsAsync(root, connection, firstStops);
                     break;
                 case "epic-interval":
-                    await AssertEpicRefreshIntervalPersistsAsync(root, connection);
+                    await AssertEpicRefreshIntervalPersistsAsync(root, connection, firstStops);
                     break;
                 case "cache-delete-mode":
-                    await AssertCacheDeleteModePersistsAsync(root, connection);
+                    await AssertCacheDeleteModePersistsAsync(root, connection, firstStops);
                     break;
                 default:
                     throw new ArgumentOutOfRangeException(nameof(setting), setting, null);
@@ -43,6 +45,7 @@ public sealed class PersistedSettingsRestartTests
         }
         finally
         {
+            firstStops.WaitForBoth();
             if (Directory.Exists(root))
             {
                 Directory.Delete(root, recursive: true);
@@ -52,9 +55,10 @@ public sealed class PersistedSettingsRestartTests
         }
     }
 
-    private static async Task AssertMetricsIntervalPersistsAsync(string root, string connection)
+    private static async Task AssertMetricsIntervalPersistsAsync(
+        string root, string connection, GameLoginOfADeletedAccountTests.StopsOfTheApp firstStops)
     {
-        using (EndpointAuthorizationHost firstHost = new(authenticationEnabled: true, databaseConnection: connection, temporaryRoot: root, keepTemporaryRoot: true))
+        using (EndpointAuthorizationHost firstHost = new(authenticationEnabled: true, databaseConnection: connection, temporaryRoot: root, keepTemporaryRoot: true, testServices: services => services.AddHostedService(_ => firstStops)))
         {
             using HttpClient admin = await firstHost.CreateAdminClientAsync();
             using HttpResponseMessage saveResponse = await admin.PostAsJsonAsync("/api/metrics/interval", new { interval = 30 });
@@ -75,9 +79,10 @@ public sealed class PersistedSettingsRestartTests
         }
     }
 
-    private static async Task AssertEpicRefreshIntervalPersistsAsync(string root, string connection)
+    private static async Task AssertEpicRefreshIntervalPersistsAsync(
+        string root, string connection, GameLoginOfADeletedAccountTests.StopsOfTheApp firstStops)
     {
-        using (EndpointAuthorizationHost firstHost = new(authenticationEnabled: true, databaseConnection: connection, temporaryRoot: root, keepTemporaryRoot: true))
+        using (EndpointAuthorizationHost firstHost = new(authenticationEnabled: true, databaseConnection: connection, temporaryRoot: root, keepTemporaryRoot: true, testServices: services => services.AddHostedService(_ => firstStops)))
         {
             using HttpClient admin = await firstHost.CreateAdminClientAsync();
             using HttpResponseMessage saveResponse = await admin.PutAsJsonAsync("/api/epic/game-mappings/schedule/interval", 6);
@@ -98,9 +103,10 @@ public sealed class PersistedSettingsRestartTests
         }
     }
 
-    private static async Task AssertCacheDeleteModePersistsAsync(string root, string connection)
+    private static async Task AssertCacheDeleteModePersistsAsync(
+        string root, string connection, GameLoginOfADeletedAccountTests.StopsOfTheApp firstStops)
     {
-        using (EndpointAuthorizationHost firstHost = new(authenticationEnabled: true, databaseConnection: connection, temporaryRoot: root, keepTemporaryRoot: true))
+        using (EndpointAuthorizationHost firstHost = new(authenticationEnabled: true, databaseConnection: connection, temporaryRoot: root, keepTemporaryRoot: true, testServices: services => services.AddHostedService(_ => firstStops)))
         {
             using HttpClient admin = await firstHost.CreateAdminClientAsync();
             using HttpResponseMessage saveResponse = await admin.PatchAsJsonAsync("/api/system/cache-delete-mode", new { deleteMode = "full" });

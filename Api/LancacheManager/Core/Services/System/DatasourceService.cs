@@ -6,6 +6,7 @@ using LancacheManager.Infrastructure.Platform;
 using LancacheManager.Infrastructure.Services;
 using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Middleware;
+using LancacheManager.Models;
 
 namespace LancacheManager.Core.Services;
 
@@ -178,6 +179,16 @@ public class DatasourceService
         if (_datasources.Count == 0)
         {
             _logger.LogWarning("No valid datasources configured. Some features may not work correctly.");
+        }
+
+        foreach (IGrouping<string, ResolvedDatasource> alike in _datasources
+            .GroupBy(datasource => LogEntryRecord.StoredDatasource(datasource.Name), StringComparer.OrdinalIgnoreCase)
+            .Where(group => group.Count() > 1))
+        {
+            _logger.LogError(
+                "Datasources {Names} have names that agree in their first {Length} characters, so their stored log rows cannot be told apart. Rename all but one of them.",
+                string.Join(", ", alike.Select(datasource => datasource.Name)),
+                LogEntryRecord.DatasourceMaxLength);
         }
     }
 

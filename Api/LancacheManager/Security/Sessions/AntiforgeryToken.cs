@@ -54,9 +54,10 @@ public class AntiforgeryToken
         httpContext.Response.Cookies.Append(CookieName, tokens.RequestToken!, new CookieOptions
         {
             // Deliberately readable by script, and that is the mechanism rather than a hole in it.
-            // The page has to read this value to put it in a header, and a page served by another
-            // origin can do neither: it cannot read this origin's cookies, so it cannot produce the
-            // header, so the request it forges is refused. The session cookie beside it stays
+            // The page has to read this value and put it in a header. A page on another host can do
+            // neither. A page on another port of this host can read it, but the CORS policy
+            // (Program.cs) lets it send no such header, and a form field is not read, so the request
+            // it forges is refused too. The session cookie beside it stays
             // HttpOnly (SessionService.SetSessionCookie) because that one IS the credential.
             HttpOnly = false,
             // Same rule as the session cookie: marked Secure on a real HTTPS request, or whenever the

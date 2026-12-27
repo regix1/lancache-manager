@@ -84,7 +84,9 @@ public sealed class ThemeConcurrentSaveTests : IDisposable
         Assert.Empty(recorded.Events);
 
         Assert.IsType<OkObjectResult>((await controller.UploadThemeAsync(Form(file, text))).Result);
-        Assert.Equal("ThemesChanged", Assert.Single(recorded.Events).EventName);
+        CapturedEvent told = Assert.Single(recorded.Events);
+        Assert.Equal("ThemesChanged", told.EventName);
+        Assert.Equal(nameof(ISignalRNotificationService.NotifyAllAsync), told.Method);
     }
 
     [Fact]

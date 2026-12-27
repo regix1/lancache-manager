@@ -32,7 +32,6 @@ namespace LancacheManager.Tests;
 [Collection(nameof(GameImageExecutionLockCollection))]
 public sealed class GameImageRefreshInPlaceTests
 {
-    private static readonly TimeSpan PassTimeout = TimeSpan.FromSeconds(15);
     private static readonly TimeSpan StaleCutoff = TimeSpan.FromDays(7);
 
     // ImageCacheService.ClearCacheAsync marks every row for re-fetch with a single ExecuteUpdate
@@ -139,12 +138,7 @@ public sealed class GameImageRefreshInPlaceTests
 
         Assert.NotNull(await service.StartFetchInBackgroundAsync(refreshEpicImageUrls: false, RunTrigger.Scheduled));
 
-        var deadline = DateTime.UtcNow + PassTimeout;
-        while (tracker.GetActiveOperations(OperationType.GameImageFetch).Any())
-        {
-            Assert.True(DateTime.UtcNow < deadline, "a fetch pass never finished");
-            await Task.Delay(10);
-        }
+        await GameImageFetchFollowUpPassTests.WaitForPassesToFinishAsync(tracker);
 
         var recorder = (RecordingNotifications)(object)notifications;
         var emits = recorder.Events.Count(e => e.EventName == SignalREvents.GameImagesUpdated);

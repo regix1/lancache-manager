@@ -22,15 +22,18 @@ public abstract class PrefillDaemonHubBase<TDaemon> : Hub where TDaemon : Prefil
 {
     protected readonly TDaemon _daemonService;
     protected readonly SessionService _sessionService;
+    private readonly GuestBanCookie _guestBanCookie;
     protected readonly ILogger _logger;
 
     protected PrefillDaemonHubBase(
         TDaemon daemonService,
         SessionService sessionService,
+        GuestBanCookie guestBanCookie,
         ILogger logger)
     {
         _daemonService = daemonService;
         _sessionService = sessionService;
+        _guestBanCookie = guestBanCookie;
         _logger = logger;
     }
 
@@ -160,18 +163,22 @@ public abstract class PrefillDaemonHubBase<TDaemon> : Hub where TDaemon : Prefil
         var userAgent = httpContext?.Request.Headers["User-Agent"].FirstOrDefault();
 
         var userSession = await _sessionService.GetLiveSessionAsync(authSessionId);
-        if (userSession == null
-            || (!_sessionService.CanManage(userSession) && !(GetPrefillExpiry(userSession) > DateTime.UtcNow)))
+        if (userSession == null || !HasPrefillAccess(userSession))
             throw new ForbiddenException("Session access is no longer valid.") { StageKey = "errors.prefill.accessEnded" };
         var sessionType = userSession.SessionType;
+        // For a guest only: a person who signs in on a browser that held a banned guest is not that guest.
+        Guid[] earlierGuestSessionIds = sessionType == SessionType.Guest && httpContext is not null
+            ? _guestBanCookie.Read(httpContext)
+            : [];
 
         _logger.LogInformation("Creating {Hub} session for auth session {SessionId} (type {SessionType})",
             HubDisplayName, authSessionId, sessionType);
-        var session = await _daemonService.CreateSessionAsync(authSessionId, ipAddress, userAgent, sessionType);
+        DaemonSession session = await _daemonService.CreateSessionAsync(
+            authSessionId, ipAddress, userAgent, sessionType, earlierGuestSessionIds: earlierGuestSessionIds);
 
         var current = await _sessionService.GetLiveSessionAsync(authSessionId);
         if (current == null || current.SessionType != sessionType
-            || (!_sessionService.CanManage(current) && !(GetPrefillExpiry(current) > DateTime.UtcNow))
+            || !HasPrefillAccess(current)
             || !ReferenceEquals(_daemonService.GetSession(session.Id), session))
         {
             try
@@ -192,12 +199,16 @@ public abstract class PrefillDaemonHubBase<TDaemon> : Hub where TDaemon : Prefil
         return DaemonSessionDto.FromSession(session);
     }
 
+    // An account holder may always prefill, a guest while the right for this service lasts.
+    private bool HasPrefillAccess(UserSession session) =>
+        _sessionService.CanManage(session) || GetPrefillExpiry(session) > DateTime.UtcNow;
+
     /// <summary>
     /// Subscribes to an existing session's events.
     /// </summary>
     public async Task SubscribeToSessionAsync(string sessionId)
     {
-        ValidateSessionAccess(sessionId, out var session, allowPersistentAdmin: true);
+        DaemonSession session = await ValidateSessionAccessAsync(sessionId, allowPersistentAdmin: true);
 
         _daemonService.AddSubscriber(sessionId, Context.ConnectionId);
 
@@ -214,7 +225,7 @@ public abstract class PrefillDaemonHubBase<TDaemon> : Hub where TDaemon : Prefil
     /// </summary>
     public async Task<ClearCacheResult> ClearCacheAsync(string sessionId)
     {
-        ValidateSessionAccess(sessionId, out _);
+        await ValidateSessionAccessAsync(sessionId);
 
         _logger.LogInformation("Clearing cache for {Hub} session {SessionId}", HubDisplayName, sessionId);
 
@@ -233,18 +244,21 @@ public abstract class PrefillDaemonHubBase<TDaemon> : Hub where TDaemon : Prefil
     /// </summary>
     public async Task<SelectedAppsStatus> GetSelectedAppsStatusAsync(string sessionId, List<string>? operatingSystems = null)
     {
-        ValidateSessionAccess(sessionId, out _);
+        await ValidateSessionAccessAsync(sessionId);
 
         return await _daemonService.GetSelectedAppsStatusAsync(sessionId, operatingSystems);
     }
 
     /// <summary>
-    /// Gets all sessions for the current user.
+    /// Gets all sessions for the current user, and none once the user's right for this service is over.
     /// </summary>
-    public IEnumerable<DaemonSessionDto> GetMySessions()
+    [HubMethodName("GetMySessions")]
+    public async Task<IEnumerable<DaemonSessionDto>> GetMySessionsAsync()
     {
         var authSessionId = GetSessionId();
-        if (!authSessionId.HasValue)
+        if (!authSessionId.HasValue
+            || await _sessionService.GetLiveSessionAsync(authSessionId.Value) is not { } userSession
+            || !HasPrefillAccess(userSession))
         {
             return Enumerable.Empty<DaemonSessionDto>();
         }
@@ -262,10 +276,8 @@ public abstract class PrefillDaemonHubBase<TDaemon> : Hub where TDaemon : Prefil
         return Context.Items.TryGetValue("SessionId", out var id) && id is Guid g ? g : null;
     }
 
-    protected void ValidateSessionAccess(
-        string sessionId,
-        out DaemonSession session,
-        bool allowPersistentAdmin = false)
+    // The right is read again for each call: it can end while the page stays connected.
+    private async Task<DaemonSession> ValidateSessionAccessAsync(string sessionId, bool allowPersistentAdmin = false)
     {
         var authSessionId = GetSessionId();
 
@@ -281,11 +293,13 @@ public abstract class PrefillDaemonHubBase<TDaemon> : Hub where TDaemon : Prefil
         var hasAccess = s.IsPersistent
             ? allowPersistentAdmin && isAdmin
             : authSessionId.HasValue && s.UserId == authSessionId.Value;
-        if (!hasAccess)
+        if (!hasAccess || !authSessionId.HasValue
+            || await _sessionService.GetLiveSessionAsync(authSessionId.Value) is not { } userSession
+            || !HasPrefillAccess(userSession))
         {
             throw new HubException("Access denied");
         }
 
-        session = s;
+        return s;
     }
 }

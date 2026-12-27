@@ -2,8 +2,7 @@ use anyhow::Result;
 use clap::Parser;
 use serde_json::json;
 use sqlx::PgPool;
-use sqlx::Row;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use lancache_processor::cache_repair;
@@ -113,12 +112,14 @@ const PRIMARY_URL_QUERY: &str = "SELECT DISTINCT le.\"Service\", le.\"Url\", le.
 
 /// Query the database for all URLs associated with an Epic game.
 /// Joins LogEntries with Downloads via DownloadId to find URLs for the specific game.
-/// Returns: (HashMap<URL, (service_lowercase, max_bytes_served)>, HashMap<URL, distinct non-empty HttpRange>)
+/// A request whose cache file another download in the swept datasource uses is left out, so the file stays.
+/// Returns: (HashMap<(service_lowercase, URL), max_bytes_served>, HashMap<URL, distinct non-empty HttpRange>)
 async fn get_epic_game_urls_from_db(
     pool: &PgPool,
     epic_app_id: &str,
     game_name: &str,
-) -> Result<(HashMap<String, (String, i64)>, HashMap<String, Vec<String>>)> {
+    datasource: &str,
+) -> Result<(HashMap<(String, String), i64>, HashMap<String, Vec<String>>)> {
     eprintln!("Querying database for Epic game URLs...");
 
     // Query LogEntries joined with Downloads to find all URLs for this Epic game
@@ -126,40 +127,17 @@ async fn get_epic_game_urls_from_db(
         .bind(epic_app_id)
         .fetch_all(pool)
         .await?;
+    let shared = removal_core::shared_with_other_downloads(
+        pool,
+        "LOWER(le2.\"Service\") = ANY($1) AND d2.\"EpicAppId\" IS DISTINCT FROM $2",
+        None,
+        epic_app_id,
+        datasource,
+        &rows,
+    )
+    .await?;
 
-    let mut url_data: HashMap<String, (String, i64)> = HashMap::new();
-    let mut range_sets: HashMap<String, HashSet<String>> = HashMap::new();
-
-    for row in rows {
-        let service: String = row.get("Service");
-        let url: String = row.get("Url");
-        let bytes_served: i64 = row.get("BytesServed");
-        let http_range: Option<String> = row.get("HttpRange");
-        let service_lower = service.to_lowercase();
-
-        if let Some(range) = http_range
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty() && *value != "-")
-        {
-            range_sets
-                .entry(url.clone())
-                .or_default()
-                .insert(range.to_string());
-        }
-
-        let entry = url_data
-            .entry(url)
-            .or_insert_with(|| (service_lower.clone(), 0));
-
-        // Track max bytes for chunk calculation
-        entry.1 = entry.1.max(bytes_served);
-    }
-
-    let logged_ranges: HashMap<String, Vec<String>> = range_sets
-        .into_iter()
-        .map(|(url, ranges)| (url, ranges.into_iter().collect()))
-        .collect();
+    let (url_data, logged_ranges) = removal_core::requests_to_remove(rows, &shared);
 
     eprintln!(
         "  Found {} unique URLs for Epic game '{}'",
@@ -230,7 +208,7 @@ async fn main() -> Result<()> {
     } else {
         removal_core::keep_set_boundary(&pool, args.newest_log_entry_id).await?
     };
-    let (url_data, logged_ranges) = get_epic_game_urls_from_db(&pool, &args.epic_app_id, game_name).await?;
+    let (url_data, logged_ranges) = get_epic_game_urls_from_db(&pool, &args.epic_app_id, game_name, &args.datasource).await?;
     let key_index = args
         .key_index
         .as_deref()
@@ -435,7 +413,8 @@ mod tests {
                 "Service" text NOT NULL,
                 "Url" text NOT NULL,
                 "BytesServed" bigint NOT NULL,
-                "HttpRange" text
+                "HttpRange" text,
+                "Datasource" text NOT NULL DEFAULT 'default'
             );
             INSERT INTO "Downloads" ("Id", "EpicAppId") VALUES (1, 'A1');
             INSERT INTO "LogEntries" ("DownloadId", "Service", "Url", "BytesServed", "HttpRange") VALUES
@@ -449,10 +428,13 @@ mod tests {
         .await
         .expect("create fixture tables");
 
-        let (urls, logged_ranges) = get_epic_game_urls_from_db(&pool, "A1", "Fortnite")
+        let (urls, logged_ranges) = get_epic_game_urls_from_db(&pool, "A1", "Fortnite", "default")
             .await
             .expect("query epic game urls");
-        assert!(urls.contains_key("/Builds/Org/o-1/chunk.chunk"));
+        assert!(urls.contains_key(&(
+            "epicgames".to_string(),
+            "/Builds/Org/o-1/chunk.chunk".to_string()
+        )));
         assert_eq!(
             logged_ranges.get("/Builds/Org/o-1/chunk.chunk"),
             Some(&vec!["bytes=12582912-13631487".to_string()])

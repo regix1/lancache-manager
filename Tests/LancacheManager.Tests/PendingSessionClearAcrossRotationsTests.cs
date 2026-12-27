@@ -1,5 +1,9 @@
+using LancacheManager.Core.Services;
+using LancacheManager.Infrastructure.Services;
 using LancacheManager.Middleware;
+using LancacheManager.Security;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace LancacheManager.Tests;
 
@@ -85,7 +89,15 @@ public sealed class PendingSessionClearAcrossRotationsTests
             {
                 Hold = order == SecondKeySave.WhileTheRotationEndsSessions
             };
-            rotation.ControllerContext.HttpContext.RequestServices = daemons;
+            // The rest of what the rotation finds through its request: the recovery it closes and the login stores it clears.
+            await using ServiceProvider services = new ServiceCollection()
+                .AddSingleton(installation.App.GetRequiredService<AccountClaimWindow>())
+                .AddSingleton(installation.App.GetRequiredService<SteamAuthStorageService>())
+                .AddSingleton(installation.Logins.Epic)
+                .AddSingleton(installation.Logins.Xbox)
+                .AddTransient<EpicPrefillDaemonService>(_ => daemons.GetService<EpicPrefillDaemonService>()!)
+                .BuildServiceProvider();
+            rotation.ControllerContext.HttpContext.RequestServices = services;
             var rotating = Task.Run(rotation.RegenerateApiKeyAsync);
             if (order == SecondKeySave.WhileTheRotationEndsSessions)
             {

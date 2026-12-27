@@ -28,7 +28,7 @@ public sealed class GuestPrefillConfigOrderTests : IDisposable
 
     private readonly string _root;
     private readonly ApiKeyService _apiKeyService;
-    private readonly StateService _stateService;
+    internal readonly OperationRepairTests.FailingStateService _stateService;
     private readonly IConfiguration _configuration;
 
     public GuestPrefillConfigOrderTests()
@@ -49,7 +49,7 @@ public sealed class GuestPrefillConfigOrderTests : IDisposable
             DataProtectionProvider.Create(new DirectoryInfo(Path.Combine(_root, "dp-keys"))),
             _apiKeyService,
             NullLogger<SecureStateEncryptionService>.Instance);
-        _stateService = new StateService(
+        _stateService = new OperationRepairTests.FailingStateService(
             NullLogger<StateService>.Instance,
             pathResolver,
             encryption,
@@ -72,7 +72,9 @@ public sealed class GuestPrefillConfigOrderTests : IDisposable
 
         var notifier = DispatchProxy.Create<ISignalRNotificationService, HeldNotifications>();
         var held = (HeldNotifications)(object)notifier;
+        // The default goes to everybody, the guest's right to that guest.
         held.ExpectedMethod = nameof(ISignalRNotificationService.NotifyAllAsync);
+        held.AlsoExpectedMethod = nameof(ISignalRNotificationService.NotifySessionAsync);
         held.HoldsEverySend = true;
         var controller = NewController(database, notifier);
 
@@ -98,6 +100,7 @@ public sealed class GuestPrefillConfigOrderTests : IDisposable
         Assert.Equal(3, stored.DurationHours);
 
         var pushes = held.Delivered.Where(push => push.EventName == SignalREvents.GuestPrefillConfigChanged).ToList();
+        Assert.All(pushes, push => Assert.Equal(nameof(ISignalRNotificationService.NotifyAllAsync), push.Method));
         Assert.Equal(new[] { true, false },
             pushes.Select(push => DefaultGuestPreferencesTests.ReadPayload<bool>(push.Payload, "enabledByDefault")));
         var lastPush = pushes.Last();
@@ -211,7 +214,7 @@ public sealed class GuestPrefillConfigOrderTests : IDisposable
 
     /// <summary>One request turns on Steam and Battle.net, and the Battle.net grant fails.</summary>
     [Fact]
-    public async Task AFailedSecondServiceStoresNeitherAndStillAnnouncesTheFirstAsync()
+    public async Task AFailedSecondServiceStoresNeitherAndAnnouncesNoRightAsync()
     {
         await using TestDatabase database = await TestDatabase.CreateAsync();
         await SeedEligibleGuestAsync(database);
@@ -233,9 +236,8 @@ public sealed class GuestPrefillConfigOrderTests : IDisposable
 
         Assert.Equal((false, 2), StoredDefault(PrefillPlatform.Steam));
         Assert.Equal((false, 2), StoredDefault(PrefillPlatform.BattleNet));
-        ScheduledRunReporterTests.CapturedEvent granted = Assert.Single(
-            notifier.Events, push => push.EventName == SignalREvents.GuestPrefillPermissionChanged);
-        Assert.Equal("steam", DefaultGuestPreferencesTests.ReadPayload<string>(granted.Payload, "service"));
+        Assert.Equal((0, 1), await GuestsWithTheRightAsync(database, PrefillPlatform.Steam));
+        Assert.DoesNotContain(notifier.Events, push => push.EventName == SignalREvents.GuestPrefillPermissionChanged);
     }
 
     /// <summary>The grant after the store fails: the default is stored already, so the save still answers well.</summary>
@@ -261,7 +263,7 @@ public sealed class GuestPrefillConfigOrderTests : IDisposable
         Assert.Equal((1, 2), await GuestsWithTheRightAsync(database, PrefillPlatform.Epic));
     }
 
-    private static Task<ActionResult<SetGuestPrefillConfigResponse>> SaveDefaultAsync(
+    internal static Task<ActionResult<SetGuestPrefillConfigResponse>> SaveDefaultAsync(
         AuthController controller, PrefillPlatform service, bool enabled, int hours) => service switch
         {
             PrefillPlatform.Steam => controller.SetGuestPrefillConfigAsync(
@@ -277,7 +279,7 @@ public sealed class GuestPrefillConfigOrderTests : IDisposable
             _ => throw new ArgumentOutOfRangeException(nameof(service))
         };
 
-    private (bool Enabled, int Hours) StoredDefault(PrefillPlatform service) => service switch
+    internal (bool Enabled, int Hours) StoredDefault(PrefillPlatform service) => service switch
     {
         PrefillPlatform.Steam => (_stateService.GetGuestPrefillEnabledByDefault(), _stateService.GetGuestPrefillDurationHours()),
         PrefillPlatform.Epic => (_stateService.GetEpicGuestPrefillEnabledByDefault(), _stateService.GetEpicGuestPrefillDurationHours()),
@@ -295,7 +297,7 @@ public sealed class GuestPrefillConfigOrderTests : IDisposable
     }
 
     /// <summary>Refuses a save that gives a guest the right for one service, or runs a step after the first such save.</summary>
-    private sealed class GuestGrantSaves : SaveChangesInterceptor
+    internal sealed class GuestGrantSaves : SaveChangesInterceptor
     {
         public PrefillPlatform? Refused { get; set; }
 
@@ -327,7 +329,7 @@ public sealed class GuestPrefillConfigOrderTests : IDisposable
         }
     }
 
-    private AuthController NewController(
+    internal AuthController NewController(
         TestDatabase database, GuestGrantSaves saves, ISignalRNotificationService? notifier = null)
         => NewController(
             database,
@@ -353,7 +355,10 @@ public sealed class GuestPrefillConfigOrderTests : IDisposable
             new PasswordHasher<UserAccount>(),
             new AccountLockout(NullLogger<AccountLockout>.Instance),
             new IdentityAuditService(database.Factory, NullLogger<IdentityAuditService>.Instance));
-        controller.ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() };
+        controller.ControllerContext = new ControllerContext
+        {
+            HttpContext = new DefaultHttpContext { RequestServices = new DaemonLookup() }
+        };
         return controller;
     }
 

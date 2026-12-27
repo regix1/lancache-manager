@@ -203,6 +203,17 @@ public class ConnectionTrackingService
         return connections.Count;
     }
 
+    /// <summary>
+    /// The sessions that hold at least one live connection now.
+    /// </summary>
+    internal Guid[] GetSessionIds()
+    {
+        lock (_sync)
+        {
+            return [.. _sessionToConnection.Keys];
+        }
+    }
+
     public bool IsDisconnected(Guid sessionId, long? authenticatedAt = null)
     {
         lock (_sync)

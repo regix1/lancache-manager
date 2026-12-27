@@ -85,7 +85,7 @@ To rotate the key, use one of these methods:
 
 ### Forgotten main administrator password
 
-The password can be reset without deleting the database or account. On the host, run `./data/scripts/reset-main-admin-password.sh`. [Password Recovery](password-recovery.md) covers other container names, Unraid, and source installs.
+The password can be reset without deleting the database or account. On the host, restart the container, then run `docker exec -it lancache-manager /scripts/reset-main-admin-password.sh`. [Password Recovery](password-recovery.md) covers other container names and source installs.
 
 ### Permission issues
 

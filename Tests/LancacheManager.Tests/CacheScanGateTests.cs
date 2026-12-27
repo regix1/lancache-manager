@@ -641,7 +641,7 @@ public sealed class CacheScanGateTests
         SetField(controller, "_cacheScanGate", Downloading());
         SetField(controller, "_operationTracker", OperationTrackerWithNothingRunning());
 
-        IActionResult result = await controller.GetCacheSizeAsync(force: false, CancellationToken.None);
+        IActionResult result = await controller.GetCacheSizeAsync(CancellationToken.None);
 
         var ok = Assert.IsType<OkObjectResult>(result);
         Assert.IsType<CacheSizeUnavailableResponse>(ok.Value);

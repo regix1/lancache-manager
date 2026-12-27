@@ -128,6 +128,7 @@ The downloadable list shows only the answers of successful requests. These route
 | `PUT /api/depots/rebuild/config/interval`, `PUT /api/epic/game-mappings/schedule/interval` | `400` | The interval is negative or above `8760`. |
 | The same two routes | `404` | The mapping schedule is not running, so the interval was not saved. |
 | `PATCH /api/logs/position`, `PATCH /api/logs/position/{datasourceName}` | `503` | The logs of a datasource cannot be read (`stageKey: "errors.logs.countFailed"`, with the name in `context.datasource`). No position changes. |
+| `PUT /api/accounts/{id}` | `403` | The request sets a new password on your own account (`stageKey: "errors.accounts.ownPassword"`). Use `POST /api/auth/password`, which asks for the current one. |
 | `POST /api/{platform}-daemon/sessions/{sessionId}/login` | `400` | `loginId` is missing or empty. Send a new GUID for each sign-in. |
 
 A prefill ban has no end date and lasts until you lift it. The ban routes ignore an `expiresAt` field.
@@ -140,7 +141,7 @@ docker exec lancache-manager cat /data/security/api_key.txt
 
 - **Regenerate** under **Management → Settings** replaces the key. The old key stops working at once.
 - The full key appears in the container log only when it is created or rotated. Later starts print only a hint.
-- If the primary administrator password is lost, run `./data/scripts/reset-main-admin-password.sh` on the host. See [Password Recovery](password-recovery.md).
+- If the primary administrator password is lost, restart the container and run `docker exec -it lancache-manager /scripts/reset-main-admin-password.sh` on the host. See [Password Recovery](password-recovery.md).
 
 !!! warning "Regenerating the key also resets access"
 
@@ -176,7 +177,7 @@ curl -b jar.txt http://cache.lan:8080/api/dashboard/batch
 curl http://cache.lan:8080/api/system/setup
 ```
 
-Prefills, cache scans and log processing return an operation id immediately instead of blocking. Poll the matching status endpoint, or subscribe to the SignalR hubs the UI uses.
+Prefills, cache scans and log processing return an operation id immediately instead of blocking. Poll the matching status endpoint, or subscribe to the SignalR hubs the UI uses. A hub refuses the session cookie alone: before each connection, read `token` from `GET /api/auth/hub-token` and send it in the `X-Hub-Token` header, or as `access_token` in the address.
 
 !!! note "The API is not separately versioned"
 

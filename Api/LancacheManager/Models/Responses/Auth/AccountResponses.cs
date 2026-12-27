@@ -18,6 +18,12 @@ public class AccountResponse
 
     public bool IsDisabled { get; set; }
 
+    /// <summary>
+    /// Whether the caller's own account has a password to change. Null on every other account: who signs in
+    /// without one is nobody else's business.
+    /// </summary>
+    public bool? HasPassword { get; set; }
+
     public DateTime CreatedAtUtc { get; set; }
 
     /// <summary>Null until the account signs in for the first time.</summary>
@@ -53,7 +59,8 @@ public class EditAccountRequest
     /// <summary>
     /// Null leaves the stored password alone, which is what renaming an account does. A value
     /// replaces it, which is the only way back in for an account that is not the main administrator:
-    /// the recovery endpoint resets that one account and no other.
+    /// the recovery endpoint resets that one account and no other. Refused on the caller's own account, whose
+    /// password changes through <c>POST /api/auth/password</c>.
     /// </summary>
     public string? Password { get; set; }
 

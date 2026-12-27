@@ -9,7 +9,7 @@ mod ingest_run;
 
 use std::fs;
 
-use corruption_removal::other_line;
+use corruption_removal::{missed_line, other_line};
 use deny_open::compile_open_deny_shim;
 use ingest_run::IngestSchema;
 use serde_json::json;
@@ -35,7 +35,7 @@ async fn a_corruption_removal_finishes_beside_a_log_the_app_may_not_open() {
         let logs = temp.path().join("logs");
         fs::create_dir_all(&logs).unwrap();
         for (name, second) in LOGS {
-            let miss = format!("[{SERVICE}] 10.0.2.9 / - - - [03/Jan/2026:12:00:{second:02} +0000] \"GET {URL} HTTP/1.1\" 206 1024 \"-\" \"Test\" \"MISS\" \"cdn.test\" \"bytes=0-1023\"\n");
+            let miss = missed_line(SERVICE, URL, second);
             fs::write(logs.join(name), miss + &other_line(second)).unwrap();
         }
         schema.import(&logs, temp.path(), &json!({ "access.log": 0 }), &[]);

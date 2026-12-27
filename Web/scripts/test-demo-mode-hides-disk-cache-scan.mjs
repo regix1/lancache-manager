@@ -9,8 +9,8 @@ import { ordersOf, server, settle, translator, withBrowser } from './transpile-m
  * The cache size read answers once for the whole app, so its answer is still there when a person
  * turns Demo Mode on in Settings and comes back to Management > Logs & Cache. The Disk Cache card
  * then shows no figure, no error and no refusal of the real cache, in whichever order the answer,
- * the switch and the way back come. A GET request that starts work, such as a forced scan, counts as a
- * change: it does not leave the page and its control is off, while the plain read still goes out. Opens the built app (run `npm run build` first) in Chromium,
+ * the switch and the way back come. A request that starts work, such as a scan, does not leave the
+ * page and its control is off. Opens the built app (run `npm run build` first) in Chromium,
  * with every request answered here. Runs only with PLAYWRIGHT_PATH set to a playwright-core
  * install whose Chromium is downloaded.
  */
@@ -119,14 +119,13 @@ const depotSchedule = () => ({
 });
 
 /**
- * The controls whose GET request starts work on the server. `starts` tells that request from the
- * plain read of the same path, and `reach` brings the control on screen.
+ * The controls that post work to the server without changing a setting. `reach` brings the control on
+ * screen.
  */
 const WORK_STARTS = [
   {
     section: 'storage',
-    path: SIZE,
-    starts: (query) => query.get('force') === 'true',
+    path: `${SIZE}/scan`,
     reach: async (page) => {
       const header = page.locator(`[role="button"]:has-text("${t(CARD_TITLE)}")`).first();
       await header.getByRole('button', { name: t('management.actions.menuLabel') }).click();
@@ -135,8 +134,7 @@ const WORK_STARTS = [
   },
   {
     section: 'integrations',
-    path: '/api/steam-api-keys/status',
-    starts: (query) => query.get('forceRefresh') === 'true',
+    path: '/api/steam-api-keys/status/refresh',
     reach: (page) =>
       sectionToggle(page, 'management.sections.integrations.steamCard.title').click(),
     control: 'common.refresh'
@@ -144,7 +142,6 @@ const WORK_STARTS = [
   {
     section: 'schedules',
     path: '/api/depots/rebuild/check-incremental',
-    starts: () => true,
     reach: async (page) => {
       // Demo Mode has no schedules, so there may be no row to open.
       const details = page.getByRole('button', { name: t('management.schedules.showDetails') });
@@ -155,12 +152,12 @@ const WORK_STARTS = [
 ];
 
 test(
-  'with Demo Mode on, no GET request that starts work on the server leaves the page, and its control is off',
+  'with Demo Mode on, no request that starts work on the server leaves the page, and its control is off',
   { skip: !process.env.PLAYWRIGHT_PATH },
   async () => {
     const wrong = [];
     await withBrowser(async (browser) => {
-      for (const { section, path, starts, reach, control } of WORK_STARTS)
+      for (const { section, path, reach, control } of WORK_STARTS)
         for (const demo of ['off', 'on']) {
           const sent = [];
           const serve = server({
@@ -185,8 +182,9 @@ test(
             language: 'en',
             stored: { 'management-active-section': 'settings' },
             route: (route) => {
-              const url = new URL(route.request().url());
-              if (url.pathname === path && starts(url.searchParams)) sent.push(url.href);
+              const request = route.request();
+              if (request.method() === 'POST' && new URL(request.url()).pathname === path)
+                sent.push(request.url());
               return serve(route);
             },
             tab: 'management',
@@ -210,7 +208,7 @@ test(
               continue;
             }
             if (usable) wrong.push(`"${t(control)}" can be used`);
-            if (sent.length > 0) wrong.push(`"${t(control)}" sent GET ${path}`);
+            if (sent.length > 0) wrong.push(`"${t(control)}" sent POST ${path}`);
           } finally {
             await context.close();
           }

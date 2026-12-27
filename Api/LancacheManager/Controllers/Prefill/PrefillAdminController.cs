@@ -382,8 +382,8 @@ public class PrefillAdminController : ControllerBase
     /// Bans a prefill user by session ID.
     /// </summary>
     /// <remarks>
-    /// Looks up the username from the session. A session an account the caller may not see started
-    /// answers as one that does not exist, so the ban cannot be used to confirm it is there.
+    /// Looks up the person and the username from the session and ends every prefill they run. A session an
+    /// account the caller may not see started answers as one that does not exist, so the ban cannot be used to confirm it is there.
     /// </remarks>
     [Authorize(Policy = "AccountHolder")]
     [HttpPost("bans/by-session/{sessionId}")]
@@ -420,17 +420,10 @@ public class PrefillAdminController : ControllerBase
                 ? cleanup
                 : StopSessionAsync(sessionId, "Banned by admin", PrefillDaemonServiceBase.BannedReasonKey,
                     force: true, adminSessionId);
+            Task<int> stoppingOthers = KickBannedSessionsAsync();
             await _notifications.NotifyAdminAsync(SignalREvents.PrefillBansChanged);
             GuestPrefillStopResult stopped = await stopping;
-            if (!stopped.Success)
-            {
-                var error = ApiResponse.Error("The ban was saved, but prefill cleanup is incomplete. Retry this action.",
-                    $"{stopped.FailedSessions} sessions and {stopped.PendingStarts} starts still require cleanup.");
-                error.StatusCode = StatusCodes.Status503ServiceUnavailable;
-                error.StageKey = "errors.prefill.banSavedCleanupIncomplete";
-                return StatusCode(StatusCodes.Status503ServiceUnavailable, error);
-            }
-            return Ok(ToBanDto(ban));
+            return BanAnswer(ban, new GuestPrefillStopResult(stopped.FailedSessions + await stoppingOthers, stopped.PendingStarts));
         }
         finally
         {
@@ -439,8 +432,24 @@ public class PrefillAdminController : ControllerBase
         }
     }
 
+    // Ends what a banned person or username still runs on every service and returns how many sessions could not be ended.
+    private async Task<int> KickBannedSessionsAsync() =>
+        (await Task.WhenAll(GetDaemons().Select(daemon => daemon.KickBannedSessionsAsync()))).Sum();
+
+    private ActionResult<BannedPrefillUserDto> BanAnswer(BannedPrefillUser ban, GuestPrefillStopResult stopped)
+    {
+        if (stopped.Success)
+            return Ok(ToBanDto(ban));
+
+        ErrorResponse error = ApiResponse.Error("The ban was saved, but prefill cleanup is incomplete. Retry this action.",
+            $"{stopped.FailedSessions} sessions and {stopped.PendingStarts} starts still require cleanup.");
+        error.StatusCode = StatusCodes.Status503ServiceUnavailable;
+        error.StageKey = "errors.prefill.banSavedCleanupIncomplete";
+        return StatusCode(StatusCodes.Status503ServiceUnavailable, error);
+    }
+
     /// <summary>
-    /// Bans a prefill user by username.
+    /// Bans a prefill user by username and ends the prefills that username runs.
     /// </summary>
     [Authorize(Policy = "AccountHolder")]
     [HttpPost("bans")]
@@ -464,9 +473,10 @@ public class PrefillAdminController : ControllerBase
         _logger.LogWarning("Admin session {AdminId} banned prefill user {Username}. Reason: {Reason}",
             adminSessionId, ban.Username, request.Reason);
 
+        Task<int> stopping = KickBannedSessionsAsync();
         await _notifications.NotifyAdminAsync(SignalREvents.PrefillBansChanged);
 
-        return Ok(ToBanDto(ban));
+        return BanAnswer(ban, new GuestPrefillStopResult(await stopping, PendingStarts: 0));
     }
 
     /// <summary>
@@ -518,8 +528,7 @@ public class PrefillAdminController : ControllerBase
             AppName = a.AppName,
             DepotCount = a.DepotCount,
             TotalBytes = a.TotalBytes,
-            CachedAtUtc = a.CachedAtUtc,
-            CachedBy = a.CachedBy
+            CachedAtUtc = a.CachedAtUtc
         }).ToList());
     }
 

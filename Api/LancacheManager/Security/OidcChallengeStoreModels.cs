@@ -1,8 +1,13 @@
 namespace LancacheManager.Security;
 
+/// <summary>A sign-in that was sent to an outside service and has not come back yet.</summary>
+/// <param name="ShownKeyHash">
+/// <see cref="ApiKeyService.HashOf"/> of the API key the sign-in showed, or null when it had to show none.
+/// </param>
 public sealed record OidcChallenge(
     string LoginId,
     long Revision,
     bool Setup,
     bool Owner,
-    DateTimeOffset ExpiresAtUtc);
+    DateTimeOffset ExpiresAtUtc,
+    string? ShownKeyHash);

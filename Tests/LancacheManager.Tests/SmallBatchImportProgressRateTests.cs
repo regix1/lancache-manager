@@ -52,7 +52,8 @@ public sealed class SmallBatchImportProgressRateTests
         var controller = new DataMigrationController(NullLogger<DataMigrationController>.Instance,
             notifications, tracker, queue,
             new ConfigurationBuilder().AddInMemoryCollection(settings).Build(),
-            OperationConflictTestServices.Create(tracker, NullLogger<OperationConflictChecker>.Instance), null!);
+            OperationConflictTestServices.Create(tracker, NullLogger<OperationConflictChecker>.Instance), null!)
+        { ControllerContext = StateTestMethods.RequestWithSignInOff() };
 
         var importing = Stopwatch.StartNew();
         await controller.ImportLancacheManagerAsync(HistoryImportStoredRowsTests.RequestFor(source, batchSize: 1));

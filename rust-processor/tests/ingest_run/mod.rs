@@ -1,6 +1,7 @@
 //! A throwaway PostgreSQL schema with the tables `log_processor` writes, and one `log_processor`
 //! run over a log file into it, shared by the ingest integration tests.
 
+use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -8,6 +9,7 @@ use std::process::{Command, Output};
 use std::str::FromStr;
 
 use lancache_processor::cache_utils;
+use lancache_processor::models::{clamp_chars, LOG_ENTRY_DATASOURCE_MAX_CHARS};
 use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions};
 
 fn test_database_url() -> String {
@@ -207,6 +209,19 @@ pub fn steam_line(url: &str) -> String {
     )
 }
 
+/// A schema with the depot table the Steam remover reads beside the import's tables.
+#[allow(dead_code)] // each test binary compiles this module; only removal tests run the Steam remover
+pub async fn create_schema(prefix: &str) -> IngestSchema {
+    let schema = IngestSchema::create(prefix).await;
+    sqlx::query(
+        r#"CREATE TABLE "SteamDepotMappings" ("AppId" bigint NOT NULL, "DepotId" bigint NOT NULL)"#,
+    )
+    .execute(&schema.pool)
+    .await
+    .unwrap();
+    schema
+}
+
 #[allow(dead_code)] // each test binary compiles this module; only removal tests seed rows directly
 pub async fn insert_download(
     pool: &PgPool,
@@ -250,6 +265,202 @@ pub async fn insert_log_entry(
     .expect("insert log entry")
 }
 
+/// One remover, a service whose files it removes, and how two games of that service are told apart.
+#[allow(dead_code)] // each test binary compiles this module; only the tests over every remover read these fields
+pub struct Remover {
+    pub source: &'static str,
+    pub program: &'static str,
+    pub service: &'static str,
+    pub key_column: &'static str,
+    pub removed_key: &'static str,
+    pub other_key: &'static str,
+    /// The value the remover takes after the log and cache folders.
+    pub target: &'static str,
+    pub arguments: &'static [&'static str],
+    /// A Battle.net, Riot or Xbox game's removal asks which files another game already holds.
+    pub named: bool,
+}
+
+#[allow(dead_code)] // each test binary compiles this module; only the tests over every remover use it
+pub const STEAM: Remover = Remover {
+    source: "cache_steam_remove.rs",
+    program: env!("CARGO_BIN_EXE_cache_steam_remove"),
+    service: "steam",
+    key_column: "SteamAppId",
+    removed_key: "440",
+    other_key: "570",
+    target: "440",
+    arguments: &[],
+    named: false,
+};
+
+#[allow(dead_code)] // each test binary compiles this module; only the tests over every remover use it
+pub const EPIC: Remover = Remover {
+    source: "cache_epic_remove.rs",
+    program: env!("CARGO_BIN_EXE_cache_epic_remove"),
+    service: "epicgames",
+    key_column: "EpicAppId",
+    removed_key: "Fortnite",
+    other_key: "Rocket",
+    target: "Fortnite",
+    arguments: &["--epic-app-id", "Fortnite"],
+    named: false,
+};
+
+#[allow(dead_code)] // each test binary compiles this module; only the tests over every remover use it
+pub const BLIZZARD: Remover = Remover {
+    source: "cache_blizzard_remove.rs",
+    program: env!("CARGO_BIN_EXE_cache_blizzard_remove"),
+    service: "blizzard",
+    key_column: "BattleNetAppId",
+    removed_key: "wow_classic",
+    other_key: "wow",
+    target: "WoW Classic",
+    arguments: &["--game-key", "wow_classic", "--service", "blizzard"],
+    named: true,
+};
+
+#[allow(dead_code)] // each test binary compiles this module; only the tests over every remover use it
+pub const XBOX: Remover = Remover {
+    source: "cache_xbox_remove.rs",
+    program: env!("CARGO_BIN_EXE_cache_xbox_remove"),
+    service: "xbox",
+    key_column: "XboxAppId",
+    removed_key: "9N1",
+    other_key: "9N2",
+    target: "Halo",
+    arguments: &["--game-key", "9N1", "--service", "xbox"],
+    named: true,
+};
+
+#[allow(dead_code)] // each test binary compiles this module; only the tests over every remover use it
+pub const REMOVERS: [Remover; 6] = [
+    STEAM,
+    EPIC,
+    BLIZZARD,
+    Remover {
+        source: "cache_riot_remove.rs",
+        program: env!("CARGO_BIN_EXE_cache_riot_remove"),
+        service: "riot",
+        key_column: "RiotAppId",
+        removed_key: "valorant",
+        other_key: "bacon",
+        target: "VALORANT",
+        arguments: &["--game-key", "valorant", "--service", "riot"],
+        named: true,
+    },
+    XBOX,
+    // A whole service has no other game; the two keys only make two downloads of it.
+    Remover {
+        source: "cache_service_remove.rs",
+        program: env!("CARGO_BIN_EXE_cache_service_remove"),
+        service: "wsus",
+        key_column: "XboxAppId",
+        removed_key: "9N1",
+        other_key: "9N2",
+        target: "wsus",
+        arguments: &[],
+        named: false,
+    },
+];
+
+/// Compares the removers in `src/`, by file name, with [`REMOVERS`], so a test over every remover cannot leave a
+/// new one out.
+#[allow(dead_code)] // each test binary compiles this module; only the tests over every remover use it
+pub fn assert_every_remover_runs() {
+    let sources: BTreeSet<String> = fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("src"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.starts_with("cache_") && name.ends_with("_remove.rs"))
+        .collect();
+    let covered: BTreeSet<String> = REMOVERS
+        .iter()
+        .map(|remover| remover.source.to_string())
+        .collect();
+    assert_eq!(sources, covered, "this test does not run every remover");
+}
+
+/// One download of the game `key` with a log row for each of `urls`, as the import stores them: the download has the
+/// datasource's whole name, its log rows the name cut to their column. Returns the id of the last log row.
+#[allow(dead_code)] // each test binary compiles this module; only the tests over every remover use it
+pub async fn add_download(
+    pool: &PgPool,
+    remover: &Remover,
+    key: &str,
+    datasource: &str,
+    depot: Option<i64>,
+    urls: &[&str],
+) -> i64 {
+    let id = insert_download(pool, remover.service, key, datasource).await;
+    let column = remover.key_column;
+    sqlx::query(&format!(
+        r#"UPDATE "Downloads" SET "BattleNetAppId" = NULL WHERE "Id" = {id}"#
+    ))
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(&format!(
+        r#"UPDATE "Downloads" SET "{column}" = '{key}', "DepotId" = $1 WHERE "Id" = {id}"#
+    ))
+    .bind(depot)
+    .execute(pool)
+    .await
+    .unwrap();
+    let stored_name = clamp_chars(datasource, LOG_ENTRY_DATASOURCE_MAX_CHARS);
+    let mut last_row = 0;
+    for url in urls {
+        last_row = insert_log_entry(pool, remover.service, url, id, stored_name).await;
+    }
+    sqlx::query(r#"UPDATE "LogEntries" SET "DepotId" = $1 WHERE "DownloadId" = $2"#)
+        .bind(depot)
+        .bind(id)
+        .execute(pool)
+        .await
+        .unwrap();
+    last_row
+}
+
+/// Runs the remover on `cache` for `datasource` with `extra` arguments, and returns its report. Its log folder and
+/// its report stand in `folder`.
+#[allow(dead_code)] // each test binary compiles this module; only the tests over every remover use it
+pub fn run_remover(
+    schema: &IngestSchema,
+    remover: &Remover,
+    datasource: &str,
+    folder: &Path,
+    cache: &Path,
+    extra: &[&str],
+) -> Result<serde_json::Value, String> {
+    let logs = folder.join("logs");
+    fs::create_dir_all(&logs).unwrap();
+    let report = folder.join("report.json");
+    let output = Command::new(remover.program)
+        .args(remover.arguments)
+        .args(extra)
+        .arg("--slice-size")
+        .arg(cache_utils::DEFAULT_SLICE_SIZE.to_string())
+        .arg("--skip-db-delete")
+        .arg("--datasource")
+        .arg(datasource)
+        .arg("--")
+        .arg(&logs)
+        .arg(cache)
+        .arg(remover.target)
+        .arg(&report)
+        .arg(folder.join("progress.json"))
+        .env("DATABASE_URL", schema.scoped_database_url())
+        .output()
+        .unwrap();
+    if !output.status.success() {
+        return Err(format!(
+            "{} failed:\n{}",
+            remover.source,
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    Ok(serde_json::from_slice(&fs::read(&report).unwrap()).unwrap())
+}
+
 #[allow(dead_code)] // each test binary compiles this module; only the sweep reuse tests run the Blizzard remover
 pub const DATASOURCE: &str = "alpha";
 #[allow(dead_code)] // each test binary compiles this module; only the sweep reuse tests run the Blizzard remover
@@ -282,7 +493,13 @@ pub fn write_slice_zero(cache: &Path, base: &str, total_bytes: u64) -> PathBuf {
 #[allow(dead_code)] // each test binary compiles this module; only the sweep reuse tests write slices
 pub fn write_slice(cache: &Path, base: &str, index: u64) -> PathBuf {
     let key = slice_key(base, cache_utils::DEFAULT_SLICE_SIZE, index);
-    let path = cache_utils::cache_path_for_digest(cache, cache_utils::calculate_md5_digest(&key));
+    write_keyed_file(cache, &key)
+}
+
+/// Writes the cache file of the whole `key` and returns its path.
+#[allow(dead_code)] // each test binary compiles this module; only the sweep reuse tests write slices
+pub fn write_keyed_file(cache: &Path, key: &str) -> PathBuf {
+    let path = cache_utils::cache_path_for_digest(cache, cache_utils::calculate_md5_digest(key));
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(&path, format!("\nKEY: {key}\nbody")).unwrap();
     path

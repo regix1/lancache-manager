@@ -6,7 +6,10 @@ using LancacheManager.Infrastructure.Services;
 using LancacheManager.Models;
 using LancacheManager.Security;
 using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace LancacheManager.Tests;
@@ -59,6 +62,30 @@ internal static class StateTestMethods
                 .AddInMemoryCollection(environment.ToDictionary(variable => variable.Key, variable => variable.Value))
                 .Build(),
             dbContextFactory: null!);
+
+    /// <summary>A request to an app with sign-in off, for a controller that a test builds without the app.</summary>
+    internal static ControllerContext RequestWithSignInOff()
+    {
+        IConfiguration configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["Security:EnableAuthentication"] = "false" })
+            .Build();
+        return new ControllerContext
+        {
+            HttpContext = new DefaultHttpContext
+            {
+                RequestServices = new ServiceCollection()
+                    .AddSingleton(configuration)
+                    .AddSingleton(new SessionService(
+                        dbContextFactory: null!,
+                        apiKeyService: null!,
+                        NullLogger<SessionService>.Instance,
+                        stateService: null!,
+                        signalR: null!,
+                        configuration))
+                    .BuildServiceProvider()
+            }
+        };
+    }
 
     internal static SteamAuthStorageService SteamStoreOf(StateService state)
         => (SteamAuthStorageService)CacheScanGateHarness.GetField(state, "_steamAuthStorage")!;

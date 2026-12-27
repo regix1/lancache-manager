@@ -246,7 +246,11 @@ export const VIEWS = {
     placeholder: says('management.cache.calculatingSize'),
     works: { json: { available: false } },
     loaded: t('management.cache.clickScanToCalculate'),
-    menu: { card: 'management.cache.title', item: 'management.cache.refreshCacheSize' }
+    menu: {
+      card: 'management.cache.title',
+      item: 'management.cache.refreshCacheSize',
+      posts: '/api/cache/size/scan'
+    }
   },
   'the Users page': {
     tab: 'users',
@@ -339,7 +343,8 @@ export const VIEWS = {
  * the Actions menu on the card titled `card` (`menu`) or from `reload` (which starts one in some
  * other way), the button of each box looks busy, keeps its word and width, and sends nothing when
  * it is pressed. The menu's entry is disabled. With `again` the menu's read then fails over the
- * loaded card too, and the buttons are looked at during one more.
+ * loaded card too, and the buttons are looked at during one more. An entry that starts work sends a
+ * POST to `posts` (in `menu`) in place of the read; it counts and is held like one.
  *
  * `failing` is the answer of the failed reads, `prepare` changes the page before its box is looked
  * for, `onFailed` after the first failure, and `picture` gets the page at each step.
@@ -381,7 +386,8 @@ export const checkRetryKeepsHeight = async (
       // The Storage page announces a stored game scan in a line that fades later and takes its height along.
       if (asked.pathname === '/api/games/detect/cached')
         return request.fulfill({ json: { hasCachedResults: false } });
-      if (asked.pathname !== url && asked.href !== url) return base(request);
+      const posted = request.request().method() === 'POST' && asked.pathname === menu?.posts;
+      if (!posted && asked.pathname !== url && asked.href !== url) return base(request);
       reads += 1;
       return request.fulfill(await read.promise);
     },

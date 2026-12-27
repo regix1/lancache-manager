@@ -82,6 +82,8 @@ public sealed class DatasourceRemovalTests
             .ToList();
         Assert.Equal(new[] { 9, 9, 11 }, progress.Select(update => update.FilesDeleted));
         Assert.Equal(new[] { 200L, 200L, 230L }, progress.Select(update => update.BytesFreed));
+        // The ending event goes out after the tracker shows the run as ended.
+        await harness.WaitForCompleteMessageAsync();
         var complete = Assert.IsType<SignalRNotifications.ServiceRemovalComplete>(
             Assert.Single(
                 harness.ReadMessages(),

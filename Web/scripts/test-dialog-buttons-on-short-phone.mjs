@@ -244,22 +244,23 @@ test(
         test: [],
         save: []
       };
-      const base = server({
-        ...makeStub(),
-        '/api/steam-api-keys/status': {
-          version: 'V1NoKey',
-          isV2Available: false,
-          isV1Available: false,
-          hasApiKey: false,
-          isFullyOperational: false,
-          message: '',
-          lastChecked: '2026-11-11T18:05:16Z',
-          canManage: true
-        }
-      });
+      const keyStatus = {
+        version: 'V1NoKey',
+        isV2Available: false,
+        isV1Available: false,
+        hasApiKey: false,
+        isFullyOperational: false,
+        message: '',
+        lastChecked: '2026-11-11T18:05:16Z',
+        canManage: true
+      };
+      const base = server({ ...makeStub(), '/api/steam-api-keys/status': keyStatus });
       const route = async (reqRoute) => {
         const request = reqRoute.request();
         const { pathname } = new URL(request.url());
+        if (pathname === '/api/steam-api-keys/status/refresh') {
+          return reqRoute.fulfill({ json: keyStatus });
+        }
         if (request.method() === 'POST' && pathname === '/api/steam-api-keys/test') {
           const next = answersQueue.test.shift();
           assert.ok(next, 'unexpected extra POST /api/steam-api-keys/test');

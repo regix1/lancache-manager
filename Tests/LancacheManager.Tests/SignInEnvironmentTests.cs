@@ -304,7 +304,8 @@ public sealed class SignInEnvironmentTests : IDisposable
         var signIns = NewSignInService(access, database.Factory, state, configuration, notifications);
         var settings = Assert.IsType<OidcSettings>(access.GetLoginSettings("customOidc", setup: true));
 
-        var signIn = await signIns.TryCreateSessionAsync(settings, owner: true, Authority, "owner-subject", new DefaultHttpContext());
+        ExternalSignInResult? signIn = await signIns.TryCreateSessionAsync(
+            settings, owner: true, Authority, "owner-subject", new DefaultHttpContext(), setup: true);
         Assert.NotNull(signIn);
         Assert.True(await signIns.CompleteSetupAsync(
             signIn,
@@ -978,6 +979,8 @@ public sealed class SignInEnvironmentTests : IDisposable
         var signIns = SocialLoginTests.NewSignIns(
             access, database.Factory, NewSessions(database.Factory, state, configuration), notifications);
 
+        await SeedMainAdministratorAsync(database);
+
         var first = await signIns.TryCreateSessionAsync(settings, owner: false, Authority, "newcomer", new DefaultHttpContext());
 
         Assert.NotNull(first);
@@ -1012,6 +1015,7 @@ public sealed class SignInEnvironmentTests : IDisposable
             .AddInterceptors(new AccountArrivesFirst(database.Options, accountId))
             .Options);
         var signIns = SocialLoginTests.NewSignIns(access, racing, NewSessions(database.Factory, state, configuration));
+        await SeedMainAdministratorAsync(database);
 
         var signIn = await signIns.TryCreateSessionAsync(settings, owner: false, Authority, "newcomer", new DefaultHttpContext());
 
@@ -1019,7 +1023,7 @@ public sealed class SignInEnvironmentTests : IDisposable
         Assert.Equal(accountId, signIn.AccountId);
         Assert.False(signIn.AccountCreated);
         await using var check = database.Factory.CreateDbContext();
-        Assert.Equal(accountId, (await check.UserAccounts.SingleAsync()).Id);
+        Assert.Equal(accountId, (await check.UserAccounts.SingleAsync(account => !account.IsMainAdmin)).Id);
     }
 
     [Fact]
@@ -1035,6 +1039,7 @@ public sealed class SignInEnvironmentTests : IDisposable
         access.ForgetAccounts([second]);
 
         Assert.NotEqual(settings.Revision, access.GetLoginSettings("customOidc", setup: false)?.Revision);
+        await SeedMainAdministratorAsync(database);
         var signIn = await NewSignInService(access, database.Factory, state, configuration)
             .TryCreateSessionAsync(settings, owner: false, Authority, "first", new DefaultHttpContext());
         Assert.NotNull(signIn);
@@ -1189,6 +1194,11 @@ public sealed class SignInEnvironmentTests : IDisposable
             DispatchProxy.Create<ISignalRNotificationService, AccountLoginTests.SilentNotifications>(),
             configuration);
 
+    /// <summary>A person gets an account only while there is a main administrator.</summary>
+    private static Task SeedMainAdministratorAsync(TestDatabase database)
+        => EventWindowLinkTests.SeedAsync(
+            database, SignInModeScene.Account(Guid.NewGuid(), "administrator", SessionType.Admin, mainAdmin: true));
+
     private static ExternalSignInService NewSignInService(
         AccessService access,
         IDbContextFactory<AppDbContext> contexts,
@@ -1319,8 +1329,9 @@ public sealed class SignInEnvironmentTests : IDisposable
             }
             var caller = AccountResetTests.Session(ownerId, "live");
             caller.SessionType = SessionType.Admin;
-            // The removal of the other accounts resolves the three login stores from the request.
+            // The change of the key closes a recovery and clears the three login stores, found through the request.
             ServiceProvider services = new ServiceCollection()
+                .AddSingleton(new AccountClaimWindow(NullLogger<AccountClaimWindow>.Instance))
                 .AddSingleton(_steam)
                 .AddSingleton(_epic)
                 .AddSingleton(_xbox)

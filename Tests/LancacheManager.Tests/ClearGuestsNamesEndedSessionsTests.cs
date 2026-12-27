@@ -16,8 +16,8 @@ using Microsoft.Extensions.Logging.Abstractions;
 namespace LancacheManager.Tests;
 
 /// <summary>
-/// Clear guests tells every window which guest sessions it ended, and each window signs out only when
-/// its own session is named (<c>handleSessionsCleared</c> in <c>Web/src/contexts/AuthContext.tsx</c>). A guest who signs in while
+/// Clear guests tells the open Users pages which guest sessions it ended, and each ended guest its own end
+/// (<c>handleSessionRevoked</c> in <c>Web/src/contexts/AuthContext.tsx</c>). A guest who signs in while
 /// the clear runs holds a session the clear never read, so its window stays signed in; a guest who signed
 /// in before the clear read its list is ended with the rest. Both orders are run: the new guest's sign-in
 /// lands before the clear reads the guest list, or after it, while the clear is revoking the old guest.
@@ -89,8 +89,17 @@ public sealed class ClearGuestsNamesEndedSessionsTests : IDisposable
             ? "the new guest signed in while the clear was revoking the old guest"
             : "the new guest signed in before the clear read the guest list";
         var expected = signsInWhileTheClearRuns ? new[] { oldGuest.Id } : new[] { oldGuest.Id, newGuest.Id };
-        var events = ((RecordingNotificationProxy)(object)notifications).Invocations
-            .Where(call => call.Method == nameof(ISignalRNotificationService.NotifyAllAsync)
+        var recorded = (RecordingNotificationProxy)(object)notifications;
+        // Each ended guest hears of its own end alone, and the open Users pages of all of them.
+        Assert.Equal(
+            expected.Select(DownloadHub.SessionGroup).Order(),
+            recorded.Invocations
+                .Where(call => call.Method == nameof(ISignalRNotificationService.NotifyGroupAsync)
+                    && Equals(call.Args[1], SignalREvents.UserSessionRevoked))
+                .Select(call => (string)call.Args[0]!)
+                .Order());
+        List<JsonElement> events = recorded.Invocations
+            .Where(call => call.Method == nameof(ISignalRNotificationService.NotifyAdminAsync)
                 && call.Args.Length > 1
                 && Equals(call.Args[0], SignalREvents.UserSessionsCleared))
             .Select(call => JsonSerializer.SerializeToElement(call.Args[1], JsonSerializerOptions.Web))

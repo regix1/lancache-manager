@@ -37,6 +37,7 @@ public class XboxGameMappingController : ControllerBase
     /// Gets all Xbox game mappings, optionally paginated.
     /// </summary>
     [HttpGet]
+    [Authorize(Roles = "admin")]
     [ProducesResponseType(typeof(List<XboxGameMappingDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<List<XboxGameMappingDto>>> GetAllMappingsAsync(
         [FromQuery] int? skip = null,
@@ -164,6 +165,7 @@ public class XboxGameMappingController : ControllerBase
     /// Search games by title (case-insensitive partial match).
     /// </summary>
     [HttpGet("search")]
+    [Authorize(Roles = "admin")]
     [ProducesResponseType(typeof(List<XboxGameMappingDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<List<XboxGameMappingDto>>> SearchGamesAsync(
         [FromQuery] string q,

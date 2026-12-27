@@ -115,7 +115,7 @@ public sealed class CacheControllerCancelTests
         await canceled.CancelAsync();
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
-            () => controller.GetCacheSizeAsync(force: false, canceled.Token));
+            () => controller.GetCacheSizeAsync(canceled.Token));
     }
 
     // The stale answer the size read falls back to is the same saved-scan read, so it stops the same way.

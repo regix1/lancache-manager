@@ -6,6 +6,7 @@ using LancacheManager.Hubs;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
 using LancacheManager.Infrastructure.Utilities;
+using LancacheManager.Security;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
@@ -24,6 +25,7 @@ public class ThemeController : ControllerBase
     private readonly IStateService _stateRepository;
     private readonly ISignalRNotificationService _notifications;
     private readonly UserPreferencesService _preferencesService;
+    private readonly SessionService _sessionService;
 
     // System theme IDs that cannot be deleted
     private static readonly string[] _systemThemes = { AppState.DefaultThemeId, "light-default", "graphite" };
@@ -52,12 +54,14 @@ public class ThemeController : ControllerBase
         IPathResolver pathResolver,
         IStateService stateRepository,
         ISignalRNotificationService notifications,
-        UserPreferencesService preferencesService)
+        UserPreferencesService preferencesService,
+        SessionService sessionService)
     {
         _logger = logger;
         _stateRepository = stateRepository;
         _notifications = notifications;
         _preferencesService = preferencesService;
+        _sessionService = sessionService;
 
         _themesPath = pathResolver.GetThemesDirectory();
 
@@ -334,10 +338,13 @@ public class ThemeController : ControllerBase
                     throw;
                 }
 
-                foreach ((Guid sessionId, UserPreferencesService.UserPreferencesDto preferences) in moved)
+                foreach (SessionAudience audience in _sessionService.GetAudiences(moved.Keys))
                 {
+                    Guid sessionId = audience.SessionId;
+                    UserPreferencesService.UserPreferencesDto preferences = moved[sessionId];
                     UserPreferencesController.RedactForBroadcast(preferences);
-                    PushOrder.Send(() => _notifications.NotifyAllAsync(SignalREvents.UserPreferencesUpdated, new { sessionId, preferences }));
+                    PushOrder.Send(() => _notifications.NotifySessionAsync(
+                        SignalREvents.UserPreferencesUpdated, new { sessionId, preferences }, audience));
                 }
             }
             finally

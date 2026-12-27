@@ -74,6 +74,8 @@ CT05  Api/LancacheManager/Controllers/Base/DaemonControllerBase.cs  DaemonContro
 CT05  Api/LancacheManager/Controllers/Base/DaemonControllerBase.cs  DaemonControllerBase.ProvideCredentialAsync  changes the session's sign-in state by sending a credential to the daemon; must not stop when the browser disconnects
 CT05  Api/LancacheManager/Controllers/Base/DaemonControllerBase.cs  DaemonControllerBase.CancelLoginAsync  changes the session's sign-in state by canceling a pending login; must not stop when the browser disconnects
 # Api/LancacheManager/Controllers/Cache/CacheController.cs
+CT05  Api/LancacheManager/Controllers/Cache/CacheController.cs  CacheController.StartCacheSizeScanAsync  starts or queues a scan of the cache size; must not stop when the browser disconnects
+CT06  Api/LancacheManager/Controllers/Cache/CacheController.cs  CacheController.StartCacheSizeScanAsync  takes no request token, so the queue call runs with none; must not stop when the browser disconnects
 CT05  Api/LancacheManager/Controllers/Cache/CacheController.cs  CacheController.ClearAllCacheAsync  starts or queues a clear of every datasource's cache files; must not stop when the browser disconnects
 CT06  Api/LancacheManager/Controllers/Cache/CacheController.cs  CacheController.ClearAllCacheAsync  takes no request token, so its mount checks run with none and stay bounded by LogMount.AnswerLimit; must not stop when the browser disconnects
 CT05  Api/LancacheManager/Controllers/Cache/CacheController.cs  CacheController.ClearDatasourceCacheAsync  starts or queues a clear of one datasource's cache files; must not stop when the browser disconnects

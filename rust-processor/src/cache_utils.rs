@@ -153,18 +153,18 @@ pub fn physical_slices_for_request(
         ObservedByteRange::NoRange => vec![
             PhysicalCacheSlice {
                 kind: CacheSliceKind::NoRange,
-                exact_path: calculate_cache_path_no_range(cache_dir, &service, &normalized_uri),
+                exact_path: calculate_cache_path_no_range(cache_dir, &service, raw_url),
             },
             PhysicalCacheSlice {
                 kind: CacheSliceKind::Noslice,
-                exact_path: calculate_cache_path_noslice(cache_dir, &service, &normalized_uri),
+                exact_path: calculate_cache_path_noslice(cache_dir, &service, raw_url),
             },
         ],
         ObservedByteRange::Inclusive { .. } => aligned_slice_ranges(&observed_range, slice_size)?
             .into_iter()
             .map(|(start, end)| PhysicalCacheSlice {
                 kind: CacheSliceKind::Ranged { start, end },
-                exact_path: calculate_cache_path(cache_dir, &service, &normalized_uri, start, end),
+                exact_path: calculate_cache_path(cache_dir, &service, raw_url, start, end),
             })
             .collect(),
     };
@@ -1011,7 +1011,12 @@ pub fn bare_metal_object_key_base(service: &str, url: &str) -> Option<String> {
 /// Monolithic mirrors the candidate builders: lowercased service + `nginx_cache_uri`.
 /// `None` only for a bare-metal service without a stock vhost.
 pub fn object_key_base(service: &str, url: &str) -> Option<String> {
-    match active_key_scheme() {
+    object_key_base_for(active_key_scheme(), service, url)
+}
+
+/// [`object_key_base`] under the given key scheme.
+pub fn object_key_base_for(scheme: CacheKeyScheme, service: &str, url: &str) -> Option<String> {
+    match scheme {
         CacheKeyScheme::BareMetal => bare_metal_object_key_base(service, url),
         CacheKeyScheme::Monolithic => Some(format!(
             "{}{}",
@@ -1019,6 +1024,13 @@ pub fn object_key_base(service: &str, url: &str) -> Option<String> {
             nginx_cache_uri(url)
         )),
     }
+}
+
+/// Names the cached object of (service, url). Two requests share their cache files exactly when this
+/// is the same, however their stored URLs are written: most keys leave the query out and all of them
+/// but the `$request_uri` ones hold the decoded path. `None` when no file can belong to the request.
+pub fn object_file_key(scheme: CacheKeyScheme, service: &str, url: &str) -> Option<u128> {
+    object_key_base_for(scheme, service, url).map(|base| calculate_md5_digest(&base))
 }
 
 /// Recover the base `object_key_base` produced from a literal cache key read off a file's

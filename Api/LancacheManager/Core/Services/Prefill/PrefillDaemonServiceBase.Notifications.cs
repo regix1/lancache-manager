@@ -745,8 +745,12 @@ public abstract partial class PrefillDaemonServiceBase
         await BroadcastToSubscribersAsync(session, EventCredentialChallenge,
             new { sessionId = session.Id, challenge });
 
+        // The question of a personal prefill is for its own page only.
+        if (!session.IsPersistent)
+            return;
+
         // Liveness fence: the subscriber fan-out above can outlast a teardown that won the bounded drain;
-        // don't mirror the challenge to the account holders for a session that is no longer the live instance.
+        // don't mirror the challenge to the administrators for a session that is no longer the live instance.
         lock (session.PrefillLock)
         {
             if (!IsSessionLive(session) || session.Status != DaemonSessionStatus.Active ||
@@ -763,7 +767,7 @@ public abstract partial class PrefillDaemonServiceBase
         // daemon emits it instead of waiting on the REST challenge poll. A challenge carries sign-in codes, so
         // AdminGroup, which the role "user" joins too, does not get this copy.
         await _notifications.NotifyGroupAsync(
-            await IsOwnedByMainAdminAsync(session) ? DownloadHub.MainAdminGroup : DownloadHub.AdminRoleGroup,
+            DownloadHub.AdminRoleGroup,
             EventCredentialChallenge,
             new { sessionId = session.Id, challenge });
     }

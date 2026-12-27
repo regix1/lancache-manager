@@ -259,7 +259,7 @@ public sealed class DatabaseResetPrefillSessionsHttpTests
         var tracker = host.Application.Services.GetRequiredService<IUnifiedOperationTracker>();
         for (var attempt = 0; attempt < 400; attempt++)
         {
-            if (tracker.GetOperation(operationId) is { Status: OperationStatus.Completed or OperationStatus.Failed or OperationStatus.Canceled } operation)
+            if (tracker.GetOperation(operationId) is { } operation && CacheScanDetectionPhaseTests.HasEnded(operation))
             {
                 return operation;
             }

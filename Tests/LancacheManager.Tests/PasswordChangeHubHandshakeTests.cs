@@ -48,6 +48,9 @@ public sealed class PasswordChangeHubHandshakeTests
             tokenCookie = EndpointAuthorizationHost.ExtractSessionCookie(login);
         }
         await EndpointAuthorizationHost.PrimeAntiforgeryAsync(ownerClient);
+        // The session goes on through each password change, and so does the page's token for it.
+        using HttpClient page = host.Application.Server.CreateClient();
+        string pageToken = await DownloadHubCookieConnectionTests.HubTokenAsync(page, tokenCookie);
 
         // Order 1: upgrade and handshake complete before the password change.
         var registeredSockets = new List<(string HubPath, SignedInHubSocket Socket)>();
@@ -55,7 +58,7 @@ public sealed class PasswordChangeHubHandshakeTests
         {
             foreach (var hubPath in hubPaths)
             {
-                var socket = new SignedInHubSocket(await OpenHubSocketAsync(host, hubPath, tokenCookie));
+                var socket = new SignedInHubSocket(await OpenHubSocketAsync(host, hubPath, tokenCookie, pageToken));
                 registeredSockets.Add((hubPath, socket));
                 await socket.SendFrameAsync(SignedInHubSocket.HandshakeFrame, IoTimeout);
                 await socket.SendFrameAsync(SignedInHubSocket.ProbeFrame, IoTimeout);
@@ -92,7 +95,7 @@ public sealed class PasswordChangeHubHandshakeTests
         {
             foreach (var hubPath in hubPaths)
             {
-                var socket = new SignedInHubSocket(await OpenHubSocketAsync(host, hubPath, oldCookie));
+                var socket = new SignedInHubSocket(await OpenHubSocketAsync(host, hubPath, oldCookie, pageToken));
                 pendingSockets.Add((hubPath, socket));
             }
 
@@ -126,18 +129,19 @@ public sealed class PasswordChangeHubHandshakeTests
         foreach (var hubPath in hubPaths)
         {
             await Assert.ThrowsAsync<InvalidOperationException>(
-                () => OpenHubSocketAsync(host, hubPath, oldCookie));
+                () => OpenHubSocketAsync(host, hubPath, oldCookie, pageToken));
         }
 
         // Positive control: a new connection carrying the reissued cookie connects and receives updates.
-        using var reissuedSocket = new SignedInHubSocket(await OpenHubSocketAsync(host, "/hubs/downloads", tokenCookie));
+        using var reissuedSocket = new SignedInHubSocket(
+            await OpenHubSocketAsync(host, "/hubs/downloads", tokenCookie, pageToken));
         await reissuedSocket.SendFrameAsync(SignedInHubSocket.HandshakeFrame, IoTimeout);
         Assert.True(
             await reissuedSocket.ReadUntilAsync(SignalREvents.ActivityUpdated, IoTimeout),
             "The download hub did not accept a new connection carrying the reissued cookie after a password change.");
     }
 
-    private static string[] MappedHubPaths(EndpointAuthorizationHost host)
+    internal static string[] MappedHubPaths(EndpointAuthorizationHost host)
     {
         return host.Application.Services.GetRequiredService<EndpointDataSource>().Endpoints
             .OfType<RouteEndpoint>()
@@ -167,16 +171,19 @@ public sealed class PasswordChangeHubHandshakeTests
         return EndpointAuthorizationHost.ExtractSessionCookie(response);
     }
 
-    private static async Task<WebSocket> OpenHubSocketAsync(
+    /// <summary>Opens a web socket as a browser does, with the page's token in the address when there is one.</summary>
+    internal static async Task<WebSocket> OpenHubSocketAsync(
         EndpointAuthorizationHost host,
         string hubPath,
-        string cookie)
+        string cookie,
+        string? pageToken = null)
     {
         var webSocketClient = host.Application.Server.CreateWebSocketClient();
         webSocketClient.ConfigureRequest = request => request.Headers.Cookie = cookie;
         using CancellationTokenSource timeout = new();
         timeout.CancelAfter(IoTimeout);
-        return await webSocketClient.ConnectAsync(new Uri($"ws://localhost{hubPath}"), timeout.Token);
+        string query = pageToken is null ? string.Empty : $"?access_token={Uri.EscapeDataString(pageToken)}";
+        return await webSocketClient.ConnectAsync(new Uri($"ws://localhost{hubPath}{query}"), timeout.Token);
     }
 
     private static async Task<bool> WaitForCloseAsync(WebSocket socket, TimeSpan timeout)

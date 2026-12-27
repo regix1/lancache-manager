@@ -63,10 +63,13 @@ export const useSteamWebApiStatusState = () => {
           setLoading(true);
         }
 
-        const response = await fetch(
-          `/api/steam-api-keys/status?forceRefresh=${forceRefresh}`,
-          ApiService.getFetchOptions({ startsWork: forceRefresh })
-        );
+        // A forced refresh asks Steam, which can take longer than a save, so it has no limit.
+        const response = forceRefresh
+          ? await fetch(
+              '/api/steam-api-keys/status/refresh',
+              ApiService.getFetchOptions({ method: 'POST', signal: null })
+            )
+          : await fetch('/api/steam-api-keys/status', ApiService.getFetchOptions());
         if (!current()) return;
 
         if (response.status === 401) {

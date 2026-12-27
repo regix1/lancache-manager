@@ -55,6 +55,8 @@ public sealed class ForceStoppedJobRequestWaitsTests
             () => host.AskThroughTheQueueAsync(
                 OperationType.DatabaseReset, ConflictScope.Bulk(), "Database Reset",
                 () => Task.FromResult<Guid?>(reset.StartResetAsync(tables)), DatabaseResetRequestKey.ForTables(tables)));
+        // Keep the container and database alive until the second reset's background work releases the shared active set.
+        await CacheScanDetectionPhaseTests.WaitUntilAsync(() => !reset.IsResetOperationRunning);
     }
 
     [Fact]

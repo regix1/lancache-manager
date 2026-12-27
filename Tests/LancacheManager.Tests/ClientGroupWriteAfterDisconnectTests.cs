@@ -165,5 +165,6 @@ public sealed class ClientGroupWriteAfterDisconnectTests
     }
 
     private static bool Announced(RecordingNotifications sent, string eventName, long groupId)
-        => sent.Events.Any(push => push.EventName == eventName && (push.Payload as ClientGroupDto)?.Id == groupId);
+        => sent.Events.Any(push => push.Method == nameof(ISignalRNotificationService.NotifyAllAsync)
+            && push.EventName == eventName && push.Payload as long? == groupId);
 }

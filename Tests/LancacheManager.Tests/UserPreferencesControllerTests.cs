@@ -17,8 +17,8 @@ using static LancacheManager.Core.Services.UserPreferencesService;
 namespace LancacheManager.Tests;
 
 /// <summary>
-/// Covers what leaves the preferences controller after a write. The stored row is announced to every
-/// connected client rather than only the session it names, so it never carries the thread caps. It does
+/// Covers what leaves the preferences controller after a write. The stored row is announced to the account
+/// holders besides the session it names, so it never carries the thread caps. It does
 /// carry the session's stored refresh lock and allowed formats, even after a guest's own save: the guest's
 /// own window applies them from this event, and a null there put it back on the defaults.
 /// </summary>
@@ -157,7 +157,7 @@ public sealed class UserPreferencesControllerTests
     }
 
     /// <summary>
-    /// An admin's save for one guest is announced to every connected client, other guests included, so the
+    /// An admin's save for one guest is announced to that guest and to the account holders, so the
     /// guest's thread caps stay off it. The refresh lock still travels: the named guest's own client applies
     /// it from this event. The stored row and a later read keep the caps.
     /// </summary>
@@ -230,6 +230,7 @@ public sealed class UserPreferencesControllerTests
     private static UserPreferencesDto AnnouncedPreferences(CapturedEvent announced)
     {
         Assert.Equal(SignalREvents.UserPreferencesUpdated, announced.EventName);
+        Assert.Equal(nameof(ISignalRNotificationService.NotifySessionAsync), announced.Method);
         Assert.NotNull(announced.Payload);
 
         var property = announced.Payload!.GetType().GetProperty("preferences")

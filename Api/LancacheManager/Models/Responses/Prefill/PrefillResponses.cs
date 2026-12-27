@@ -297,7 +297,4 @@ public class CachedAppDto
     public int DepotCount { get; set; }
     public long TotalBytes { get; set; }
     public DateTime CachedAtUtc { get; set; }
-
-    /// <summary>Who/what triggered the cache (username, or a system source). Null when not recorded.</summary>
-    public string? CachedBy { get; set; }
 }

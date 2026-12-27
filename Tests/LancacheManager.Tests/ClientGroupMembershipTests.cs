@@ -9,6 +9,7 @@ using LancacheManager.Models;
 using LancacheManager.Validators;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace LancacheManager.Tests;
@@ -733,21 +734,30 @@ public sealed class ClientGroupMembershipTests
     }
 
     [Fact]
-    public void TheMembershipBroadcastExpiresEveryDashboardRange()
+    public async Task TheMembershipBroadcastExpiresEveryDashboardRange()
     {
         // A membership write restructures client rows at 24h and 7d as well as live, and only the
         // all-cache bump can evict those keys - the live generation is pinned to 0 for a fixed range.
-        // If ClientGroupUpdated ever leaves this branch, historical dashboard data goes stale and
-        // never self-heals.
-        var source = ReadSource("Infrastructure", "Services", "SignalRNotificationService.cs");
+        // Expired before the windows hear of the write, because each of them loads its dashboard on hearing it.
+        var steps = new List<string>();
+        await using ServiceProvider services = new ServiceCollection()
+            .AddSingleton(DashboardBatchCacheContractTests.CreateProxy<IDashboardBatchService>((method, _) =>
+            {
+                steps.Add(method.Name);
+                return null;
+            }))
+            .BuildServiceProvider();
+        var notifier = new SignalRNotificationService(
+            CacheDashboardRefreshTests.HubSending(() =>
+            {
+                steps.Add("sent");
+                return Task.CompletedTask;
+            }),
+            null!, null!, null!, null!, null!, NullLogger<SignalRNotificationService>.Instance, services);
 
-        var branchStart = source.IndexOf("SignalREvents.ClientGroupUpdated", StringComparison.Ordinal);
-        Assert.True(branchStart >= 0, "SignalRNotificationService no longer dispatches on ClientGroupUpdated");
+        await notifier.NotifyAllAsync(SignalREvents.ClientGroupUpdated, 1L);
 
-        var branchEnd = source.IndexOf("else if", branchStart, StringComparison.Ordinal);
-        Assert.True(branchEnd > branchStart, "ClientGroupUpdated is handled by the final branch; re-read the dispatch");
-
-        Assert.Contains("InvalidateAllCache()", source[branchStart..branchEnd], StringComparison.Ordinal);
+        Assert.Equal([nameof(IDashboardBatchService.InvalidateAllCache), "sent"], steps);
     }
 
     [Fact]

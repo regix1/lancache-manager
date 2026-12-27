@@ -145,9 +145,7 @@ public class ApiKeysController : ControllerBase
             var apiKeyResult = _authenticationHelper.ValidateApiKey(HttpContext);
             if (!apiKeyResult.IsAuthenticated)
             {
-                return StatusCode(
-                    apiKeyResult.StatusCode,
-                    ApiResponse.Error(apiKeyResult.ErrorMessage ?? "API key required"));
+                return KeyRefused(apiKeyResult);
             }
         }
         else
@@ -188,7 +186,20 @@ public class ApiKeysController : ControllerBase
         var hadEpic = _epicAuthStorage.HasSavedCredentials();
 
         // Saved before anything is signed out or wiped, so a key that cannot be saved leaves every login as it was.
-        var (oldKey, newKey) = _apiKeyService.RegenerateApiKey();
+        // A caller who showed the key alone may replace only that key: of two changes at once with one key, the
+        // second is refused as with any wrong key.
+        AccountClaimWindow claimWindow = HttpContext.RequestServices.GetRequiredService<AccountClaimWindow>();
+        (string oldKey, string newKey)? change = authenticationEnabled
+            ? _apiKeyService.RegenerateApiKey()
+            : _apiKeyService.RegenerateApiKey(AuthenticationHelper.ExtractApiKey(HttpContext)!);
+        if (change is null)
+        {
+            return KeyRefused(_authenticationHelper.ValidateApiKey(HttpContext));
+        }
+
+        string newKey = change.Value.newKey;
+        // Opened with the old key, so it would let that key set the owner's password.
+        claimWindow.CloseRecovery();
         _apiKeyService.DisplayApiKey(revealKey: true);
 
         var loginsKept = false;
@@ -229,11 +240,6 @@ public class ApiKeysController : ControllerBase
                 ApiKey = newKey,
                 Warning = "Every signed-in session was ended. Sign in again with this key."
             };
-            if (loginsKept)
-            {
-                response.StageKey = "management.auth.rotatedModal.loginsKept";
-                response.Message = "API key regenerated, but the saved Steam, Epic or Xbox logins could not all be cleared. Sign out of them on the Management page, or regenerate the key again.";
-            }
 
             // Read while the rows still exist. An X-Api-Key caller and a caller running with
             // authentication disabled both run as a shared session that belongs to no account, so the
@@ -262,6 +268,16 @@ public class ApiKeysController : ControllerBase
                 try { _apiKeyService.MarkOldSessionsCleared(newKey); }
                 catch (Exception ex) { _logger.LogWarning(ex, "The record of sessions to clear was not removed after API key rotation"); }
             }
+        }
+
+        // The leases cleared the logins in use. The copies every account keeps for its next sign-in go here, also with
+        // sign-in off, where a copy can be left from before; the clear waits on the gates the leases held.
+        try { await AccessService.ClearGameLoginsAsync(HttpContext.RequestServices, accountIds: null, CancellationToken.None); }
+        catch (Exception ex) { loginsKept = true; _logger.LogError(ex, "Not every saved copy of a game login was cleared during API key rotation"); }
+        if (loginsKept)
+        {
+            response.StageKey = "management.auth.rotatedModal.loginsKept";
+            response.Message = "API key regenerated, but the saved Steam, Epic or Xbox logins could not all be cleared. Sign out of them on the Management page, or regenerate the key again.";
         }
 
         // The sessions are ended (or reported kept above), so these rows take nothing the key still
@@ -312,7 +328,16 @@ public class ApiKeysController : ControllerBase
                 try
                 {
                     // After the delete is saved, so a failed save leaves every account its sign-in links.
-                    _accessService?.ForgetAccounts(otherAccounts.Select(account => account.Id));
+                    if (_accessService is not null)
+                    {
+                        await _accessService.ForgetDeletedAccountsAsync(removedIds);
+                    }
+
+                    // A sign-in that read its account before the delete can have saved a session after the clear above.
+                    foreach (Guid removedId in removedIds)
+                    {
+                        await _sessionService.RevokeAccountSessionsAsync(removedId, HttpContext.RequestServices);
+                    }
                 }
                 finally
                 {
@@ -320,7 +345,7 @@ public class ApiKeysController : ControllerBase
                     // above. The accounts are gone, so a clear that fails here must not skip their audit rows.
                     try
                     {
-                        await AccessService.ClearGameLoginsAsync(HttpContext.RequestServices, removedIds, CancellationToken.None);
+                        await AccessService.ClearGameLoginsAsync(HttpContext.RequestServices, removedIds, accountsGone: true, CancellationToken.None);
                     }
                     catch (Exception ex)
                     {
@@ -375,4 +400,8 @@ public class ApiKeysController : ControllerBase
 
         return Ok(response);
     }
+
+    // Every refusal of the helper has its text.
+    private ObjectResult KeyRefused(AuthenticationHelper.AuthResult result)
+        => StatusCode(result.StatusCode, ApiResponse.Error(result.ErrorMessage!));
 }

@@ -36,6 +36,10 @@ public sealed class RemovalCanceledAfterItsCommitTests
                     : bulk
                         ? "signalr.evictionRemove.refreshingDetection"
                         : "signalr.evictionRemove.updatingStatus";
+                // The repair of a canceled removal finishes the log step that had begun, and deletes the rows after all.
+                // It purges the log a second time first, and that purge waits until the rows are read here.
+                var rowsRead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                run.Rust.OnRun = (purge, _) => purge == 1 ? Task.CompletedTask : rowsRead.Task.WaitAsync(TimeSpan.FromMinutes(1));
                 run.Notifications.OnSent = (_, value) =>
                 {
                     if (value is EvictionRemovalProgress progress && progress.StageKey == cancelAt)
@@ -48,11 +52,12 @@ public sealed class RemovalCanceledAfterItsCommitTests
                     ? await run.Scan.StartBulkEvictionRemovalAsync(CancellationToken.None)
                     : await run.Scan.StartScopedEvictionRemovalAsync(
                         EvictionScope.Service, "steam", null, null, CancellationToken.None);
-                var ended = (await CacheScanDetectionPhaseTests.WaitForTerminalAsync(run.Tracker, removalId)).Status;
+                OperationStatus ended = (await CacheScanDetectionPhaseTests.WaitForTerminalAsync(run.Tracker, removalId)).Status;
 
                 await using var check = new AppDbContext(run.Database.Options);
-                var deleted = !await check.Downloads.AnyAsync(download => download.IsEvicted);
-                var currentScans = await check.CachedCorruptionScans.CountAsync(scan => scan.IsCurrent);
+                bool deleted = !await check.Downloads.AnyAsync(download => download.IsEvicted);
+                int currentScans = await check.CachedCorruptionScans.CountAsync(scan => scan.IsCurrent);
+                rowsRead.TrySetResult();
                 if (afterCommit)
                 {
                     Assert.True(deleted, $"{removal}: the delete did not commit before the Cancel, so this case proves nothing");

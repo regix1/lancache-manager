@@ -214,23 +214,40 @@ test('accounts are a filter of the Users list and open the account pane', () => 
 });
 
 const TAKEN = 'That username is already taken';
+const WRONG_PASSWORD = 'The current password is incorrect.';
+const PASSWORD_ROUTE = '/auth/password';
 
 /**
  * A server that keeps a name, a password and a fingerprint for each account and decides a save as
- * `AccountsController` does. `lose` ends the next write without an answer, after it was stored
- * (`'stored'`), before that (`'refused'`), or to be stored with the write after it (`'late'`);
- * `hold` keeps the next answer back until the test lets it go. `ended` lists the accounts whose
- * sessions a new password ended.
+ * `AccountsController` does, and a change of one's own password as `AuthController` does.
+ * `signedInAs` is the account the page belongs to. `lose` ends the next write (`at` picks the
+ * route) without an answer, after it was stored (`'stored'`), before that (`'refused'`), or to be
+ * stored with the write after it (`'late'`); `hold` keeps the next answer back until the test lets
+ * it go. `ended` lists the accounts whose sessions a new password ended, `writes` what was sent.
  */
 const accountsServer = () => {
   const rows = [];
   const ended = [];
+  const writes = [];
   let clock = 0;
   let creates = 0;
   let late = null;
-  const server = { rows, ended, lose: null, hold: null, creates: () => creates };
+  const server = {
+    rows,
+    ended,
+    writes,
+    signedInAs: null,
+    lose: null,
+    hold: null,
+    creates: () => creates
+  };
   const time = () => `2026-12-25T10:00:${String(++clock).padStart(2, '0')}Z`;
-  const answerOf = (row) => ({ ...row, password: undefined });
+  const answerOf = (row) => ({
+    ...row,
+    password: undefined,
+    ...(row.id === server.signedInAs ? { hasPassword: row.password !== null } : {})
+  });
+  server.listed = answerOf;
   const holdsName = (row, username) => row.username.toLowerCase() === username.toLowerCase();
   const taken = () => reply(409, { stageKey: 'errors.account.usernameTaken', error: TAKEN });
 
@@ -255,6 +272,8 @@ const accountsServer = () => {
   };
   const edit = (id, request) => {
     const row = rows.find((one) => one.id === id);
+    if (id === server.signedInAs && request.password != null)
+      return reply(403, { stageKey: 'errors.accounts.ownPassword', error: 'own password' });
     const username = request.username.trim();
     const changedElsewhere =
       (request.expectedUpdatedAtUtc != null &&
@@ -274,16 +293,33 @@ const accountsServer = () => {
     }
     return reply(200, answerOf(row));
   };
+  const changePassword = ({ currentPassword, newPassword }) => {
+    const row = rows.find((one) => one.id === server.signedInAs);
+    if (row.password !== currentPassword)
+      return reply(401, { stageKey: 'errors.password.incorrect', error: WRONG_PASSWORD });
+    row.password = newPassword;
+    row.updatedAtUtc = time();
+    row.fingerprint = `mark-${++clock}`;
+    return reply(200, { success: true, message: 'changed' });
+  };
   server.fetch = async (url, { method = 'GET', body } = {}) => {
     if (method === 'GET') return reply(200, rows.map(answerOf));
     if (late) create(late);
     late = null;
-    const id = String(url).split('/accounts/')[1];
-    const lost = server.lose;
-    server.lose = null;
+    const path = String(url);
+    const id = path.split('/accounts/')[1];
+    const lost = server.lose && path.endsWith(server.lose.at ?? '') ? server.lose : null;
+    if (lost) server.lose = null;
     const request = structuredClone(body);
+    writes.push([method, path, request]);
     if (lost?.when === 'late') late = request;
-    const answer = lost && lost.when !== 'stored' ? null : id ? edit(id, request) : create(request);
+    const store = () =>
+      path.endsWith(PASSWORD_ROUTE)
+        ? changePassword(request)
+        : id
+          ? edit(id, request)
+          : create(request);
+    const answer = lost && lost.when !== 'stored' ? null : store();
     if (lost) throw lost.failure();
     const held = server.hold;
     server.hold = null;
@@ -333,6 +369,7 @@ const openAccountDialogs = (server) => {
       React: { ...React, ...hooks },
       ...hooks,
       useTranslation: () => ({ t: (key) => key }),
+      useAuth: () => ({ accountId: server.signedInAs }),
       useErrorHandler: () => ({ notifyError: () => undefined }),
       useHeldValue: make('src/hooks/useHeldValue.ts', 'useHeldValue', hooks),
       useRefusedSave: make('src/hooks/useRefusedSave.ts', 'useRefusedSave', { ...hooks, ApiError }),
@@ -344,7 +381,7 @@ const openAccountDialogs = (server) => {
   let tree;
   const render = () => {
     tree = draw(() => {
-      const { saveAccount, deleteAccount } = useUserAccounts();
+      const { saveAccount, changeOwnPassword, deleteAccount } = useUserAccounts();
       return AccountDialogs({
         editor,
         onEditorChange: (next) => {
@@ -356,6 +393,7 @@ const openAccountDialogs = (server) => {
         confirmation: null,
         onConfirmationClose: () => undefined,
         saveAccount,
+        changeOwnPassword,
         deleteAccount
       });
     });
@@ -367,11 +405,14 @@ const openAccountDialogs = (server) => {
       render();
     }
   };
-  const type = (which, value) => {
-    const input = elementsIn(render(), {}).find(
-      (el) => el.type === 'input' && el.props.type === which
+  const nameBox = () => elementsIn(render(), {}).find((el) => el.type === 'input');
+  const passwordBoxes = () => ofType(render(), 'PasswordField');
+  const passwordBox = (...labels) =>
+    passwordBoxes().find((el) =>
+      labels.some((label) => el.props.label === `user.accounts.form.${label}`)
     );
-    input.props.onChange({ target: { value } });
+  const type = (box, value) => {
+    box.props.onChange({ target: { value } });
     render();
   };
   const saveButton = () =>
@@ -381,15 +422,23 @@ const openAccountDialogs = (server) => {
     settle,
     unmount,
     open: async (account = null) => {
-      editor = { account, username: account?.username ?? '', password: '' };
+      editor = {
+        account,
+        username: account?.username ?? '',
+        currentPassword: '',
+        password: ''
+      };
       await settle();
     },
     close: async () => {
       buttonLabeled(render(), 'common.cancel').props.onClick();
       await settle();
     },
-    typeName: (value) => type('text', value),
-    typePassword: (value) => type('password', value),
+    typeName: (value) => type(nameBox(), value),
+    typePassword: (value) => type(passwordBox('newPassword', 'password'), value),
+    typeCurrentPassword: (value) => type(passwordBox('currentPassword'), value),
+    passwordLabels: () => passwordBoxes().map((el) => el.props.label.split('.').at(-1)),
+    fixedBoxes: () => [nameBox(), ...passwordBoxes()].map((el) => el.props.readOnly === true),
     save: async () => {
       const { disabled, onClick } = saveButton().props;
       assert.equal(disabled, false, 'Save is off');
@@ -411,7 +460,9 @@ const openAccountDialogs = (server) => {
 
 /** Runs `run` with the page's dialogs on a server that has alice, whose account the page lists. */
 const onAccountsPage = async (run) => {
-  const shippedFetch = globalThis.fetch;
+  const { fetch: shippedFetch, window: shippedWindow } = globalThis;
+  // An answer 401 makes the page read its sign-in status again, through an event on the window.
+  globalThis.window = new EventTarget();
   const server = accountsServer();
   const alice = server.add('alice', 'alice-password');
   const page = openAccountDialogs(server);
@@ -421,6 +472,7 @@ const onAccountsPage = async (run) => {
   } finally {
     page.unmount();
     globalThis.fetch = shippedFetch;
+    globalThis.window = shippedWindow;
   }
 };
 
@@ -437,6 +489,164 @@ const loseCreate = async ({ server, page }, when, failure) => {
   assert.equal(page.isOpen(), true, 'the lost answer closed the dialog');
   assert.notEqual(page.error(), null, 'the lost answer was not reported');
 };
+
+// The reader's own account
+
+/**
+ * Opens the edit form of alice's account, for alice herself. `sent` gives every write of the page
+ * without the version an edit starts from.
+ */
+const onOwnAccount = (run) =>
+  onAccountsPage(async ({ server, page, alice }) => {
+    server.signedInAs = alice.id;
+    await page.open(server.listed(alice));
+    const sent = () =>
+      server.writes.map(([method, path, body]) => [
+        method,
+        path,
+        Object.fromEntries(Object.entries(body).filter(([name]) => !name.startsWith('expected')))
+      ]);
+    await run({ server, page, alice, sent });
+  });
+const OWN_ACCOUNT = '/api/accounts/account-1';
+const OWN_PASSWORD = `/api${PASSWORD_ROUTE}`;
+
+test('a new name and password on your own account are saved with the current password', async () => {
+  await onOwnAccount(async ({ server, page, sent }) => {
+    assert.deepEqual(page.passwordLabels(), ['currentPassword', 'newPassword']);
+    page.typeName('anna');
+    page.typeCurrentPassword('alice-password');
+    page.typePassword('new-password');
+    const answer = deferred();
+    server.hold = answer;
+    await page.save();
+    assert.deepEqual(page.fixedBoxes(), [true, true, true], 'the text can change under the save');
+    answer.resolve();
+    await page.settle();
+    assert.equal(page.isOpen(), false, `the dialog shows ${page.error()}`);
+    assert.deepEqual(heldAccounts(server), ['anna/new-password']);
+    assert.deepEqual(sent(), [
+      ['PUT', OWN_ACCOUNT, { username: 'anna', password: null }],
+      ['POST', OWN_PASSWORD, { currentPassword: 'alice-password', newPassword: 'new-password' }]
+    ]);
+  });
+});
+
+test('a refused current password keeps the form open on the saved name, and the next Save stores the password', async () => {
+  await onOwnAccount(async ({ server, page }) => {
+    page.typeName('anna');
+    page.typeCurrentPassword('mistyped');
+    page.typePassword('new-password');
+    await page.save();
+    assert.equal(page.isOpen(), true, 'the dialog closed over a refused password');
+    assert.equal(page.error(), WRONG_PASSWORD);
+    assert.deepEqual(heldAccounts(server), ['anna/alice-password']);
+    assert.equal(page.form().account.username, 'anna', 'the title names the old account name');
+    assert.deepEqual(page.fixedBoxes(), [false, false, false], 'the text cannot be corrected');
+
+    page.typeCurrentPassword('alice-password');
+    await page.save();
+    assert.equal(page.changedElsewhere(), false, "the page's own save counts as another person's");
+    assert.equal(page.isOpen(), false, `the dialog shows ${page.error()}`);
+    assert.deepEqual(heldAccounts(server), ['anna/new-password']);
+  });
+});
+
+test('a refused name sends no password', async () => {
+  await onOwnAccount(async ({ server, page, sent }) => {
+    server.add('bob', 'bob-password');
+    page.typeName('bob');
+    page.typeCurrentPassword('alice-password');
+    page.typePassword('new-password');
+    await page.save();
+    assert.equal(page.error(), TAKEN);
+    assert.deepEqual(
+      sent().map(([method]) => method),
+      ['PUT']
+    );
+    assert.deepEqual(heldAccounts(server), ['alice/alice-password', 'bob/bob-password']);
+  });
+});
+
+test('your own account that changed elsewhere sends no password and gives the typed text back', async () => {
+  await onOwnAccount(async ({ server, page, alice }) => {
+    page.typeName('anna');
+    page.typeCurrentPassword('alice-password');
+    page.typePassword('new-password');
+    Object.assign(alice, { username: 'renamed', fingerprint: 'mark-of-another-window' });
+    await page.save();
+    assert.equal(page.changedElsewhere(), true);
+    assert.deepEqual(heldAccounts(server), ['renamed/alice-password']);
+    await page.putBack();
+    const { username, currentPassword, password } = page.form();
+    assert.deepEqual(
+      [username, currentPassword, password],
+      ['anna', 'alice-password', 'new-password']
+    );
+    await page.save();
+    assert.equal(page.isOpen(), false, `the dialog shows ${page.error()}`);
+    assert.deepEqual(heldAccounts(server), ['anna/new-password']);
+  });
+});
+
+test('Save waits for the current password only when a new one is typed', async () => {
+  await onOwnAccount(async ({ server, page, sent }) => {
+    page.typePassword('new-password');
+    assert.equal(page.saveButton().disabled, true, 'Save sends a password the server refuses');
+    page.typePassword('');
+    // A browser can fill the box in by itself.
+    page.typeCurrentPassword('alice-password');
+    page.typeName('anna');
+    await page.save();
+    assert.equal(page.isOpen(), false, `the dialog shows ${page.error()}`);
+    assert.deepEqual(sent(), [['PUT', OWN_ACCOUNT, { username: 'anna', password: null }]]);
+    assert.deepEqual(heldAccounts(server), ['anna/alice-password']);
+  });
+});
+
+test('your own account without a password shows no password box', async () => {
+  await onOwnAccount(async ({ server, page, alice }) => {
+    alice.password = null;
+    await page.open(server.listed(alice));
+    assert.deepEqual(page.passwordLabels(), []);
+    page.typeName('anna');
+    await page.save();
+    assert.equal(page.isOpen(), false, `the dialog shows ${page.error()}`);
+    assert.equal(alice.username, 'anna');
+  });
+});
+
+test("somebody else's account keeps its one password box and its one request", async () => {
+  await onAccountsPage(async ({ server, page, alice }) => {
+    server.signedInAs = server.add('owner', 'owner-password').id;
+    await page.open(server.listed(alice));
+    assert.deepEqual(page.passwordLabels(), ['newPassword']);
+    page.typePassword('new-password');
+    await page.save();
+    assert.equal(page.isOpen(), false, `the dialog shows ${page.error()}`);
+    assert.deepEqual(
+      server.writes.map(([method, path]) => [method, path]),
+      [['PUT', OWN_ACCOUNT]]
+    );
+    assert.deepEqual(heldAccounts(server), ['alice/new-password', 'owner/owner-password']);
+  });
+});
+
+test('a lost answer to your own new password keeps the form open, and Save sends it again', async () => {
+  for (const [reason, failure] of Object.entries(LOST_ANSWERS)) {
+    await onOwnAccount(async ({ server, page }) => {
+      page.typeCurrentPassword('alice-password');
+      page.typePassword('new-password');
+      server.lose = { when: 'refused', failure, at: PASSWORD_ROUTE };
+      await page.save();
+      assert.equal(page.isOpen(), true, `${reason}: the lost answer closed the dialog`);
+      assert.notEqual(page.error(), null, `${reason}: the lost answer was not reported`);
+      await page.save();
+      assert.equal(page.isOpen(), false, `${reason}: the dialog shows ${page.error()}`);
+      assert.deepEqual(heldAccounts(server), ['alice/new-password'], reason);
+    });
+  }
+});
 
 test('text typed while an account is being saved stays, and the next Save stores it on the same account', async () => {
   for (const mode of ['edit', 'create']) {

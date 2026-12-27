@@ -165,7 +165,7 @@ public sealed class ClientGroupsClearedBesideAHeldGroupPushTests
             switch (name)
             {
                 case SignalREvents.ClientGroupCreated or SignalREvents.ClientGroupUpdated:
-                    listed.Add(Assert.IsType<ClientGroupDto>(body).Id);
+                    listed.Add(Assert.IsType<long>(body));
                     break;
                 case SignalREvents.ClientGroupDeleted:
                     listed.Remove(Assert.IsType<long>(body));

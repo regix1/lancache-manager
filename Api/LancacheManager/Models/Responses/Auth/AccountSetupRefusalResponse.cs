@@ -42,4 +42,11 @@ public class AccountSetupRefusalResponse
     public string StageKey { get; set; } = string.Empty;
 
     public string Error { get; set; } = string.Empty;
+
+    /// <summary>The refusal once the hour for creating the first account is over.</summary>
+    public static AccountSetupRefusalResponse AfterClaimWindow() => new()
+    {
+        StageKey = ClaimWindowClosed,
+        Error = "The window for creating the first account has closed. Restart the application to reopen it."
+    };
 }

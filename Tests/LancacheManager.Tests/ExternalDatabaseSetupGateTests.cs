@@ -50,7 +50,7 @@ public class ExternalDatabaseSetupGateTests : IDisposable
     /// The framework's own antiforgery service, so the session case is checked the way the app checks
     /// it. A request built here carries no token, which is the state the check exists to refuse.
     /// </summary>
-    private static readonly IAntiforgery _antiforgery = new ServiceCollection()
+    internal static readonly IAntiforgery _antiforgery = new ServiceCollection()
         .AddLogging()
         .AddDataProtection().Services
         .AddAntiforgery()

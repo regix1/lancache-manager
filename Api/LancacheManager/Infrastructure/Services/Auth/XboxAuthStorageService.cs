@@ -1,5 +1,7 @@
 using LancacheManager.Core.Interfaces;
+using LancacheManager.Infrastructure.Data;
 using LancacheManager.Models;
+using Microsoft.EntityFrameworkCore;
 
 namespace LancacheManager.Infrastructure.Services;
 
@@ -13,8 +15,9 @@ public class XboxAuthStorageService : AuthFileStorageServiceBase<XboxAuthData, P
     public XboxAuthStorageService(
         ILogger<XboxAuthStorageService> logger,
         IPathResolver pathResolver,
-        SecureStateEncryptionService encryption)
-        : base(logger, pathResolver, encryption)
+        SecureStateEncryptionService encryption,
+        IDbContextFactory<AppDbContext>? contexts = null)
+        : base(logger, pathResolver, encryption, contexts)
     {
     }
 

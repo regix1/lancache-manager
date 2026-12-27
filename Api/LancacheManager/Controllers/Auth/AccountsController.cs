@@ -91,7 +91,7 @@ public class AccountsController : ControllerBase
             .OrderBy(a => a.Username)
             .ToListAsync(cancellationToken);
 
-        return Ok(accounts.Select(ToResponse).ToList());
+        return Ok(accounts.Select(account => ToResponse(account, caller?.Id)).ToList());
     }
 
     /// <summary>
@@ -114,7 +114,7 @@ public class AccountsController : ControllerBase
             return NotFoundAccount();
         }
 
-        return Ok(ToResponse(account));
+        return Ok(ToResponse(account, caller?.Id));
     }
 
     /// <summary>
@@ -198,15 +198,31 @@ public class AccountsController : ControllerBase
 
         // The switch to sign-in off deletes the accounts it finds once its mode is saved. A create whose check
         // above read sign-in on but whose save landed after that delete is taken back here.
-        if (!_accessService.IsAuthenticationEnabled())
+        // The delete of every account can land in the same way, and the only account left must not be an ordinary one.
+        // A key change ends the sessions before it deletes the other accounts, so a row that delete missed belongs to
+        // a session that has ended.
+        bool signInOff = !_accessService.IsAuthenticationEnabled();
+        bool mainAdminMissing = !await context.UserAccounts.AnyAsync(a => a.IsMainAdmin);
+        if (signInOff || mainAdminMissing || !await LiveSessionFilter.IsLiveAsync(HttpContext))
         {
-            context.UserAccounts.Remove(account);
-            await context.SaveChangesAsync();
-            return Conflict(new AccountRefusalResponse
+            // That delete can have taken this row already.
+            await context.UserAccounts.Where(a => a.Id == account.Id).ExecuteDeleteAsync();
+            if (!signInOff && !mainAdminMissing)
             {
-                StageKey = AccountRefusalResponse.SignInOff,
-                Error = "Sign-in is turned off, which keeps no accounts. Turn sign-in on before creating an account"
-            });
+                return Challenge();
+            }
+
+            return Conflict(signInOff
+                ? new AccountRefusalResponse
+                {
+                    StageKey = AccountRefusalResponse.SignInOff,
+                    Error = "Sign-in is turned off, which keeps no accounts. Turn sign-in on before creating an account"
+                }
+                : new AccountRefusalResponse
+                {
+                    StageKey = AccountRefusalResponse.MainAdminMissing,
+                    Error = "There is no main administrator, so no account can be created. Create the main administrator first"
+                });
         }
 
         await RecordAsync(IdentityAuditEvent.AccountCreated, caller, session, account.Id);
@@ -217,16 +233,17 @@ public class AccountsController : ControllerBase
         // this it shows the list as it was before this write until that person reloads the page.
         await _notifications.NotifyAllAsync(SignalREvents.AccountsChanged);
 
-        return Created($"/api/accounts/{account.Id}", ToResponse(account));
+        return Created($"/api/accounts/{account.Id}", ToResponse(account, caller?.Id));
     }
 
     /// <summary>
     /// Renames an account and, when the request carries one, sets a new password on it.
     /// </summary>
     /// <remarks>
-    /// This is the only way back into an account that is not the main administrator: the recovery
-    /// endpoint resets that one account and no other, and there is no mail server to send a link
-    /// with. The sessions the old password opened are ended for the same reason recovery ends them -
+    /// A password set by somebody else is the only way back into an account that is not the main
+    /// administrator: the recovery endpoint resets that one account and no other, and there is no mail
+    /// server to send a link with. On your own account the password is refused here, because a session left
+    /// open would be enough to replace it: <c>POST /api/auth/password</c> asks for the current one. The sessions the old password opened are ended for the same reason recovery ends them -
     /// a password is replaced because somebody lost it, which is also the shape of somebody else
     /// having found it.
     ///
@@ -272,6 +289,12 @@ public class AccountsController : ControllerBase
                 return OtherAccountRefused();
             }
 
+            // Before anything reads the password, so the answer tells nothing about a guessed one.
+            if (request.Password != null && account.Id == caller?.Id)
+            {
+                return OwnPasswordRefused();
+            }
+
             AccountCredentialsRequest credentials = new()
             {
                 Username = request.Username.Trim(),
@@ -297,14 +320,14 @@ public class AccountsController : ControllerBase
                 (request.ExpectedUpdatedAtUtc is { } expectedUpdatedAt
                     && !(account.UpdatedAtUtc ?? account.CreatedAtUtc).IsUnchangedSince(expectedUpdatedAt))
                 || (request.ExpectedFingerprint is { } expectedFingerprint
-                    && !string.Equals(ToResponse(account).Fingerprint, expectedFingerprint, StringComparison.Ordinal));
+                    && !string.Equals(ToResponse(account, caller?.Id).Fingerprint, expectedFingerprint, StringComparison.Ordinal));
             if (changedElsewhere
                 && !(string.Equals(account.Username, credentials.Username, StringComparison.Ordinal)
                     && (request.Password == null
                         || _passwordHasher.VerifyHashedPassword(account, account.PasswordHash, request.Password)
                             != PasswordVerificationResult.Failed)))
             {
-                return Conflict(new ChangedElsewhereResponse<AccountResponse> { Current = ToResponse(account) });
+                return Conflict(new ChangedElsewhereResponse<AccountResponse> { Current = ToResponse(account, caller?.Id) });
             }
 
             account.Username = credentials.Username;
@@ -357,7 +380,7 @@ public class AccountsController : ControllerBase
 
         await _notifications.NotifyAllAsync(SignalREvents.AccountsChanged);
 
-        return Ok(ToResponse(account));
+        return Ok(ToResponse(account, caller?.Id));
     }
 
     /// <summary>
@@ -430,7 +453,7 @@ public class AccountsController : ControllerBase
 
         await _notifications.NotifyAllAsync(SignalREvents.AccountsChanged);
 
-        return Ok(ToResponse(account));
+        return Ok(ToResponse(account, caller?.Id));
     }
 
     /// <summary>
@@ -499,7 +522,7 @@ public class AccountsController : ControllerBase
         try
         {
             // After the delete is saved, so a failed save leaves the account its sign-in links.
-            _accessService.ForgetAccounts([account.Id]);
+            await _accessService.ForgetDeletedAccountsAsync(ids);
 
             await _sessionService.RevokeAccountSessionsAsync(account.Id, HttpContext.RequestServices);
         }
@@ -509,7 +532,7 @@ public class AccountsController : ControllerBase
             // The delete is saved, so a clear that fails here must not report it as failed.
             try
             {
-                await AccessService.ClearGameLoginsAsync(HttpContext.RequestServices, ids, CancellationToken.None);
+                await AccessService.ClearGameLoginsAsync(HttpContext.RequestServices, ids, accountsGone: true, CancellationToken.None);
             }
             catch (Exception ex)
             {
@@ -607,7 +630,7 @@ public class AccountsController : ControllerBase
         return _identityAuditService.RecordAsync(auditEvent, caller?.Id, session?.Id, targetAccountId);
     }
 
-    private static AccountResponse ToResponse(UserAccount account)
+    private static AccountResponse ToResponse(UserAccount account, Guid? callerId)
     {
         return new AccountResponse
         {
@@ -616,6 +639,7 @@ public class AccountsController : ControllerBase
             Role = account.Role,
             IsMainAdmin = account.IsMainAdmin,
             IsDisabled = account.IsDisabled,
+            HasPassword = account.Id == callerId ? !string.IsNullOrEmpty(account.PasswordHash) : null,
             CreatedAtUtc = DateTime.SpecifyKind(account.CreatedAtUtc, DateTimeKind.Utc),
             LastLoginAtUtc = account.LastLoginAtUtc is { } lastLogin
                 ? DateTime.SpecifyKind(lastLogin, DateTimeKind.Utc)
@@ -667,7 +691,7 @@ public class AccountsController : ControllerBase
     /// <summary>
     /// Refuses a change the caller is making to its own account. Delete and disable both end the
     /// caller's own sessions, and neither can be put back by the person who did it.
-    /// Renaming and setting a password on your own account are not refused here.
+    /// Renaming your own account is not refused.
     /// </summary>
     private ObjectResult SelfRefused()
     {
@@ -677,6 +701,18 @@ public class AccountsController : ControllerBase
             {
                 StageKey = AccountRefusalResponse.SelfProtected,
                 Error = "You cannot delete or disable the account you are signed in as"
+            });
+    }
+
+    /// <summary>Refuses a new password for the caller's own account that comes without the current one.</summary>
+    private ObjectResult OwnPasswordRefused()
+    {
+        return StatusCode(
+            StatusCodes.Status403Forbidden,
+            new AccountRefusalResponse
+            {
+                StageKey = AccountRefusalResponse.OwnPassword,
+                Error = "Change your own password through POST /api/auth/password, which asks for the current one"
             });
     }
 

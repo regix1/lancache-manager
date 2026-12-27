@@ -1,5 +1,6 @@
 using LancacheManager.Models;
 using LancacheManager.Core.Interfaces;
+using LancacheManager.Infrastructure.Filters;
 using LancacheManager.Infrastructure.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -45,6 +46,7 @@ public class DatabaseController : ControllerBase
     /// operation to track rather than a 409.
     /// </remarks>
     [HttpDelete]
+    [MainAdminOnly]
     [ProducesResponseType(typeof(DatabaseResetStartResponse), StatusCodes.Status202Accepted)]
     [ProducesResponseType(typeof(OperationStartResponse), StatusCodes.Status202Accepted)]
     public async Task<IActionResult> ResetDatabaseAsync()
@@ -84,6 +86,7 @@ public class DatabaseController : ControllerBase
     /// </remarks>
     /// <param name="request">The table names to clear; an empty or missing list is rejected.</param>
     [HttpDelete("tables")]
+    [MainAdminOnly]
     [ProducesResponseType(typeof(SelectedTablesResetResponse), StatusCodes.Status202Accepted)]
     [ProducesResponseType(typeof(OperationStartResponse), StatusCodes.Status202Accepted)]
     public async Task<IActionResult> ResetSelectedTablesAsync([FromBody] ResetTablesRequest request)

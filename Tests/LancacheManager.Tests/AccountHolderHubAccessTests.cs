@@ -120,7 +120,7 @@ public sealed class AccountHolderHubAccessTests
         DownloadHubConnection connection = await ConnectToDownloadHubAsync(host, scope, request);
 
         Assert.Equal(
-            new[] { DownloadHub.AuthenticatedUsersGroup, DownloadHub.AdminGroup, DownloadHub.MainAdminGroup, DownloadHub.AdminRoleGroup },
+            new[] { OwnGroup(connection), DownloadHub.AuthenticatedUsersGroup, DownloadHub.AdminGroup, DownloadHub.MainAdminGroup, DownloadHub.AdminRoleGroup },
             connection.Groups.Joined);
     }
 
@@ -269,11 +269,11 @@ public sealed class AccountHolderHubAccessTests
 
         DownloadHubConnection adminConnection = await ConnectToDownloadHubAsync(host, scope, admin);
         Assert.Equal(
-            new[] { DownloadHub.AuthenticatedUsersGroup, DownloadHub.AdminGroup, "OtherAdminUsers", DownloadHub.AdminRoleGroup },
+            new[] { OwnGroup(adminConnection), DownloadHub.AuthenticatedUsersGroup, DownloadHub.AdminGroup, "OtherAdminUsers", DownloadHub.AdminRoleGroup },
             adminConnection.Groups.Joined);
         DownloadHubConnection userConnection = await ConnectToDownloadHubAsync(host, scope, user);
         Assert.Equal(
-            new[] { DownloadHub.AuthenticatedUsersGroup, DownloadHub.AdminGroup, "OtherAdminUsers" },
+            new[] { OwnGroup(userConnection), DownloadHub.AuthenticatedUsersGroup, DownloadHub.AdminGroup, "OtherAdminUsers" },
             userConnection.Groups.Joined);
         adminConnection.Groups.Joined.Clear();
         await adminConnection.Hub.JoinAuthenticatedGroupAsync();
@@ -283,9 +283,10 @@ public sealed class AccountHolderHubAccessTests
         userConnection.Groups.Joined.Clear();
         await userConnection.Hub.JoinAuthenticatedGroupAsync();
         Assert.Equal(new[] { DownloadHub.AdminGroup, "OtherAdminUsers" }, userConnection.Groups.Joined);
+        DownloadHubConnection guestConnection = await ConnectToDownloadHubAsync(host, scope, guest);
         Assert.Equal(
-            new[] { DownloadHub.AuthenticatedUsersGroup, DownloadHub.GuestGroup },
-            (await ConnectToDownloadHubAsync(host, scope, guest)).Groups.Joined);
+            new[] { OwnGroup(guestConnection), DownloadHub.AuthenticatedUsersGroup, DownloadHub.GuestGroup },
+            guestConnection.Groups.Joined);
     }
 
     [Fact]
@@ -341,10 +342,10 @@ public sealed class AccountHolderHubAccessTests
         var secondaryConnection = await ConnectToDownloadHubAsync(host, scope, secondaryRequest);
 
         Assert.Equal(
-            new[] { DownloadHub.AuthenticatedUsersGroup, DownloadHub.AdminGroup, "MainAdminUsers", DownloadHub.AdminRoleGroup },
+            new[] { OwnGroup(ownerConnection), DownloadHub.AuthenticatedUsersGroup, DownloadHub.AdminGroup, "MainAdminUsers", DownloadHub.AdminRoleGroup },
             ownerConnection.Groups.Joined);
         Assert.Equal(
-            new[] { DownloadHub.AuthenticatedUsersGroup, DownloadHub.AdminGroup, "OtherAdminUsers", DownloadHub.AdminRoleGroup },
+            new[] { OwnGroup(secondaryConnection), DownloadHub.AuthenticatedUsersGroup, DownloadHub.AdminGroup, "OtherAdminUsers", DownloadHub.AdminRoleGroup },
             secondaryConnection.Groups.Joined);
 
         var ownerSnapshot = Assert.IsType<ActivitySnapshot>(ownerConnection.Clients.Recorded.Sent.Last());
@@ -674,6 +675,7 @@ public sealed class AccountHolderHubAccessTests
         var hub = new SteamDaemonHub(
             daemon ?? host.Application.Services.GetRequiredService<SteamDaemonService>(),
             scope.ServiceProvider.GetRequiredService<SessionService>(),
+            host.Application.Services.GetRequiredService<GuestBanCookie>(),
             host.Application.Services.GetRequiredService<ILogger<SteamDaemonHub>>())
         {
             Context = context,
@@ -737,6 +739,10 @@ public sealed class AccountHolderHubAccessTests
         return request;
     }
 
+    // The group of the connection's own session, which carries what concerns that session alone.
+    private static string OwnGroup(DownloadHubConnection connection)
+        => DownloadHub.SessionGroup((Guid)connection.Context.Items["SessionId"]!);
+
     private sealed class DownloadHubConnection
     {
         public DownloadHubConnection(HttpContext request) => Context = new RecordingHubContext(request);
@@ -747,17 +753,20 @@ public sealed class AccountHolderHubAccessTests
         public CallerRecordingClients Clients { get; set; } = null!;
     }
 
-    private sealed class RecordingHubContext : HubCallerContext
+    internal sealed class RecordingHubContext : HubCallerContext
     {
         private readonly CancellationTokenSource _aborted = new();
         private readonly FeatureCollection _features = new();
 
-        public RecordingHubContext(HttpContext request)
-            => _features.Set<IHttpContextFeature>(new HubHttpContext { HttpContext = request });
+        public RecordingHubContext(HttpContext request, string connectionId = "account-holder-hub-access")
+        {
+            _features.Set<IHttpContextFeature>(new HubHttpContext { HttpContext = request });
+            ConnectionId = connectionId;
+        }
 
         public bool Aborted { get; private set; }
 
-        public override string ConnectionId => "account-holder-hub-access";
+        public override string ConnectionId { get; }
         public override string? UserIdentifier => null;
         public override ClaimsPrincipal? User => null;
         public override IDictionary<object, object?> Items { get; } = new Dictionary<object, object?>();

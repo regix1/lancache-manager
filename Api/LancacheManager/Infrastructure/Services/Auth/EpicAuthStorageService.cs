@@ -1,5 +1,7 @@
 using LancacheManager.Core.Interfaces;
+using LancacheManager.Infrastructure.Data;
 using LancacheManager.Models;
+using Microsoft.EntityFrameworkCore;
 
 namespace LancacheManager.Infrastructure.Services;
 
@@ -12,8 +14,9 @@ public class EpicAuthStorageService : AuthFileStorageServiceBase<EpicAuthData, P
     public EpicAuthStorageService(
         ILogger<EpicAuthStorageService> logger,
         IPathResolver pathResolver,
-        SecureStateEncryptionService encryption)
-        : base(logger, pathResolver, encryption)
+        SecureStateEncryptionService encryption,
+        IDbContextFactory<AppDbContext>? contexts = null)
+        : base(logger, pathResolver, encryption, contexts)
     {
     }
 

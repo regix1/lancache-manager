@@ -225,10 +225,10 @@ public class DepotsController : ControllerBase
     /// Checks whether an incremental depot scan is viable.
     /// </summary>
     /// <remarks>
-    /// This is a query/check operation on the rebuild resource.
+    /// POST, because the check connects to Steam and stores what it found.
     /// </remarks>
     [Authorize(Policy = "AccountHolder")]
-    [HttpGet("rebuild/check-incremental")]
+    [HttpPost("rebuild/check-incremental")]
     [ProducesResponseType(typeof(IncrementalViabilityCheck), StatusCodes.Status200OK)]
     public async Task<ActionResult<IncrementalViabilityCheck>> CheckIncrementalAsync(CancellationToken cancellationToken)
     {

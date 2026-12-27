@@ -13,8 +13,9 @@ public class XboxPrefillDaemonHub : PrefillDaemonHubBase<XboxPrefillDaemonServic
     public XboxPrefillDaemonHub(
         XboxPrefillDaemonService daemonService,
         SessionService sessionService,
+        GuestBanCookie guestBanCookie,
         ILogger<XboxPrefillDaemonHub> logger)
-        : base(daemonService, sessionService, logger)
+        : base(daemonService, sessionService, guestBanCookie, logger)
     {
     }
 

@@ -63,8 +63,9 @@ public sealed class RiotLanguagesTests : IDisposable
         Assert.Equal(expected, saved.Languages);
         Assert.Equal(expected, Read(controller).Languages);
         // The save starts its push before it answers, so the list is complete here.
-        (string eventName, object? announced) = Assert.Single(notifications.Events);
+        (string method, string eventName, object? announced) = Assert.Single(notifications.Events);
         Assert.Equal(SignalREvents.PrefillDefaultsChanged, eventName);
+        Assert.Equal(nameof(ISignalRNotificationService.NotifyAllAsync), method);
         Assert.Equal(expected, DefaultGuestPreferencesTests.ReadPayload<List<string>>(announced, "languages"));
         Assert.Equal(expected, CreateStateService(_root).GetDefaultPrefillLanguages());
     }

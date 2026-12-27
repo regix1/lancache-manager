@@ -12,6 +12,7 @@ mod cache_eviction_paths;
 use lancache_processor::cache_repair;
 use lancache_processor::cancel;
 use lancache_processor::db;
+use lancache_processor::models::{clamp_chars, LOG_ENTRY_DATASOURCE_MAX_CHARS};
 use lancache_processor::progress_events;
 use lancache_processor::progress_utils;
 use progress_events::ProgressReporter;
@@ -873,7 +874,20 @@ async fn run_scan(
                 let download_id: i64 = row.get("download_id");
                 let service: Option<String> = row.get("service");
                 let url: Option<String> = row.get("url");
-                let datasource: Option<String> = row.get("datasource");
+                // A log row holds the first characters of a long name and the download all of it, so the
+                // cache root is looked up by the download's name when the two are the same datasource.
+                let logged_datasource: Option<String> = row.get("datasource");
+                let datasource = download_identity
+                    .get(&download_id)
+                    .and_then(|identity| identity.datasource.as_deref())
+                    .filter(|name| {
+                        logged_datasource.as_deref().is_some_and(|logged| {
+                            clamp_chars(name, LOG_ENTRY_DATASOURCE_MAX_CHARS)
+                                .eq_ignore_ascii_case(logged)
+                        })
+                    })
+                    .map(str::to_string)
+                    .or(logged_datasource);
                 summaries
                     .entry(download_id)
                     .or_default()

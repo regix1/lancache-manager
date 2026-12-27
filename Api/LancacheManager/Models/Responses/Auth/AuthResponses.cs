@@ -18,8 +18,10 @@ public class AuthStatusResponse
     public bool OwnerPasswordEnabled { get; set; }
     public List<LoginServiceResponse> LoginServices { get; set; } = [];
     /// <summary>
-    /// Logins environment variables set that are not complete enough to use, with the field names
-    /// the environment supplies. Sent only to an account holder or while setup is required.
+    /// Logins that are not complete enough to use, with the field names the environment supplies. Those
+    /// environment variables set are sent to an account holder or while setup is required. Whoever may set
+    /// sign-in up (the main administrator, or everybody while no account exists or the server cannot tell)
+    /// also gets the stored ones without a variable.
     /// </summary>
     public List<LoginServiceResponse> IncompleteLoginServices { get; set; } = [];
     public List<string> OwnerLoginServices { get; set; } = [];

@@ -110,11 +110,11 @@ impl RemovalReport {
         }
     }
 
-    fn completed<V>(
+    fn completed(
         service: &str,
         cache_files_deleted: usize,
         total_bytes_freed: u64,
-        urls: HashMap<String, V>,
+        urls: HashMap<(String, String), i64>,
         kept_urls: &HashSet<String>,
     ) -> Self {
         Self {
@@ -124,6 +124,7 @@ impl RemovalReport {
             database_entries_deleted: 0,
             purge_urls: urls
                 .into_keys()
+                .map(|(_, url)| url)
                 .filter(|url| !kept_urls.contains(url))
                 .collect(),
         }
@@ -230,9 +231,9 @@ async fn main() -> Result<()> {
         removal_core::keep_set_boundary(&pool, args.newest_log_entry_id).await?
     };
     let (urls, logged_ranges) = get_service_urls_from_db(&pool, service).await?;
-    let service_urls: HashMap<String, (String, i64)> = urls
+    let service_urls: HashMap<(String, String), i64> = urls
         .into_iter()
-        .map(|(url, bytes)| (url, (service.to_string(), bytes)))
+        .map(|(url, bytes)| ((service.to_string(), url), bytes))
         .collect();
     let key_index = args
         .key_index
@@ -356,7 +357,7 @@ async fn main() -> Result<()> {
     // but only this JSON carries the purge targets the host's log step needs. The host deletes
     // the database rows itself, so this remover reports none. A URL a download logged during
     // the sweep requested keeps its lines for that download.
-    let kept_urls = late_holders()?;
+    let kept_urls: HashSet<String> = late_holders()?.into_iter().map(|(_, url)| url).collect();
     let report = RemovalReport::completed(
         service,
         cache_files_deleted,
@@ -427,15 +428,15 @@ mod tests {
         fs::write(path, contents).unwrap();
     }
 
-    fn service_urls_map(service: &str, urls: &[&str]) -> HashMap<String, (String, i64)> {
+    fn service_urls_map(service: &str, urls: &[&str]) -> HashMap<(String, String), i64> {
         urls.iter()
-            .map(|url| ((*url).to_string(), (service.to_string(), 0_i64)))
+            .map(|url| ((service.to_string(), (*url).to_string()), 0_i64))
             .collect()
     }
 
     fn remove_service_urls(
         cache_dir: &Path,
-        service_urls: &HashMap<String, (String, i64)>,
+        service_urls: &HashMap<(String, String), i64>,
         progress_path: &Path,
         scheme: cache_utils::CacheKeyScheme,
         slice_sizes: &[u64],
@@ -1040,8 +1041,14 @@ mod tests {
     #[test]
     fn completed_report_drops_urls_held_by_late_downloads_from_purge_urls() {
         let urls = HashMap::from([
-            ("/depot/1/chunk/old".to_string(), 100_i64),
-            ("/depot/1/chunk/late".to_string(), 200_i64),
+            (
+                ("steam".to_string(), "/depot/1/chunk/old".to_string()),
+                100_i64,
+            ),
+            (
+                ("steam".to_string(), "/depot/1/chunk/late".to_string()),
+                200_i64,
+            ),
         ]);
         let kept_urls = HashSet::from(["/depot/1/chunk/late".to_string()]);
         let report = RemovalReport::completed("steam", 1, 4096, urls, &kept_urls);
