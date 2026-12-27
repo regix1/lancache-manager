@@ -516,6 +516,7 @@ export const mountPanel = async ({
     isPrefillActive: false,
     hubConnectFailed: false,
     createSessionError: null,
+    createSessionErrorRetryable: true,
     timeRemaining: 3600,
     hubConnection: { current: null },
     cancelPrefill: never,

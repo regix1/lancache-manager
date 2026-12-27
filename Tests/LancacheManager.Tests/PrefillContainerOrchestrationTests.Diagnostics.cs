@@ -111,7 +111,7 @@ public sealed partial class PrefillContainerOrchestrationTests
             "TestContainerConnectivityAsync",
             BindingFlags.Instance | BindingFlags.NonPublic);
         Assert.NotNull(method);
-        var pending = method!.Invoke(daemon, ["container-1", "steam-daemon", false, CancellationToken.None]);
+        object? pending = method!.Invoke(daemon, ["container-1", "steam-daemon", false, null, null, CancellationToken.None]);
         return await (Task<NetworkDiagnostics>)pending!;
     }
 

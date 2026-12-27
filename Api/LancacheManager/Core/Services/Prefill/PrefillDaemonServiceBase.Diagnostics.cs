@@ -8,13 +8,73 @@ namespace LancacheManager.Core.Services;
 
 public abstract partial class PrefillDaemonServiceBase
 {
-    private async Task<NetworkDiagnostics> TestContainerConnectivityAsync(string containerId, string containerName, bool isHostMode, CancellationToken cancellationToken = default)
+    private void StartNetworkDiagnostics(
+        DaemonSession session,
+        bool isHostMode,
+        string? lancacheIpInjected,
+        string? lancacheIpSource)
+    {
+        CancellationToken sessionToken;
+        try
+        {
+            sessionToken = session.CancellationTokenSource.Token;
+        }
+        // A disposed source means the session's teardown owns it.
+        catch (ObjectDisposedException)
+        {
+            return;
+        }
+
+        if (sessionToken.IsCancellationRequested || !IsSessionLive(session))
+        {
+            return;
+        }
+
+        FireAndForgetAsync(async () =>
+        {
+            try
+            {
+                NetworkDiagnostics diagnostics = await TestContainerConnectivityAsync(
+                    session.ContainerId,
+                    session.ContainerName,
+                    isHostMode,
+                    lancacheIpInjected,
+                    lancacheIpSource,
+                    sessionToken);
+
+                DaemonSessionDto updated;
+                lock (session.PrefillLock)
+                {
+                    if (sessionToken.IsCancellationRequested || !IsSessionLive(session))
+                    {
+                        return;
+                    }
+
+                    session.NetworkDiagnostics = diagnostics;
+                    updated = DaemonSessionDto.FromSession(session);
+                }
+
+                await NotifyHubAsync(session, EventSessionUpdated, updated);
+            }
+            catch (OperationCanceledException) when (sessionToken.IsCancellationRequested)
+            {
+            }
+        }, nameof(TestContainerConnectivityAsync));
+    }
+
+    private async Task<NetworkDiagnostics> TestContainerConnectivityAsync(
+        string containerId,
+        string containerName,
+        bool isHostMode,
+        string? lancacheIpInjected,
+        string? lancacheIpSource,
+        CancellationToken cancellationToken = default)
     {
         var diagnostics = new NetworkDiagnostics
         {
             UseHostNetworking = isHostMode,
-            LancacheIpInjected = _lastInjectedLancacheIp,
-            LancacheIpSource = _lastLancacheIpSource
+            LancacheIpInjected = lancacheIpInjected,
+            LancacheIpSource = lancacheIpSource
         };
 
         if (!_containerGateway.IsAvailable)

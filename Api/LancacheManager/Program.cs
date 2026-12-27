@@ -231,7 +231,13 @@ builder.Services.AddSignalR(options =>
     // Use camelCase for SignalR JSON serialization to match frontend expectations
     options.PayloadSerializerOptions.PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase;
     options.PayloadSerializerOptions.DictionaryKeyPolicy = System.Text.Json.JsonNamingPolicy.CamelCase;
-});
+})
+// Allow GetStart to answer while OpenSessionAsync is still running on the same connection.
+.AddHubOptions<SteamDaemonHub>(options => options.MaximumParallelInvocationsPerClient = 2)
+.AddHubOptions<EpicPrefillDaemonHub>(options => options.MaximumParallelInvocationsPerClient = 2)
+.AddHubOptions<BattleNetDaemonHub>(options => options.MaximumParallelInvocationsPerClient = 2)
+.AddHubOptions<RiotDaemonHub>(options => options.MaximumParallelInvocationsPerClient = 2)
+.AddHubOptions<XboxPrefillDaemonHub>(options => options.MaximumParallelInvocationsPerClient = 2);
 builder.Services.AddSingleton<HubLifetimeManager<DownloadHub>, DownloadHubLifetimeManager>();
 
 // Configure CORS

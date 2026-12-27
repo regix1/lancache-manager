@@ -7,6 +7,7 @@ using LancacheManager.Models;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace LancacheManager.Tests;
@@ -14,7 +15,7 @@ namespace LancacheManager.Tests;
 public sealed partial class PrefillContainerOrchestrationTests
 {
     [Fact]
-    public async Task PersistentContainerImageServiceSkipsNeverStartedPlatformAsync()
+    public async Task PersistentContainerImageServicePullsNeverStartedPlatformWithoutContainerWorkAsync()
     {
         var (_, database) = NewDatabase();
         var sessions = new PrefillSessionService(database, NullLogger<PrefillSessionService>.Instance);
@@ -31,9 +32,171 @@ public sealed partial class PrefillContainerOrchestrationTests
             services.GetRequiredService<IServiceScopeFactory>());
 
         await service.RunOnceAsync(CancellationToken.None);
+        await service.RunOnceAsync(CancellationToken.None);
 
-        Assert.Empty(gateway.ImagePulls);
+        Assert.Single(gateway.ImagePulls);
         Assert.Equal(0, gateway.DestructiveCallCount);
+        Assert.Equal(0, gateway.CountOf("Create:"));
+    }
+
+    [Fact]
+    public async Task PersistentContainerImageServicePullsAllFiveServicesWithoutPersistentContainersAsync()
+    {
+        var (_, database) = NewDatabase();
+        var sessions = new PrefillSessionService(database, NullLogger<PrefillSessionService>.Instance);
+        var deps = MakeDeps(database, sessions, Config(PersistenceMode.FullPersistence, false));
+        var gateways = new Dictionary<PrefillPlatform, RecordingContainerGateway>();
+        var daemons = new Dictionary<PrefillPlatform, PrefillDaemonServiceBase>();
+        try
+        {
+            foreach (PrefillPlatform platform in Enum.GetValues<PrefillPlatform>())
+            {
+                var gateway = new RecordingContainerGateway();
+                gateways[platform] = gateway;
+                daemons[platform] = BuildDaemon(platform, deps, gateway);
+            }
+
+            using var services = new ServiceCollection()
+                .AddSingleton((SteamDaemonService)daemons[PrefillPlatform.Steam])
+                .AddSingleton((EpicPrefillDaemonService)daemons[PrefillPlatform.Epic])
+                .AddSingleton((XboxPrefillDaemonService)daemons[PrefillPlatform.Xbox])
+                .AddSingleton((BattleNetDaemonService)daemons[PrefillPlatform.BattleNet])
+                .AddSingleton((RiotDaemonService)daemons[PrefillPlatform.Riot])
+                .BuildServiceProvider();
+            var service = new PersistentContainerImageService(
+                NullLogger<PersistentContainerImageService>.Instance,
+                new ConfigurationBuilder().Build(),
+                services.GetRequiredService<IServiceScopeFactory>());
+
+            await service.RunOnceAsync(CancellationToken.None);
+
+            foreach (PrefillPlatform platform in Enum.GetValues<PrefillPlatform>())
+            {
+                Assert.Single(gateways[platform].ImagePulls);
+                Assert.Equal(0, gateways[platform].CountOf("Create:"));
+                Assert.Equal(0, gateways[platform].DestructiveCallCount);
+
+                Guid guestId = await SeedGuestAsync(database);
+                await daemons[platform].CreateSessionAsync(guestId, sessionType: SessionType.Guest);
+                Assert.Single(gateways[platform].ImagePulls);
+            }
+        }
+        finally
+        {
+            foreach (PrefillDaemonServiceBase daemon in daemons.Values)
+            {
+                daemon.Dispose();
+            }
+        }
+    }
+
+    [Fact]
+    public async Task ImagePublishedAfterStartIsPulledAfterIntervalWithoutPersistentContainerAsync()
+    {
+        var clock = new CacheStatusClock(new DateTimeOffset(2026, 12, 27, 12, 0, 0, TimeSpan.Zero));
+        var (_, database) = NewDatabase();
+        var sessions = new PrefillSessionService(database, NullLogger<PrefillSessionService>.Instance);
+        var gateway = new RecordingContainerGateway();
+        using var daemon = new TestSteamDaemon(
+            MakeDeps(database, sessions, Config(PersistenceMode.FullPersistence, false), cacheStatusClock: clock),
+            gateway);
+        using var services = new ServiceCollection()
+            .AddSingleton<SteamDaemonService>(daemon)
+            .BuildServiceProvider();
+        var service = new PersistentContainerImageService(
+            NullLogger<PersistentContainerImageService>.Instance,
+            new ConfigurationBuilder().Build(),
+            services.GetRequiredService<IServiceScopeFactory>());
+
+        await service.RunOnceAsync(CancellationToken.None);
+        Assert.Single(gateway.ImagePulls);
+
+        clock.Advance(TimeSpan.FromMinutes(4));
+        await service.RunOnceAsync(CancellationToken.None);
+        Assert.Single(gateway.ImagePulls);
+
+        clock.Advance(TimeSpan.FromMinutes(1));
+        await service.RunOnceAsync(CancellationToken.None);
+        Assert.Equal(2, gateway.ImagePulls.Count);
+        Assert.Equal(0, gateway.CountOf("Create:"));
+    }
+
+    [Fact]
+    public async Task FailedImagePullWithoutPersistentContainerWaitsIntervalBeforeRetryAsync()
+    {
+        var clock = new CacheStatusClock(new DateTimeOffset(2026, 12, 27, 12, 0, 0, TimeSpan.Zero));
+        var (_, database) = NewDatabase();
+        var sessions = new PrefillSessionService(database, NullLogger<PrefillSessionService>.Instance);
+        var gateway = new RecordingContainerGateway { ImageExists = false };
+        for (int attempt = 0; attempt < 6; attempt++)
+        {
+            gateway.ImagePullFailures.Enqueue(new IOException("registry unreachable"));
+        }
+        var log = new global::LancacheManager.Tests.CapturingLogger<SteamDaemonService>();
+        using var daemon = new TestSteamDaemon(
+            MakeDeps(database, sessions, Config(PersistenceMode.FullPersistence, false), cacheStatusClock: clock),
+            gateway,
+            logger: log);
+        using var services = new ServiceCollection()
+            .AddSingleton<SteamDaemonService>(daemon)
+            .BuildServiceProvider();
+        var service = new PersistentContainerImageService(
+            NullLogger<PersistentContainerImageService>.Instance,
+            new ConfigurationBuilder().Build(),
+            services.GetRequiredService<IServiceScopeFactory>());
+
+        await service.RunOnceAsync(CancellationToken.None);
+        Assert.Equal(3, gateway.ImagePulls.Count);
+        int warningsAfterFirstPass = log.Entries.Count(entry => entry.Level == LogLevel.Warning);
+        Assert.Equal(1, warningsAfterFirstPass);
+
+        for (int minute = 0; minute < 4; minute++)
+        {
+            clock.Advance(TimeSpan.FromMinutes(1));
+            await service.RunOnceAsync(CancellationToken.None);
+        }
+        Assert.Equal(3, gateway.ImagePulls.Count);
+        Assert.Equal(warningsAfterFirstPass, log.Entries.Count(entry => entry.Level == LogLevel.Warning));
+
+        clock.Advance(TimeSpan.FromMinutes(1));
+        await service.RunOnceAsync(CancellationToken.None);
+        Assert.Equal(6, gateway.ImagePulls.Count);
+    }
+
+    [Fact]
+    public async Task StartDuringAnotherServicesImagePullChecksItsOwnAndSameServiceJoinsAsync()
+    {
+        var (_, database) = NewDatabase();
+        var sessions = new PrefillSessionService(database, NullLogger<PrefillSessionService>.Instance);
+        var deps = MakeDeps(database, sessions, Config(PersistenceMode.FullPersistence, false));
+        var steamGateway = new RecordingContainerGateway { ImageExists = false, HoldImagePull = true };
+        steamGateway.OnImagePull = () => steamGateway.ImageExists = true;
+        var epicGateway = new RecordingContainerGateway { ImageExists = false };
+        epicGateway.OnImagePull = () => epicGateway.ImageExists = true;
+        using var steam = new TestSteamDaemon(deps, steamGateway);
+        using var epic = BuildDaemon(PrefillPlatform.Epic, deps, epicGateway);
+        using var services = new ServiceCollection()
+            .AddSingleton<SteamDaemonService>(steam)
+            .AddSingleton((EpicPrefillDaemonService)epic)
+            .BuildServiceProvider();
+        var service = new PersistentContainerImageService(
+            NullLogger<PersistentContainerImageService>.Instance,
+            new ConfigurationBuilder().Build(),
+            services.GetRequiredService<IServiceScopeFactory>());
+
+        Task pass = service.RunOnceAsync(CancellationToken.None);
+        await steamGateway.ImagePullEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        await PullAsync(epic, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Single(epicGateway.ImagePulls);
+
+        Task joinedSteamStart = PullAsync(steam, CancellationToken.None);
+        Assert.False(joinedSteamStart.IsCompleted);
+        Assert.Single(steamGateway.ImagePulls);
+
+        steamGateway.ReleaseImagePull.SetResult();
+        await Task.WhenAll(pass, joinedSteamStart).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Single(steamGateway.ImagePulls);
     }
 
     [Fact]

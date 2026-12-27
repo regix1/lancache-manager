@@ -5016,7 +5016,12 @@
     "loading": {
       "creatingSession": "Creating a new prefill session...",
       "lookingForSession": "Looking for an active prefill session...",
-      "mayTakeMoment": "This may take a moment"
+      "mayTakeMoment": "This may take a moment",
+      "downloadingImage": "Downloading the container image...",
+      "downloadedSoFar": "{{size}} downloaded so far",
+      "startingContainer": "Starting the container...",
+      "olderImage": "The new image is still downloading. This session uses the current one.",
+      "connectionLost": "Connection lost. Checking whether the start is still running."
     },
     "auth": {
       "loggedIn": "Logged in to {{service}}",
@@ -5044,6 +5049,7 @@
       "updatesWillAppear": "Commands and status updates will appear here"
     },
     "network": {
+      "checking": "Checking the network...",
       "title": "Container Network Status",
       "issuesDetected": "Some issues detected",
       "hostNetworking": "Host networking mode",
@@ -5253,6 +5259,7 @@
     "errors": {
       "failedConnect": "Failed to connect to the prefill service",
       "failedCreateSession": "Failed to create session",
+      "startResultLost": "The start ended and its result did not arrive. Try again.",
       "sessionExpired": "Session expired",
       "sessionErrored": "This prefill session ran into a problem. Start a new session to continue.",
       "unableEstimateSize": "Unable to estimate size",
@@ -8256,6 +8263,7 @@
       "loginInProgress": "A login attempt is already in progress for this session.",
       "dockerUnavailable": "Docker is not running or not reachable. Start Docker, or mount /var/run/docker.sock into the LANCache Manager container, then try again.",
       "imageDownloadFailed": "The prefill image {{image}} could not be downloaded from {{registry}}. Check the container host's internet connection and the image name, then try again.",
+      "imageStillDownloading": "The prefill image {{image}} is still downloading on the server. Try again in a few minutes.",
       "accessEnded": "Session access is no longer valid.",
       "sessionStopped": "This prefill session was stopped.",
       "cleanupInProgress": "Prefill cleanup is in progress. Retry after it completes.",

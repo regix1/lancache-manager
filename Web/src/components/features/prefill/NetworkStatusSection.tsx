@@ -9,7 +9,7 @@ import type { NetworkDiagnostics } from '@services/api.service';
 import { VARIANT_BY_STATUS } from '@utils/statusVariant';
 
 interface NetworkStatusSectionProps {
-  diagnostics: NetworkDiagnostics;
+  diagnostics?: NetworkDiagnostics;
 }
 
 interface HintDetailsProps {
@@ -76,6 +76,16 @@ function hasIpv6Resolution(result: NetworkDiagnostics['dnsResults'][number]) {
 export function NetworkStatusSection({ diagnostics }: NetworkStatusSectionProps) {
   const { t } = useTranslation();
 
+  if (!diagnostics) {
+    // Match the 24 px HelpPopover button height so the header does not jump when results arrive.
+    return (
+      <div className="flex items-center gap-2 min-h-6 w-full sm:w-auto text-sm text-themed-muted">
+        <span className={`status-dot ${VARIANT_BY_STATUS.running}`} aria-hidden="true" />
+        {t('prefill.network.checking')}
+      </div>
+    );
+  }
+
   // With host networking, public DNS IPs are expected - prefill daemon detects lancache via localhost/gateway
   const hasPublicDnsWithHostNetworking =
     diagnostics.useHostNetworking &&
@@ -133,7 +143,7 @@ export function NetworkStatusSection({ diagnostics }: NetworkStatusSectionProps)
 
   // One status line for the page header; the checks behind it open from its help button.
   return (
-    <div className="flex items-center gap-2 text-sm text-themed-muted">
+    <div className="flex items-center gap-2 min-h-6 w-full sm:w-auto text-sm text-themed-muted">
       <span className={`status-dot ${statusTone}`} aria-hidden="true" />
       {hasRealIssue
         ? t('prefill.network.issuesDetected')

@@ -365,6 +365,19 @@ const states = [
     shown: 'main .max-w-2xl .animate-spin'
   },
   {
+    name: 'Prefill page loading card during image download',
+    tab: 'prefill',
+    stored: PREFILL_PAGE,
+    stub: prefillStub(),
+    hold: () => false,
+    wrap: (route) =>
+      steamHubRoute(route, {
+        GetMySessions: [],
+        GetStart: { step: 'DownloadingImage', downloadedBytes: 12_345_678, session: null }
+      }),
+    shown: 'main .max-w-2xl .animate-spin'
+  },
+  {
     name: 'Prefill game picker loading list',
     tab: 'prefill',
     stored: PREFILL_PAGE,

@@ -9,7 +9,7 @@ import ApiService from '@services/api.service';
 import { hubConnectionOptions } from '@services/hubConnection';
 import { API_BASE, APP_EVENTS, SIGNALR_BASE, STORAGE_KEYS } from '@utils/constants';
 import { sessionStore } from '@utils/storage';
-import { formatTimeRemaining, type PrefillSessionDto } from '../types';
+import { formatTimeRemaining, type PrefillSessionDto, type SessionStartResponse } from '../types';
 import type { DaemonAuthState } from '@/types/operations';
 import type { GameServiceId } from '@/types/gameService';
 import type { LogEntryType } from '../ActivityLog.utils';
@@ -36,6 +36,40 @@ import {
 type CreateSessionResult =
   | { session: PrefillSessionDto; stageKey: null; context: null }
   | { session: null; stageKey: string; context: Record<string, unknown> | null };
+
+const START_POLL_INTERVAL_MS = 3000;
+const START_CALL_TIMEOUT_MS = 10000;
+const START_REBUILD_SILENCE_MS = 30000;
+const START_GIVE_UP_SILENCE_MS = 120000;
+// Refusals that retrying cannot clear; every other refusal keeps Retry in the error box.
+const NON_RETRYABLE_CREATE_STAGE_KEYS = new Set([
+  'errors.prefill.banned',
+  'errors.prefill.accessEnded',
+  'errors.prefill.sessionStopped'
+]);
+
+// Rejects with TimeoutError once timeoutMs elapses so a silent socket cannot hold a card open.
+function waitWithTimeout<T>(promise: Promise<T>, label: string, timeoutMs: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      reject(new DOMException(`${label} timed out after ${timeoutMs} ms.`, 'TimeoutError'));
+    }, timeoutMs);
+  });
+  return Promise.race([promise, timeout]).finally(() => {
+    if (timer !== null) clearTimeout(timer);
+  });
+}
+
+// Invokes one hub method with a TimeoutError deadline so a silent connection cannot hold a card open.
+function invokeWithin<T>(
+  connection: HubConnection,
+  method: string,
+  args: unknown[],
+  timeoutMs: number
+): Promise<T> {
+  return waitWithTimeout(connection.invoke<T>(method, ...args), `Hub call ${method}`, timeoutMs);
+}
 
 interface UsePrefillSignalROptions {
   onSessionEnd?: () => void;
@@ -71,6 +105,8 @@ interface UsePrefillSignalRReturn {
   setIsLoggedIn: React.Dispatch<React.SetStateAction<boolean>>;
   isInitializing: boolean;
   isCreating: boolean;
+  start: SessionStartResponse | null;
+  startResultLost: boolean;
 
   // Progress
   isPrefillActive: boolean;
@@ -79,8 +115,9 @@ interface UsePrefillSignalRReturn {
   createSession: (clearLogs: () => void) => Promise<void>;
 
   // Error
-  /** The last session-create or subscribe failure's reason on a live connection; null once a new attempt starts or the session is subscribed. Drawn for guests only; admins get the popup. */
+  /** The last session-create or subscribe failure's reason on a live connection; null once a new attempt starts or the session is subscribed. */
   createSessionError: string | null;
+  createSessionErrorRetryable: boolean;
 
   // Cancel orchestration
   cancelPrefill: (runId: string) => Promise<void>;
@@ -105,6 +142,9 @@ export function usePrefillSignalR(options: UsePrefillSignalROptions): UsePrefill
   const hubConnection = useRef<HubConnection | null>(null);
   const initializationAttempted = useRef(false);
   const connectInFlightRef = useRef<Promise<HubConnection | null> | null>(null);
+  const connectGenerationRef = useRef(0);
+  const cancelConnectRef = useRef<(() => void) | null>(null);
+  const initGenerationRef = useRef(0);
   // False once the hook unmounts, so a connect still in flight stops its socket instead of keeping it.
   const mountedRef = useRef(true);
   // The connection whose session lookup the server answered: one it closes later is rebuilt, while
@@ -179,9 +219,17 @@ export function usePrefillSignalR(options: UsePrefillSignalROptions): UsePrefill
   // depend on it to re-run one-shot reads (e.g. the size estimate) once the socket returns.
   const [isConnected, setIsConnected] = useState(false);
   const [isCreating, setIsCreating] = useState(false);
+  const [start, setStart] = useState<SessionStartResponse | null>(null);
+  const [startResultLost, setStartResultLost] = useState(false);
+  const startFollowingRef = useRef(false);
+  const startGenerationRef = useRef(0);
+  const startStopPollingRef = useRef(false);
+  const startEmptyCountRef = useRef(0);
+  const startTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [isInitializing, setIsInitializing] = useState(true);
   const [hubConnectFailed, setHubConnectFailed] = useState(false);
   const [createSessionError, setCreateSessionError] = useState<string | null>(null);
+  const [createSessionErrorRetryable, setCreateSessionErrorRetryable] = useState(true);
   const [timeRemaining, setTimeRemaining] = useState<number>(0);
   const [isLoggedIn, setIsLoggedIn] = useState(false);
 
@@ -204,8 +252,8 @@ export function usePrefillSignalR(options: UsePrefillSignalROptions): UsePrefill
   }, [clearAllPrefillStorage, onSessionEnd, serviceId]);
 
   // Reads the session's run list and binds the live bar; called after subscribe, on reconnect and on
-  // visibilitychange so the bar does not wait for the next broadcast tick. It is an HTTP read, because the
-  // hub runs one call at a time and a size estimate or a cache clear can hold it for minutes.
+  // visibilitychange so the bar does not wait for the next broadcast tick. It is an HTTP read, so a
+  // size estimate or a cache clear on the hub never holds up run-list refreshes.
   const rehydratePrefillProgress = useCallback(
     async (sessionId: string): Promise<void> => {
       if (supportsConcurrentPrefill(sessionRef.current) || runsRef.current.length > 0) {
@@ -351,130 +399,428 @@ export function usePrefillSignalR(options: UsePrefillSignalROptions): UsePrefill
     [t, refreshRuns, serviceBasePath]
   );
 
-  const connectToHub = useCallback(async (): Promise<HubConnection | null> => {
-    // Serialize concurrent connection attempts - only one connection should be created
-    if (connectInFlightRef.current) {
-      return await connectInFlightRef.current;
-    }
-
-    const connectPromise = (async (): Promise<HubConnection | null> => {
-      // Reuse existing connection if already connected
-      if (hubConnection.current?.state === 'Connected') {
-        return hubConnection.current;
-      }
-
-      // Stop any existing connection before creating a new one. The ref is cleared first, because
-      // stopping a reconnecting connection runs its close callback at once, which would read as the
-      // server ending it.
-      const previous = hubConnection.current;
-      if (previous) {
-        hubConnection.current = null;
-        try {
-          await previous.stop();
-        } catch {
-          // Ignore errors stopping old connection
+  const connectToHub = useCallback(
+    async (timeoutMs?: number): Promise<HubConnection | null> => {
+      // Serialize concurrent connection attempts - only one connection should be created
+      if (connectInFlightRef.current) {
+        if (timeoutMs === undefined) {
+          return await connectInFlightRef.current;
         }
-      }
-
-      setIsConnecting(true);
-
-      try {
-        const connection = new HubConnectionBuilder()
-          .withUrl(`${SIGNALR_BASE}${hubPath}`, hubConnectionOptions)
-          // The default policy stops after four tries (~30s) and nothing here rebuilds a closed
-          // connection, so a container restart left prefill progress dead until a page reload.
-          // Always-visible rather than the main hub's page-visibility check: that check pauses
-          // retries while the tab is hidden and relies on the visibility handler to reconnect,
-          // and this hub's handler re-syncs an already-Connected socket instead of rebuilding one.
-          .withAutomaticReconnect(new InfiniteBackoffRetryPolicy(() => true))
-          // Information would write the address of each connect, with its token, to the console.
-          .configureLogging(LogLevel.Warning)
-          .build();
-
-        // Register all event handlers
-        registerPrefillEventHandlers(connection, {
-          applyRunProgress,
-          addLog,
-          // The held session keeps the newest state, so a page still loading never goes back to an older one.
-          onAuthStateChanged: (authState) => {
-            if (sessionRef.current) sessionRef.current = { ...sessionRef.current, authState };
-            setSession((current) => current && { ...current, authState });
-            onAuthStateChanged(authState);
-          },
-          setSession,
-          setTimeRemaining,
-          setIsLoggedIn,
-          setCreateSessionError,
-          endSession,
-          sessionRef,
-          serviceId,
-          rehydratePrefillProgress
-        });
-
-        // Keep the reactive isConnected flag in step with the socket. These handlers are
-        // additive to the ones registerPrefillEventHandlers registers, so both run.
-        connection.onreconnecting(() => {
-          setIsConnected(false);
-          updateRuns(
-            runsRef.current.map((run) =>
-              isPrefillRunActive(run) ? { ...run, recovering: true } : run
-            )
-          );
-        });
-        connection.onreconnected(() => setIsConnected(true));
-        // Every stop the hook asks for clears the ref first, so a close of the current connection is
-        // the server ending it, and that close forbids the client's own reconnect. A connection the
-        // server accepted is built again after 10 s, the main hub's failed-start step, or sooner once
-        // this window has read the browser's new session; one it refused at connect shows Retry.
-        connection.onclose(() => {
-          setIsConnected(false);
-          if (!mountedRef.current || hubConnection.current !== connection) return;
-          if (acceptedConnectionRef.current !== connection) {
-            setHubConnectFailed(true);
-            return;
-          }
-          if (rebuildTimerRef.current) clearTimeout(rebuildTimerRef.current);
-          rebuildTimerRef.current = setTimeout(() => {
-            rebuildTimerRef.current = null;
-            rebuildRef.current();
-          }, 10000);
-        });
-
-        await connection.start();
-        if (!mountedRef.current) {
-          connection.stop().catch((error: unknown) => console.warn('Hub cleanup:', error));
+        try {
+          return await waitWithTimeout(connectInFlightRef.current, 'Hub connect', timeoutMs);
+        } catch {
+          cancelConnectRef.current?.();
           return null;
         }
-        hubConnection.current = connection;
-        setIsConnecting(false);
-        setIsConnected(true);
-        return connection;
-      } catch {
-        setHubConnectFailed(true);
-        setIsConnecting(false);
-        setIsConnected(false);
-        return null;
       }
-    })();
 
-    connectInFlightRef.current = connectPromise;
-    const result = await connectPromise;
-    connectInFlightRef.current = null;
-    return result;
-  }, [
-    addLog,
-    onAuthStateChanged,
-    endSession,
-    serviceId,
-    hubPath,
-    rehydratePrefillProgress,
-    applyRunProgress,
-    updateRuns
-  ]);
+      const myGeneration = ++connectGenerationRef.current;
+      const connectPromise = (async (): Promise<HubConnection | null> => {
+        // Reuse existing connection if already connected
+        if (hubConnection.current?.state === 'Connected') {
+          return hubConnection.current;
+        }
+
+        // Stop any existing connection before creating a new one. The ref is cleared first, because
+        // stopping a reconnecting connection runs its close callback at once, which would read as the
+        // server ending it.
+        const previous = hubConnection.current;
+        if (previous) {
+          hubConnection.current = null;
+          try {
+            await previous.stop();
+          } catch {
+            // Ignore errors stopping old connection
+          }
+        }
+
+        setIsConnecting(true);
+
+        const connectionOptions =
+          timeoutMs !== undefined
+            ? { ...hubConnectionOptions, timeout: timeoutMs }
+            : hubConnectionOptions;
+        let connection: HubConnection | null = null;
+        try {
+          connection = new HubConnectionBuilder()
+            .withUrl(`${SIGNALR_BASE}${hubPath}`, connectionOptions)
+            // The default policy stops after four tries (~30s) and nothing here rebuilds a closed
+            // connection, so a container restart left prefill progress dead until a page reload.
+            // Always-visible rather than the main hub's page-visibility check: that check pauses
+            // retries while the tab is hidden and relies on the visibility handler to reconnect,
+            // and this hub's handler re-syncs an already-Connected socket instead of rebuilding one.
+            .withAutomaticReconnect(new InfiniteBackoffRetryPolicy(() => true))
+            // Information would write the address of each connect, with its token, to the console.
+            .configureLogging(LogLevel.Warning)
+            .build();
+          const built = connection;
+          cancelConnectRef.current = () => {
+            if (connectGenerationRef.current !== myGeneration) return;
+            connectGenerationRef.current += 1;
+            connectInFlightRef.current = null;
+            cancelConnectRef.current = null;
+            setIsConnecting(false);
+            built.stop().catch((error: unknown) => console.warn('Hub cleanup:', error));
+          };
+
+          // Register all event handlers
+          registerPrefillEventHandlers(built, {
+            applyRunProgress,
+            addLog,
+            // The held session keeps the newest state, so a page still loading never goes back to an older one.
+            onAuthStateChanged: (authState) => {
+              if (sessionRef.current) sessionRef.current = { ...sessionRef.current, authState };
+              setSession((current) => current && { ...current, authState });
+              onAuthStateChanged(authState);
+            },
+            setSession,
+            setTimeRemaining,
+            setIsLoggedIn,
+            setCreateSessionError,
+            endSession,
+            sessionRef,
+            serviceId,
+            rehydratePrefillProgress
+          });
+
+          // Keep the reactive isConnected flag in step with the socket. These handlers are
+          // additive to the ones registerPrefillEventHandlers registers, so both run.
+          built.onreconnecting(() => {
+            setIsConnected(false);
+            updateRuns(
+              runsRef.current.map((run) =>
+                isPrefillRunActive(run) ? { ...run, recovering: true } : run
+              )
+            );
+          });
+          // While a start is followed, wait for GetStart to answer before clearing connectionLost.
+          built.onreconnected(() => {
+            if (!startFollowingRef.current) setIsConnected(true);
+          });
+          // Every stop the hook asks for clears the ref first, so a close of the current connection is
+          // the server ending it, and that close forbids the client's own reconnect. A connection the
+          // server accepted is built again after 10 s, the main hub's failed-start step, or sooner once
+          // this window has read the browser's new session; one it refused at connect shows Retry.
+          built.onclose(() => {
+            if (!mountedRef.current || hubConnection.current !== built) return;
+            setIsConnected(false);
+            if (acceptedConnectionRef.current !== built) {
+              if (rebuildTimerRef.current) {
+                clearTimeout(rebuildTimerRef.current);
+                rebuildTimerRef.current = null;
+              }
+              setHubConnectFailed(true);
+              if (startFollowingRef.current) {
+                initGenerationRef.current += 1;
+                setIsInitializing(false);
+                startGenerationRef.current += 1;
+                startFollowingRef.current = false;
+                startStopPollingRef.current = false;
+                startEmptyCountRef.current = 0;
+                if (startTimerRef.current !== null) {
+                  clearTimeout(startTimerRef.current);
+                  startTimerRef.current = null;
+                }
+                setStart(null);
+                setIsCreating(false);
+              }
+              return;
+            }
+            // followStart already rebuilds on its own cadence while a start runs.
+            if (startFollowingRef.current) return;
+            if (rebuildTimerRef.current) clearTimeout(rebuildTimerRef.current);
+            rebuildTimerRef.current = setTimeout(() => {
+              rebuildTimerRef.current = null;
+              rebuildRef.current();
+            }, 10000);
+          });
+
+          const startPromise = built.start();
+          // Observe a late rejection after timeout so Promise.race never emits an unhandled error.
+          startPromise.catch(() => undefined);
+          if (timeoutMs !== undefined) {
+            await waitWithTimeout(startPromise, 'Hub connect', timeoutMs);
+          } else {
+            await startPromise;
+          }
+          if (!mountedRef.current || connectGenerationRef.current !== myGeneration) {
+            if (connectGenerationRef.current === myGeneration) {
+              built.stop().catch((error: unknown) => console.warn('Hub cleanup:', error));
+            }
+            return null;
+          }
+          cancelConnectRef.current = null;
+          hubConnection.current = built;
+          setIsConnecting(false);
+          if (!startFollowingRef.current) setIsConnected(true);
+          return built;
+        } catch {
+          if (connectGenerationRef.current !== myGeneration) {
+            return null;
+          }
+          cancelConnectRef.current = null;
+          connection?.stop().catch((error: unknown) => console.warn('Hub cleanup:', error));
+          if (!startFollowingRef.current) setHubConnectFailed(true);
+          setIsConnecting(false);
+          setIsConnected(false);
+          return null;
+        }
+      })();
+
+      connectInFlightRef.current = connectPromise;
+      const result = await connectPromise;
+      if (connectGenerationRef.current === myGeneration) {
+        connectInFlightRef.current = null;
+        cancelConnectRef.current = null;
+      }
+      return result;
+    },
+    [
+      addLog,
+      onAuthStateChanged,
+      endSession,
+      serviceId,
+      hubPath,
+      rehydratePrefillProgress,
+      applyRunProgress,
+      updateRuns
+    ]
+  );
+
+  const stopStartTracking = useCallback(() => {
+    startGenerationRef.current += 1;
+    startFollowingRef.current = false;
+    startStopPollingRef.current = false;
+    startEmptyCountRef.current = 0;
+    if (startTimerRef.current !== null) {
+      clearTimeout(startTimerRef.current);
+      startTimerRef.current = null;
+    }
+    setStart(null);
+  }, []);
+
+  const takeCreatedSession = useCallback(
+    async (createdSession: PrefillSessionDto, connection: HubConnection, generation?: number) => {
+      if (generation !== undefined && startGenerationRef.current !== generation) return;
+      stopStartTracking();
+      setStartResultLost(false);
+      setHubConnectFailed(false);
+      setIsConnected(true);
+      acceptedConnectionRef.current = connection;
+      // Held at once, so an event for it that lands before the next draw is matched to it.
+      setSession(createdSession);
+      sessionRef.current = createdSession;
+      setTimeRemaining(
+        Math.max(0, Math.floor((Date.parse(createdSession.expiresAt) - Date.now()) / 1000))
+      );
+
+      setIsLoggedIn(createdSession.authState === 'Authenticated');
+
+      // A new session of a service without a login also starts authenticated, so only a sign-in
+      // tells that the session was there before.
+      const isExistingSession = requiresLogin && createdSession.authState === 'Authenticated';
+      if (isExistingSession) {
+        addLog(
+          'success',
+          t('prefill.log.connectedExistingSession'),
+          t('prefill.log.containerDetail', { name: createdSession.containerName })
+        );
+        addLog('info', t('prefill.log.alreadyLoggedIn', { service: t(serviceNameKey) }));
+      } else {
+        addLog(
+          'success',
+          t('prefill.log.sessionCreated'),
+          t('prefill.log.containerDetail', { name: createdSession.containerName })
+        );
+        if (requiresLogin) {
+          addLog('info', t('prefill.log.loginBeforePrefill', { service: t(serviceNameKey) }));
+        }
+      }
+      // An existing session handed back after its expiry gets no "expires in" line.
+      const secondsLeft = Math.floor((Date.parse(createdSession.expiresAt) - Date.now()) / 1000);
+      if (secondsLeft > 0) {
+        addLog(
+          'info',
+          t('prefill.log.sessionExpiresIn', { time: formatTimeRemaining(secondsLeft) })
+        );
+      }
+
+      try {
+        await invokeWithin(
+          connection,
+          'SubscribeToSessionAsync',
+          [createdSession.id],
+          START_CALL_TIMEOUT_MS
+        );
+      } finally {
+        setIsCreating(false);
+      }
+    },
+    [stopStartTracking, addLog, requiresLogin, serviceNameKey, t]
+  );
+
+  const followStart = useCallback(
+    async (generation: number) => {
+      let lastNewsAt = Date.now();
+      let nextRebuildAt = lastNewsAt + START_REBUILD_SILENCE_MS;
+      let unansweredCount = 0;
+
+      const wait = (ms: number) =>
+        new Promise<void>((resolve) => {
+          if (startTimerRef.current !== null) clearTimeout(startTimerRef.current);
+          startTimerRef.current = setTimeout(() => {
+            startTimerRef.current = null;
+            resolve();
+          }, ms);
+        });
+
+      const isCurrent = () =>
+        mountedRef.current &&
+        startFollowingRef.current &&
+        startGenerationRef.current === generation;
+
+      const remainingTimeout = (wokePastGiveUp: boolean): number => {
+        if (wokePastGiveUp) return START_CALL_TIMEOUT_MS;
+        return Math.max(
+          0,
+          Math.min(START_CALL_TIMEOUT_MS, lastNewsAt + START_GIVE_UP_SILENCE_MS - Date.now())
+        );
+      };
+
+      const giveUp = () => {
+        if (rebuildTimerRef.current) {
+          clearTimeout(rebuildTimerRef.current);
+          rebuildTimerRef.current = null;
+        }
+        cancelConnectRef.current?.();
+        initGenerationRef.current += 1;
+        setIsInitializing(false);
+        stopStartTracking();
+        setHubConnectFailed(true);
+        setIsCreating(false);
+      };
+
+      const rebuildNow = async (timeoutMs: number): Promise<HubConnection | null> => {
+        if (rebuildTimerRef.current) {
+          clearTimeout(rebuildTimerRef.current);
+          rebuildTimerRef.current = null;
+        }
+        const old = hubConnection.current;
+        if (old) {
+          // Clear the ref first so connectToHub does not wait on the silent socket's stop.
+          hubConnection.current = null;
+          setIsConnected(false);
+          old.stop().catch((error: unknown) => console.warn('Hub cleanup:', error));
+        }
+        nextRebuildAt = Date.now() + START_REBUILD_SILENCE_MS;
+        return await connectToHub(timeoutMs);
+      };
+
+      while (isCurrent()) {
+        const waitStartedAt = Date.now();
+        await wait(START_POLL_INTERVAL_MS);
+        if (!isCurrent()) return;
+
+        if (startStopPollingRef.current) {
+          continue;
+        }
+
+        const nowBeforeAsk = Date.now();
+        // A phone suspend jumps past the 3 s timer; normal silence arriving at 120 s gives up immediately.
+        const wokePastGiveUp =
+          nowBeforeAsk - waitStartedAt > START_POLL_INTERVAL_MS * 2 &&
+          nowBeforeAsk - lastNewsAt >= START_GIVE_UP_SILENCE_MS;
+
+        let connection = hubConnection.current;
+        if (!connection || connection.state !== HubConnectionState.Connected) {
+          if (!connection || connection.state !== 'Reconnecting' || nowBeforeAsk >= nextRebuildAt) {
+            const connectTimeoutMs = remainingTimeout(wokePastGiveUp);
+            if (!wokePastGiveUp && connectTimeoutMs <= 0) {
+              giveUp();
+              return;
+            }
+            connection = await rebuildNow(connectTimeoutMs);
+            if (!isCurrent()) return;
+            if (!connection || connection.state !== HubConnectionState.Connected) {
+              if (wokePastGiveUp || Date.now() - lastNewsAt >= START_GIVE_UP_SILENCE_MS) {
+                giveUp();
+                return;
+              }
+              continue;
+            }
+          } else {
+            continue;
+          }
+        }
+
+        const callTimeoutMs = remainingTimeout(wokePastGiveUp);
+        if (!wokePastGiveUp && callTimeoutMs <= 0) {
+          giveUp();
+          return;
+        }
+
+        try {
+          const answer = await invokeWithin<SessionStartResponse | undefined>(
+            connection,
+            'GetStart',
+            [],
+            callTimeoutMs
+          );
+          if (!isCurrent()) return;
+          setHubConnectFailed(false);
+          acceptedConnectionRef.current = connection;
+          if (startStopPollingRef.current) continue;
+
+          const now = Date.now();
+          nextRebuildAt = now + START_REBUILD_SILENCE_MS;
+
+          if (answer?.session) {
+            await takeCreatedSession(answer.session, connection, generation).catch(() => undefined);
+            return;
+          }
+          if (answer?.step) {
+            lastNewsAt = now;
+            unansweredCount = 0;
+            startEmptyCountRef.current = 0;
+            setIsConnected(true);
+            setStart(answer);
+            continue;
+          }
+
+          startEmptyCountRef.current += 1;
+          if (startEmptyCountRef.current >= 2) {
+            stopStartTracking();
+            setStartResultLost(true);
+            setIsCreating(false);
+            return;
+          }
+        } catch {
+          if (!isCurrent()) return;
+          if (startStopPollingRef.current) continue;
+          unansweredCount += 1;
+          // One slow or missed poll does not claim the connection dropped; two in a row do.
+          if (unansweredCount >= 2) {
+            setIsConnected(false);
+          }
+          const now = Date.now();
+          if (wokePastGiveUp || now - lastNewsAt >= START_GIVE_UP_SILENCE_MS) {
+            giveUp();
+            return;
+          }
+          if (now >= nextRebuildAt) {
+            await rebuildNow(remainingTimeout(false));
+          }
+        }
+      }
+    },
+    [connectToHub, stopStartTracking, takeCreatedSession]
+  );
 
   const initializeSession = useCallback(async () => {
     if (initializationAttempted.current) return;
     initializationAttempted.current = true;
+    const initGeneration = ++initGenerationRef.current;
+    const isInitCurrent = () => initGenerationRef.current === initGeneration;
     // A connection box already on screen stays until the hub answers, so a Retry keeps its box.
     setIsInitializing(true);
 
@@ -482,6 +828,7 @@ export function usePrefillSignalR(options: UsePrefillSignalROptions): UsePrefill
     let connection: HubConnection | null = null;
     try {
       connection = await connectToHub();
+      if (!isInitCurrent()) return;
       if (!connection) {
         setIsInitializing(false);
         return;
@@ -495,29 +842,44 @@ export function usePrefillSignalR(options: UsePrefillSignalROptions): UsePrefill
       let existingSessions: PrefillSessionDto[] | undefined;
       for (let attempt = 0; ; attempt++) {
         try {
-          existingSessions = await connection.invoke<PrefillSessionDto[]>('GetMySessions');
+          existingSessions = await invokeWithin<PrefillSessionDto[]>(
+            connection,
+            'GetMySessions',
+            [],
+            START_CALL_TIMEOUT_MS
+          );
           break;
         } catch (err) {
+          if (!isInitCurrent()) return;
           // Retry through a transient outage regardless of state: a mobile hiccup flips the
           // socket to 'Reconnecting' (invoking then throws), and withAutomaticReconnect usually
           // restores it within this window - so back off and try again rather than bailing on the
           // non-Connected state, which used to permanently miss an existing session.
           if (attempt >= 4) throw err;
           await new Promise((resolve) => setTimeout(resolve, 500 * (attempt + 1)));
+          if (!isInitCurrent()) return;
         }
       }
+      if (!isInitCurrent()) return;
       setHubConnectFailed(false);
       acceptedConnectionRef.current = connection;
       const activeSession = existingSessions.find((s) => s.status === 'Active');
 
       if (activeSession) {
+        startStopPollingRef.current = true;
         addLog(
           'info',
           t('prefill.log.reconnectingExistingSession'),
           t('prefill.log.sessionDetail', { id: activeSession.id })
         );
         const heldBefore = sessionRef.current;
-        await connection.invoke('SubscribeToSessionAsync', activeSession.id);
+        await invokeWithin(
+          connection,
+          'SubscribeToSessionAsync',
+          [activeSession.id],
+          START_CALL_TIMEOUT_MS
+        );
+        if (!isInitCurrent()) return;
 
         // The server sends the session as it is now before it answers the subscribe, and a sign-in state can
         // follow it. Both are newer than the listed session, so they stay.
@@ -533,6 +895,10 @@ export function usePrefillSignalR(options: UsePrefillSignalROptions): UsePrefill
             Math.max(0, Math.floor((Date.parse(activeSession.expiresAt) - Date.now()) / 1000))
           );
           setIsLoggedIn(activeSession.authState === 'Authenticated');
+        }
+        if (startFollowingRef.current) {
+          stopStartTracking();
+          setIsCreating(false);
         }
 
         // Server truth: a prefill is already running on the daemon. Seed the runs the session
@@ -573,13 +939,44 @@ export function usePrefillSignalR(options: UsePrefillSignalROptions): UsePrefill
         addLog('warning', t('prefill.log.sessionEndedOnServer'));
         endSession();
       } else if (!sessionRef.current) {
-        // No active session found and the page holds none: check for stale storage data from a
-        // previous session. This happens when the server was stopped/restarted and cleared sessions.
-        const hasStaleData =
-          sessionStore.getItem(STORAGE_KEYS.PREFILL_SESSION_ID) ||
-          sessionStore.getItem('prefill_activity_log');
-        if (hasStaleData) {
-          clearAllPrefillStorage();
+        let startAnswer: SessionStartResponse | undefined;
+        let startCheckFailed = false;
+        try {
+          startAnswer = await invokeWithin<SessionStartResponse | undefined>(
+            connection,
+            'GetStart',
+            [],
+            START_CALL_TIMEOUT_MS
+          );
+        } catch {
+          startCheckFailed = true;
+        }
+        if (!isInitCurrent()) return;
+        if (startAnswer?.session) {
+          await takeCreatedSession(startAnswer.session, connection);
+          return;
+        }
+        if (startAnswer?.step) {
+          setStart(startAnswer);
+          setIsCreating(true);
+          if (!startFollowingRef.current) {
+            const generation = ++startGenerationRef.current;
+            startFollowingRef.current = true;
+            startStopPollingRef.current = false;
+            startEmptyCountRef.current = 0;
+            void followStart(generation);
+          }
+          return;
+        }
+        if (!startCheckFailed && !startFollowingRef.current) {
+          // No active session found and no start runs: check for stale storage data from a
+          // previous session. This happens when the server was stopped/restarted and cleared sessions.
+          const hasStaleStorage =
+            sessionStore.getItem(STORAGE_KEYS.PREFILL_SESSION_ID) ||
+            sessionStore.getItem('prefill_activity_log');
+          if (hasStaleStorage) {
+            clearAllPrefillStorage();
+          }
         }
       } else {
         // The held session ended in an error or was terminated while the socket was down, so the
@@ -597,18 +994,29 @@ export function usePrefillSignalR(options: UsePrefillSignalROptions): UsePrefill
         }
       }
     } catch (err) {
+      if (!isInitCurrent()) return;
       // Background session-reconciliation on mount/reconnect - a hub-closed/access-denied scenario
       // is expected and stays silent. A genuine failure means a running session may have been
       // missed, so it shows the connection box with Retry instead of empty platform cards. A close
       // (unmount or reconnect stops the hub mid-invoke) leaves the connection no longer Connected.
       const isExpectedHubClose =
         connection !== null && connection.state !== HubConnectionState.Connected;
-      if (!isExpectedHubClose) {
+      if (isExpectedHubClose) {
+        if (startFollowingRef.current) {
+          startStopPollingRef.current = false;
+        }
+      } else {
         console.error('[usePrefillSignalR] Failed to initialize session:', getErrorMessage(err));
         setHubConnectFailed(true);
+        if (startFollowingRef.current) {
+          stopStartTracking();
+          setIsCreating(false);
+        }
       }
     } finally {
-      setIsInitializing(false);
+      if (isInitCurrent()) {
+        setIsInitializing(false);
+      }
     }
   }, [
     connectToHub,
@@ -619,7 +1027,10 @@ export function usePrefillSignalR(options: UsePrefillSignalROptions): UsePrefill
     serviceNameKey,
     t,
     rehydratePrefillProgress,
-    updateRuns
+    updateRuns,
+    stopStartTracking,
+    takeCreatedSession,
+    followStart
   ]);
 
   // Retry reconnects and adopts a running session, the same as the first mount.
@@ -650,10 +1061,14 @@ export function usePrefillSignalR(options: UsePrefillSignalROptions): UsePrefill
       setIsCreating(true);
       setHubConnectFailed(false);
       setCreateSessionError(null);
+      setCreateSessionErrorRetryable(true);
+      setStartResultLost(false);
+      setStart(null);
       clearLogs();
 
       // Declared outside the try so the catch can read the state of the connection that failed.
       let connection: HubConnection | null = null;
+      let generation: number | undefined;
       try {
         connection = hubConnection.current;
         if (!connection || connection.state !== 'Connected') {
@@ -667,75 +1082,45 @@ export function usePrefillSignalR(options: UsePrefillSignalROptions): UsePrefill
         }
 
         addLog('info', t('prefill.log.creatingSession'));
+        generation = ++startGenerationRef.current;
+        startFollowingRef.current = true;
+        startStopPollingRef.current = false;
+        startEmptyCountRef.current = 0;
+        setStart({ step: 'Preparing', downloadedBytes: null, session: null });
+        void followStart(generation);
 
         const created = await connection.invoke<CreateSessionResult>('OpenSessionAsync');
+        if (startGenerationRef.current !== generation) return;
         // The server answered, a refusal included, so a later close of this connection is rebuilt.
         acceptedConnectionRef.current = connection;
         if (created.stageKey !== null) {
+          stopStartTracking();
           // A refused create carries its reason as a key and values; the text is built from the key here.
           const refusal = t(created.stageKey, created.context ?? {});
           setCreateSessionError(refusal);
-          notifyError(t('prefill.errors.failedCreateSession'));
+          setCreateSessionErrorRetryable(!NON_RETRYABLE_CREATE_STAGE_KEYS.has(created.stageKey));
           addLog('error', refusal);
           setIsCreating(false);
           return;
         }
-        const session = created.session;
-        // Held at once, so an event for it that lands before the next draw is matched to it.
-        setSession(session);
-        sessionRef.current = session;
-        setTimeRemaining(
-          Math.max(0, Math.floor((Date.parse(session.expiresAt) - Date.now()) / 1000))
-        );
-
-        setIsLoggedIn(session.authState === 'Authenticated');
-
-        // A new session of a service without a login also starts authenticated, so only a sign-in
-        // tells that the session was there before.
-        const isExistingSession = requiresLogin && session.authState === 'Authenticated';
-        if (isExistingSession) {
-          addLog(
-            'success',
-            t('prefill.log.connectedExistingSession'),
-            t('prefill.log.containerDetail', { name: session.containerName })
-          );
-          addLog('info', t('prefill.log.alreadyLoggedIn', { service: t(serviceNameKey) }));
-        } else {
-          addLog(
-            'success',
-            t('prefill.log.sessionCreated'),
-            t('prefill.log.containerDetail', { name: session.containerName })
-          );
-          if (requiresLogin) {
-            addLog('info', t('prefill.log.loginBeforePrefill', { service: t(serviceNameKey) }));
-          }
-        }
-        // An existing session handed back after its expiry gets no "expires in" line.
-        const secondsLeft = Math.floor((Date.parse(session.expiresAt) - Date.now()) / 1000);
-        if (secondsLeft > 0) {
-          addLog(
-            'info',
-            t('prefill.log.sessionExpiresIn', { time: formatTimeRemaining(secondsLeft) })
-          );
-        }
-
-        await connection.invoke('SubscribeToSessionAsync', session.id);
-        setIsCreating(false);
+        await takeCreatedSession(created.session, connection, generation);
       } catch (err) {
-        // A dropped hub is not a failed create: the reconnect (or the rebuild's adoption) subscribes a
-        // session the server made, and the reconnecting line in the log already reports the drop.
+        if (generation !== undefined && startGenerationRef.current !== generation) return;
+        // A dropped hub is not a failed create: the card stays while the loop checks and rebuilds,
+        // and the reconnecting line in the log already reports the drop.
         if (connection !== null && connection.state !== HubConnectionState.Connected) {
-          setIsCreating(false);
           return;
         }
+        stopStartTracking();
         const failure = t('prefill.errors.failedCreateSession');
         setCreateSessionError(failure);
+        setCreateSessionErrorRetryable(true);
         notifyError(failure, err);
         addLog('error', failure);
         setIsCreating(false);
       }
     },
-    [connectToHub, addLog, requiresLogin, serviceNameKey, t, notifyError]
+    [connectToHub, addLog, t, notifyError, followStart, stopStartTracking, takeCreatedSession]
   );
 
   // Initialize on mount, cleanup on unmount
@@ -744,8 +1129,16 @@ export function usePrefillSignalR(options: UsePrefillSignalROptions): UsePrefill
 
     return () => {
       mountedRef.current = false;
+      cancelConnectRef.current?.();
+      initGenerationRef.current += 1;
+      startGenerationRef.current += 1;
+      startFollowingRef.current = false;
       // An answer that arrives after leaving the page must not clear the stored log of the next session.
       sessionRef.current = null;
+      if (startTimerRef.current !== null) {
+        clearTimeout(startTimerRef.current);
+        startTimerRef.current = null;
+      }
       if (rebuildTimerRef.current) clearTimeout(rebuildTimerRef.current);
       if (hubConnection.current) {
         hubConnection.current.stop().catch((error: unknown) => console.warn('Hub cleanup:', error));
@@ -762,7 +1155,7 @@ export function usePrefillSignalR(options: UsePrefillSignalROptions): UsePrefill
   // handler, so this only acts when there is no current session and initialization is not already
   // in flight.
   useReconnectRefetch(isConnected, () => {
-    if (!sessionRef.current && !isInitializing) {
+    if (!sessionRef.current && !isInitializing && !startFollowingRef.current) {
       initializationAttempted.current = false;
       void initializeSession();
     }
@@ -862,6 +1255,8 @@ export function usePrefillSignalR(options: UsePrefillSignalROptions): UsePrefill
     setIsLoggedIn,
     isInitializing,
     isCreating,
+    start,
+    startResultLost,
 
     // Progress
     isPrefillActive: runs.some(isPrefillRunActive),
@@ -871,6 +1266,7 @@ export function usePrefillSignalR(options: UsePrefillSignalROptions): UsePrefill
 
     // Error
     createSessionError,
+    createSessionErrorRetryable,
 
     // Cancel orchestration
     cancelPrefill,

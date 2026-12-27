@@ -90,6 +90,8 @@ internal sealed class RecordingContainerGateway : IPrefillContainerGateway
 
     public bool Disposed { get; private set; }
     public Queue<Exception> ImagePullFailures { get; } = new();
+    public List<JSONMessage> ImagePullMessages { get; } = new();
+    public Action<JSONMessage>? OnImagePullMessage { get; set; }
     public bool ImageExists { get; set; } = true;
     public string ResolvedImageId { get; set; } = "sha256:testimageid0000";
     /// <summary>True answers as Docker Desktop; the default answers as a native engine.</summary>
@@ -546,14 +548,23 @@ internal sealed class RecordingContainerGateway : IPrefillContainerGateway
     {
         EnsureConnected();
         Exception? failure;
+        JSONMessage[] messages;
+        Action<JSONMessage>? onMessage;
         lock (_sync)
         {
             Calls.Add("CreateImage");
             ImagePulls.Add(parameters);
             ImagePullFailures.TryDequeue(out failure);
+            messages = ImagePullMessages.ToArray();
+            onMessage = OnImagePullMessage;
         }
         OnImagePull?.Invoke();
         ImagePullEntered.TrySetResult();
+        foreach (JSONMessage message in messages)
+        {
+            progress.Report(message);
+            onMessage?.Invoke(message);
+        }
         if (HoldImagePull)
         {
             // TaskCompletionSource.Task takes no token
@@ -606,6 +617,10 @@ internal sealed class RecordingContainerGateway : IPrefillContainerGateway
     /// <summary>Exit code returned by an exec inspect that did not throw.</summary>
     public long ExecExitCode { get; set; }
 
+    public bool HoldExec { get; set; }
+    public TaskCompletionSource ExecEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public TaskCompletionSource ReleaseExec { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
     private int _execSuccesses;
 
     private Exception? NextExecFailure(string call)
@@ -628,15 +643,22 @@ internal sealed class RecordingContainerGateway : IPrefillContainerGateway
         }
     }
 
-    public Task<ContainerExecCreateResponse> ExecCreateContainerAsync(string id, ContainerExecCreateParameters parameters, CancellationToken cancellationToken)
+    public async Task<ContainerExecCreateResponse> ExecCreateContainerAsync(string id, ContainerExecCreateParameters parameters, CancellationToken cancellationToken)
     {
-        var failure = NextExecFailure("ExecCreate");
+        if (HoldExec)
+        {
+            ExecEntered.TrySetResult();
+            // TaskCompletionSource.Task takes no token
+            await ReleaseExec.Task.WaitAsync(cancellationToken);
+        }
+
+        Exception? failure = NextExecFailure("ExecCreate");
         if (failure is not null)
         {
             throw failure;
         }
 
-        return Task.FromResult(new ContainerExecCreateResponse { ID = "exec-1" });
+        return new ContainerExecCreateResponse { ID = "exec-1" };
     }
 
     public Task<MultiplexedStream> StartAndAttachContainerExecAsync(string execId, bool tty, CancellationToken cancellationToken)

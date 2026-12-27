@@ -24,8 +24,20 @@ const showsConnectionBox = async (connectToHub) => {
     liftHookCallback(hookPath, 'useCallback', "'GetMySessions'"),
     {
       initializationAttempted: { current: false },
+      initGenerationRef: { current: 0 },
       acceptedConnectionRef: { current: null },
       sessionRef: { current: null },
+      startStopPollingRef: { current: false },
+      startFollowingRef: { current: false },
+      startGenerationRef: { current: 0 },
+      startEmptyCountRef: { current: 0 },
+      START_CALL_TIMEOUT_MS: 10000,
+      invokeWithin: (connection, method, args) => connection.invoke(method, ...args),
+      stopStartTracking: noop,
+      takeCreatedSession: noop,
+      followStart: noop,
+      setStart: noop,
+      setIsCreating: noop,
       setHubConnectFailed: (value) => {
         failed = value;
       },

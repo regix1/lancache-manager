@@ -199,6 +199,7 @@ test('the prefill connection box stays up through Retry, which shows busy for an
   const connect = held();
   const initializeSession = bindLifted(liftHookCallback(hook, 'useCallback', "'GetMySessions'"), {
     initializationAttempted: { current: false },
+    initGenerationRef: { current: 0 },
     setHubConnectFailed: failed.set,
     setIsInitializing: noop,
     connectToHub: () => connect.promise,
@@ -209,6 +210,17 @@ test('the prefill connection box stays up through Retry, which shows busy for an
     clearAllPrefillStorage: noop,
     acceptedConnectionRef: { current: null },
     sessionRef: { current: null },
+    startStopPollingRef: { current: false },
+    startFollowingRef: { current: false },
+    startGenerationRef: { current: 0 },
+    startEmptyCountRef: { current: 0 },
+    START_CALL_TIMEOUT_MS: 10000,
+    invokeWithin: (connection, method, args) => connection.invoke(method, ...args),
+    stopStartTracking: noop,
+    takeCreatedSession: noop,
+    followStart: noop,
+    setStart: noop,
+    setIsCreating: noop,
     HubConnectionState: { Connected: 'Connected' },
     getErrorMessage: (error) => String(error),
     console: quiet

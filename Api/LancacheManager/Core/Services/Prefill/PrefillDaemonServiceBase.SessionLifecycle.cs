@@ -61,7 +61,17 @@ public abstract partial class PrefillDaemonServiceBase
     /// </summary>
     private Task RunOwedDockerStartWorkAsync(CancellationToken cancellationToken)
     {
-        Task work;
+        Task work = StartOwedDockerStartWork();
+        if (work.IsCompletedSuccessfully)
+        {
+            return Task.CompletedTask;
+        }
+        // Shared _dockerStartWork task takes no caller token so one caller's cancel ends only its own wait.
+        return work.WaitAsync(cancellationToken);
+    }
+
+    private Task StartOwedDockerStartWork()
+    {
         lock (_dockerStartWorkSync)
         {
             if (!_dockerStartWorkOwed || _stopping || !_containerGateway.IsAvailable)
@@ -73,10 +83,8 @@ public abstract partial class PrefillDaemonServiceBase
             {
                 _dockerStartWork = RunOnceAsync();
             }
-            work = _dockerStartWork;
+            return _dockerStartWork;
         }
-        // Shared _dockerStartWork task takes no caller token so one caller's cancel ends only its own wait.
-        return work.WaitAsync(cancellationToken);
 
         async Task RunOnceAsync()
         {
@@ -581,6 +589,29 @@ public abstract partial class PrefillDaemonServiceBase
         }
     }
 
+    private async Task<string?> EnsureImageForCreateAsync(TimeSpan missingImageWait, CancellationToken cancellationToken)
+    {
+        if (_stopping)
+        {
+            throw ShuttingDown();
+        }
+
+        try
+        {
+            return await EnsureImageExistsAsync(missingImageWait, cancellationToken);
+        }
+        catch (OperationCanceledException) when (_stopping && !cancellationToken.IsCancellationRequested)
+        {
+            throw ShuttingDown();
+        }
+    }
+
+    private ServiceUnavailableException ShuttingDown() =>
+        new($"{ServiceName} daemon is shutting down; refusing to register a new session.")
+        {
+            StageKey = "errors.prefill.shuttingDown"
+        };
+
     /// <summary>
     /// Creates a new daemon session for a user.
     /// Spawns a Docker container with dedicated command/response directories.
@@ -603,7 +634,14 @@ public abstract partial class PrefillDaemonServiceBase
             await RefuseBannedAsync(userId, earlierGuestSessionIds ?? []);
 
         await ConnectDockerAsync(cancellationToken);
-        await RunOwedDockerStartWorkAsync(cancellationToken);
+        if (isPersistent || (ShouldUseTcpMode() && _configuration.GetValue<int?>("Prefill:HostTcpPort") is > 0))
+        {
+            await RunOwedDockerStartWorkAsync(cancellationToken);
+        }
+        else
+        {
+            _ = StartOwedDockerStartWork();
+        }
         if (!_containerGateway.IsAvailable)
         {
             throw new ServiceUnavailableException(
@@ -707,15 +745,35 @@ public abstract partial class PrefillDaemonServiceBase
         // CreateSessionCoreAsync finds the session the first caller just created/adopted. Temporary
         // sessions are serialized per user instead (CreateTemporarySessionAsync): different users'
         // sessions may be created at the same time.
-        var persistentImageId = await EnsureImageExistsAsync(cancellationToken);
+        string imageName = ResolveImageName();
+        string? desiredImageNameBefore;
+        string? desiredImageIdBefore;
+        lock (_imageStateLock)
+        {
+            desiredImageNameBefore = _desiredImageName;
+            desiredImageIdBefore = _desiredImageId;
+        }
+
+        string? persistentImageId = await EnsureImageForCreateAsync(_newerImageWait, cancellationToken);
         if (string.IsNullOrWhiteSpace(persistentImageId))
         {
-            throw new InvalidOperationException($"Docker returned no immutable image ID for {ResolveImageName()}.");
+            throw new InvalidOperationException($"Docker returned no immutable image ID for {imageName}.");
         }
 
         await _persistentStartLock.WaitAsync(cancellationToken);
         try
         {
+            lock (_imageStateLock)
+            {
+                if (string.Equals(_desiredImageName, imageName, StringComparison.Ordinal)
+                    && !string.IsNullOrWhiteSpace(_desiredImageId)
+                    && (!string.Equals(_desiredImageId, desiredImageIdBefore, StringComparison.Ordinal)
+                        || !string.Equals(_desiredImageName, desiredImageNameBefore, StringComparison.Ordinal)))
+                {
+                    persistentImageId = _desiredImageId;
+                }
+            }
+
             return await CreateSessionCoreAsync(
                 userId,
                 ipAddress,
@@ -927,10 +985,15 @@ public abstract partial class PrefillDaemonServiceBase
             }
         }
 
-        resolvedImageId ??= await EnsureImageExistsAsync(cancellationToken);
+        resolvedImageId ??= await EnsureImageForCreateAsync(_missingImageWait, cancellationToken);
         if (string.IsNullOrWhiteSpace(resolvedImageId))
         {
             throw new InvalidOperationException($"Docker returned no immutable image ID for {ResolveImageName()}.");
+        }
+
+        if (!isPersistent)
+        {
+            SetStartStep(userId, SessionStartStep.StartingContainer);
         }
 
         // Whether the fresh-login guard should preserve a FullPersistence volume login: true for a
@@ -1269,8 +1332,10 @@ public abstract partial class PrefillDaemonServiceBase
         // never a cache candidate, so it can never be injected here.
         var lancacheLocation = await _locator.LocateAsync(includeHostSideCandidates: true, cancellationToken);
         var lancacheIp = lancacheLocation.CacheIps.FirstOrDefault();
-        _lastInjectedLancacheIp = string.IsNullOrWhiteSpace(lancacheIp) ? null : lancacheIp;
-        _lastLancacheIpSource = lancacheLocation.Source;
+        string? lancacheIpInjected = string.IsNullOrWhiteSpace(lancacheIp) ? null : lancacheIp;
+        string lancacheIpSource = lancacheLocation.Source;
+        _lastInjectedLancacheIp = lancacheIpInjected;
+        _lastLancacheIpSource = lancacheIpSource;
         if (!string.IsNullOrWhiteSpace(lancacheIp))
         {
             env.Add($"LANCACHE_IP={lancacheIp}");
@@ -1466,9 +1531,6 @@ public abstract partial class PrefillDaemonServiceBase
                 };
             }
 
-            // Check internet and DNS from inside the container so a broken network shows on the session.
-            var networkDiagnostics = await TestContainerConnectivityAsync(containerId, containerName, isHostMode, cancellationToken);
-
             // Guests end at the admin's per-service duration or earlier, never at the shorter standard timeout, which
             // would cut a duration above 2 hours short. Own sessions use the standard timeout; persistent sessions date
             // from their last sign-in below.
@@ -1508,7 +1570,7 @@ public abstract partial class PrefillDaemonServiceBase
 
             try
             {
-                return await ConnectAndRegisterSessionAsync(
+                DaemonSession session = await ConnectAndRegisterSessionAsync(
                     sessionId,
                     userId,
                     containerId,
@@ -1526,7 +1588,7 @@ public abstract partial class PrefillDaemonServiceBase
                     isPersistent,
                     ipAddress,
                     userAgent,
-                    networkDiagnostics,
+                    networkDiagnostics: null,
                     prefillAddresses,
                     envHasRequestCeiling: true,
                     isReconnect: false,
@@ -1539,6 +1601,9 @@ public abstract partial class PrefillDaemonServiceBase
                     imageId: resolvedImageId,
                     replacedSession: replacedSession,
                     guestLimitAtUtc: guestLimitAtUtc);
+                // Start checks after registration and the creation broadcast so the session update always follows them.
+                StartNetworkDiagnostics(session, isHostMode, lancacheIpInjected, lancacheIpSource);
+                return session;
             }
             // Only here, not in the connect itself: the startup re-adopt reads the missing socket's own exception. A
             // daemon that takes the connection and never answers ends the connect as a cancel carrying a TimeoutException.

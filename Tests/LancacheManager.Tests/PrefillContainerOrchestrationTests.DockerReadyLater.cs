@@ -7,14 +7,16 @@ using LancacheManager.Infrastructure.Services.ScheduledPrefill;
 using LancacheManager.Middleware;
 using LancacheManager.Models;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace LancacheManager.Tests;
 
 /// <summary>
-/// Docker is not ready while the app starts and answers later. The first use of a prefill container then removes the
-/// containers an earlier run left behind and takes a running always-on container back before it creates anything, and
-/// it leaves alone every container and row that belongs to this process.
+/// Docker is not ready while the app starts and answers later. An always-on start (and a personal start with a fixed
+/// host TCP port) removes the containers an earlier run left behind and takes a running always-on container back before
+/// it creates anything; other personal starts run that work alongside the create. Every run leaves alone every container
+/// and row that belongs to this process.
 /// </summary>
 public sealed partial class PrefillContainerOrchestrationTests
 {
@@ -44,7 +46,7 @@ public sealed partial class PrefillContainerOrchestrationTests
     }
 
     private async Task<EarlierRun> LeaveEarlierRunAsync(
-        PersistenceMode mode, bool alwaysOnRunning, Func<IDaemonClient>? client = null)
+        PersistenceMode mode, bool alwaysOnRunning, Func<IDaemonClient>? client = null, bool fixedTcpPort = false)
     {
         (DbContextOptions<AppDbContext> options, IDbContextFactory<AppDbContext> database) = NewDatabase();
         var sessions = new PrefillSessionService(database, NullLogger<PrefillSessionService>.Instance);
@@ -67,8 +69,26 @@ public sealed partial class PrefillContainerOrchestrationTests
         {
             gateway.AddContainer(RunningPersistentContainer(alwaysOnId));
         }
-        var daemon = new TestSteamDaemon(
-            MakeDeps(database, sessions, Config(mode, steamEnabled: true)), gateway, client ?? (() => new ScriptedLoginDaemonClient()));
+        DaemonDeps deps = MakeDeps(database, sessions, Config(mode, steamEnabled: true));
+        if (fixedTcpPort)
+        {
+            deps = deps with
+            {
+                NetworkOptions = new StaticOptionsMonitor<PrefillNetworkOptions>(new PrefillNetworkOptions
+                {
+                    NetworkMode = "bridge",
+                    UseTcp = true
+                }),
+                Configuration = new ConfigurationBuilder()
+                    .AddInMemoryCollection(new Dictionary<string, string?>
+                    {
+                        ["Prefill:NetworkMode"] = "bridge",
+                        ["Prefill:HostTcpPort"] = "45678"
+                    })
+                    .Build()
+            };
+        }
+        var daemon = new TestSteamDaemon(deps, gateway, client ?? (() => new ScriptedLoginDaemonClient()));
         return new EarlierRun(options, database, sessions, gateway, daemon, page, pageId, alwaysOnId);
     }
 
@@ -92,6 +112,16 @@ public sealed partial class PrefillContainerOrchestrationTests
 
     private static Task<DaemonSession> OpenOwnSessionAsync(TestSteamDaemon daemon, CancellationToken cancellationToken = default)
         => daemon.CreateSessionAsync(Guid.NewGuid(), sessionType: SessionType.User, cancellationToken: cancellationToken);
+
+    private static async Task WaitForAsync(Func<Task<bool>> condition)
+    {
+        DateTime deadline = DateTime.UtcNow + TestTimeout;
+        while (!await condition())
+        {
+            Assert.True(DateTime.UtcNow < deadline, "The condition did not hold in time.");
+            await Task.Delay(20);
+        }
+    }
 
     private static async Task AssertPageContainerCleanedAsync(EarlierRun run)
     {
@@ -128,6 +158,14 @@ public sealed partial class PrefillContainerOrchestrationTests
         RepairDocker(run.Gateway);
 
         DaemonSession used = await (alwaysOnStart ? StartAlwaysOnAsync(daemon) : OpenOwnSessionAsync(daemon)).WaitAsync(LateDockerLimit);
+        if (!alwaysOnStart)
+        {
+            await WaitForAsync(async () =>
+                !run.Gateway.ContainsContainer(run.PageContainer.Id)
+                && (await run.PageRowAsync())?.Status == PrefillSessionStatus.Cleaned
+                && daemon.GetActivePersistentSession() is { } active
+                && (await GetRowAsync(run.Options, active.Id))?.Status == PrefillSessionStatus.Active);
+        }
 
         await AssertPageContainerCleanedAsync(run);
         DaemonSession alwaysOn = Assert.IsType<DaemonSession>(daemon.GetActivePersistentSession());
@@ -138,12 +176,6 @@ public sealed partial class PrefillContainerOrchestrationTests
         if (alwaysOnStart)
         {
             Assert.Same(alwaysOn, used);
-        }
-        else
-        {
-            Assert.True(
-                run.Gateway.Calls.FindLastIndex(call => call.StartsWith("Remove:", StringComparison.Ordinal))
-                < run.Gateway.Calls.FindIndex(call => call.StartsWith("Create:", StringComparison.Ordinal)));
         }
     }
 
@@ -161,6 +193,12 @@ public sealed partial class PrefillContainerOrchestrationTests
         RepairDocker(run.Gateway);
 
         await OpenOwnSessionAsync(daemon).WaitAsync(LateDockerLimit);
+        await WaitForAsync(async () =>
+            run.Gateway.CountOf("List") >= 2
+            && !run.Gateway.ContainsContainer(run.PageContainer.Id)
+            && (await run.PageRowAsync())?.Status == PrefillSessionStatus.Cleaned
+            && (await GetRowAsync(run.Options, run.AlwaysOnSessionId))?.Status == PrefillSessionStatus.Orphaned
+            && (mode != PersistenceMode.FullPersistence || daemon.GetActivePersistentSession() is not null));
 
         await AssertPageContainerCleanedAsync(run);
         Assert.Equal(mode == PersistenceMode.FullPersistence, daemon.GetActivePersistentSession() is not null);
@@ -233,7 +271,7 @@ public sealed partial class PrefillContainerOrchestrationTests
     [Fact]
     public async Task TwoCallersAfterALateDocker_ShareOneCleanUpAndACancelEndsOnlyItsOwnWaitAsync()
     {
-        EarlierRun run = await LeaveEarlierRunAsync(PersistenceMode.KeepAcrossRestart, alwaysOnRunning: true);
+        EarlierRun run = await LeaveEarlierRunAsync(PersistenceMode.KeepAcrossRestart, alwaysOnRunning: true, fixedTcpPort: true);
         using TestSteamDaemon daemon = run.Daemon;
         BreakDocker(run.Gateway, DockerUnreachable);
         await daemon.StartAsync(CancellationToken.None).WaitAsync(LateDockerLimit);
@@ -265,7 +303,7 @@ public sealed partial class PrefillContainerOrchestrationTests
     [Fact]
     public async Task ACreateDuringTheStart_SharesTheStartsCleanUpAsync()
     {
-        EarlierRun run = await LeaveEarlierRunAsync(PersistenceMode.KeepAcrossRestart, alwaysOnRunning: true);
+        EarlierRun run = await LeaveEarlierRunAsync(PersistenceMode.KeepAcrossRestart, alwaysOnRunning: true, fixedTcpPort: true);
         using TestSteamDaemon daemon = run.Daemon;
         (Task listing, TaskCompletionSource release) = HoldLists(run.Gateway);
 
@@ -298,10 +336,14 @@ public sealed partial class PrefillContainerOrchestrationTests
         BreakDocker(run.Gateway, failure);
         await daemon.StartAsync(CancellationToken.None).WaitAsync(LateDockerLimit);
         DaemonSession live = await OpenOwnSessionAsync(daemon).WaitAsync(LateDockerLimit);
+        await WaitUntilAsync(() => run.Gateway.CountOf("List") >= 1);
         Assert.True(run.Gateway.ContainsContainer(run.PageContainer.Id));
         RepairDocker(run.Gateway);
 
         await OpenOwnSessionAsync(daemon).WaitAsync(LateDockerLimit);
+        await WaitForAsync(async () =>
+            !run.Gateway.ContainsContainer(run.PageContainer.Id)
+            && (await run.PageRowAsync())?.Status == PrefillSessionStatus.Cleaned);
 
         await AssertPageContainerCleanedAsync(run);
         Assert.Same(live, daemon.GetSession(live.Id));
@@ -320,7 +362,7 @@ public sealed partial class PrefillContainerOrchestrationTests
     [InlineData(null, false)]
     public async Task ALaterCleanUp_LeavesACreateUnderWayAloneAsync(SessionType? pageSession, bool beforeTheContainerStarts)
     {
-        EarlierRun run = await LeaveEarlierRunAsync(PersistenceMode.KeepAcrossRestart, alwaysOnRunning: false);
+        EarlierRun run = await LeaveEarlierRunAsync(PersistenceMode.KeepAcrossRestart, alwaysOnRunning: false, fixedTcpPort: true);
         using TestSteamDaemon daemon = run.Daemon;
         RecordingContainerGateway gateway = run.Gateway;
         BreakDocker(gateway, DockerUnreachable);
@@ -359,7 +401,7 @@ public sealed partial class PrefillContainerOrchestrationTests
     [Fact]
     public async Task ALaterCleanUp_LeavesAGuestsFailedCreateToItsOwnCleanUpAsync()
     {
-        EarlierRun run = await LeaveEarlierRunAsync(PersistenceMode.KeepAcrossRestart, alwaysOnRunning: false);
+        EarlierRun run = await LeaveEarlierRunAsync(PersistenceMode.KeepAcrossRestart, alwaysOnRunning: false, fixedTcpPort: true);
         using TestSteamDaemon daemon = run.Daemon;
         RecordingContainerGateway gateway = run.Gateway;
         BreakDocker(gateway, DockerUnreachable);
@@ -411,8 +453,10 @@ public sealed partial class PrefillContainerOrchestrationTests
         BreakDocker(gateway, ListsRefused);
         await daemon.StartAsync(CancellationToken.None).WaitAsync(LateDockerLimit);
         RepairDocker(gateway);
+        int listsBefore = gateway.CountOf("List");
 
         await OpenOwnSessionAsync(daemon).WaitAsync(LateDockerLimit);
+        await WaitUntilAsync(() => gateway.CountOf("List") >= listsBefore + 1);
 
         Assert.True(gateway.ContainsContainer(waiting.Id));
         Assert.Null(daemon.GetActivePersistentSession());
@@ -444,6 +488,9 @@ public sealed partial class PrefillContainerOrchestrationTests
         int removals = run.Gateway.CountOf($"Remove:{session.ContainerId}");
 
         await OpenOwnSessionAsync(daemon).WaitAsync(LateDockerLimit);
+        await WaitForAsync(async () =>
+            !run.Gateway.ContainsContainer(run.PageContainer.Id)
+            && (await run.PageRowAsync())?.Status == PrefillSessionStatus.Cleaned);
 
         await AssertPageContainerCleanedAsync(run);
         Assert.Equal(removals, run.Gateway.CountOf($"Remove:{session.ContainerId}"));
@@ -492,6 +539,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         Assert.Null((await GetRunRowAsync(options, runId)).CompletedAtUtc);
 
         await OpenOwnSessionAsync(daemon).WaitAsync(LateDockerLimit);
+        await WaitForAsync(async () => (await GetRunRowAsync(options, runId)).CompletedAtUtc is not null);
 
         PrefillRun closed = await GetRunRowAsync(options, runId);
         Assert.NotNull(closed.CompletedAtUtc);
@@ -547,7 +595,7 @@ public sealed partial class PrefillContainerOrchestrationTests
     [Fact]
     public async Task TheAppsStopDuringTheOwedWork_EndsThatWorkFirstAsync()
     {
-        EarlierRun run = await LeaveEarlierRunAsync(PersistenceMode.KeepAcrossRestart, alwaysOnRunning: true);
+        EarlierRun run = await LeaveEarlierRunAsync(PersistenceMode.KeepAcrossRestart, alwaysOnRunning: true, fixedTcpPort: true);
         using TestSteamDaemon daemon = run.Daemon;
         BreakDocker(run.Gateway, DockerUnreachable);
         await daemon.StartAsync(CancellationToken.None).WaitAsync(LateDockerLimit);

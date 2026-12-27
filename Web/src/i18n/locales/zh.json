@@ -5011,7 +5011,12 @@
     "loading": {
       "creatingSession": "正在创建新的预填充会话...",
       "lookingForSession": "正在查找活跃的预填充会话...",
-      "mayTakeMoment": "这可能需要一点时间"
+      "mayTakeMoment": "这可能需要一点时间",
+      "downloadingImage": "正在下载容器镜像...",
+      "downloadedSoFar": "已下载 {{size}}",
+      "startingContainer": "正在启动容器...",
+      "olderImage": "新镜像仍在下载，因此本次会话使用服务器上已有的镜像。",
+      "connectionLost": "连接已断开。正在确认启动是否仍在进行。"
     },
     "auth": {
       "loggedIn": "已登录 {{service}}",
@@ -5039,6 +5044,7 @@
       "updatesWillAppear": "命令和状态更新将显示在此处"
     },
     "network": {
+      "checking": "正在检查网络...",
       "title": "容器网络状态",
       "issuesDetected": "检测到一些问题",
       "hostNetworking": "主机网络模式",
@@ -5246,6 +5252,7 @@
     "errors": {
       "failedConnect": "连接预填充服务失败",
       "failedCreateSession": "创建会话失败",
+      "startResultLost": "启动已结束，但未收到结果。请重试。",
       "sessionExpired": "会话已过期",
       "sessionErrored": "此预填充会话遇到问题。请开始新会话以继续。",
       "unableEstimateSize": "无法估算大小",
@@ -8213,6 +8220,7 @@
       "loginInProgress": "此会话已有一次登录尝试正在进行中。",
       "dockerUnavailable": "Docker 未运行或无法连接。请启动 Docker，或将 /var/run/docker.sock 挂载到 LANCache Manager 容器中，然后重试。",
       "imageDownloadFailed": "无法从 {{registry}} 下载预填充镜像 {{image}}。请检查容器主机的互联网连接和镜像名称，然后重试。",
+      "imageStillDownloading": "预填充镜像 {{image}} 仍在服务器上下载。请几分钟后重试。",
       "accessEnded": "会话访问权限已失效。",
       "sessionStopped": "此预填充会话已被停止。",
       "cleanupInProgress": "预填充清理正在进行中。请在完成后重试。",

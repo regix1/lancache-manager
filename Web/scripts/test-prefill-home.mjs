@@ -668,10 +668,22 @@ test('a session with no time left logs no "expires in" line, and one with time l
     bindLifted(liftHookCallback(hookPath, 'useCallback', "'GetMySessions'"), {
       ...shared(logged),
       initializationAttempted: { current: false },
+      initGenerationRef: { current: 0 },
       setIsInitializing: noop,
       connectToHub: async () => connection(current),
       sessionRef: { current: null },
       acceptedConnectionRef: { current: null },
+      startStopPollingRef: { current: false },
+      startFollowingRef: { current: false },
+      startGenerationRef: { current: 0 },
+      startEmptyCountRef: { current: 0 },
+      START_CALL_TIMEOUT_MS: 10000,
+      invokeWithin: (conn, method, args) => conn.invoke(method, ...args),
+      stopStartTracking: noop,
+      takeCreatedSession: noop,
+      followStart: noop,
+      setStart: noop,
+      setIsCreating: noop,
       supportsConcurrentPrefill: () => false,
       updateRuns: noop,
       rehydratePrefillProgress: async () => undefined,
@@ -679,17 +691,45 @@ test('a session with no time left logs no "expires in" line, and one with time l
       STORAGE_KEYS: {},
       clearAllPrefillStorage: noop
     })();
-  const create = (current, logged) =>
-    bindLifted(liftHookCallback(hookPath, 'useCallback', "'OpenSessionAsync'"), {
+  const create = (current, logged) => {
+    const startGenerationRef = { current: 0 };
+    const takeCreatedSession = bindLifted(
+      liftHookCallback(hookPath, 'useCallback', 'createdSession.expiresAt'),
+      {
+        ...shared(logged),
+        startGenerationRef,
+        stopStartTracking: noop,
+        setStartResultLost: noop,
+        setIsConnected: noop,
+        acceptedConnectionRef: { current: null },
+        sessionRef: { current: null },
+        setIsCreating: noop,
+        START_CALL_TIMEOUT_MS: 10000,
+        invokeWithin: (conn, method, args) => conn.invoke(method, ...args)
+      }
+    );
+    return bindLifted(liftHookCallback(hookPath, 'useCallback', "'OpenSessionAsync'"), {
       ...shared(logged),
       setIsCreating: noop,
       setCreateSessionError: noop,
+      setCreateSessionErrorRetryable: noop,
+      setStart: noop,
+      setStartResultLost: noop,
+      startGenerationRef,
+      startFollowingRef: { current: false },
+      startStopPollingRef: { current: false },
+      startEmptyCountRef: { current: 0 },
+      followStart: noop,
+      stopStartTracking: noop,
+      takeCreatedSession,
       sessionRef: { current: null },
       acceptedConnectionRef: { current: null },
       hubConnection: { current: connection(current) },
       connectToHub: async () => null,
-      notifyError: noop
+      notifyError: noop,
+      HubConnectionState: { Connected: 'Connected' }
     })(noop);
+  };
 
   for (const start of [adopt, create]) {
     for (const [secondsLeft, lines] of [
@@ -728,6 +768,21 @@ test('a create the server refuses with a key shows that key translated with its 
     getErrorMessage: (error) => error.message,
     setIsCreating: noop,
     setCreateSessionError: (message) => shown.push(message),
+    setCreateSessionErrorRetryable: noop,
+    NON_RETRYABLE_CREATE_STAGE_KEYS: new Set([
+      'errors.prefill.banned',
+      'errors.prefill.accessEnded',
+      'errors.prefill.sessionStopped'
+    ]),
+    setStart: noop,
+    setStartResultLost: noop,
+    startGenerationRef: { current: 0 },
+    startFollowingRef: { current: false },
+    startStopPollingRef: { current: false },
+    startEmptyCountRef: { current: 0 },
+    followStart: noop,
+    stopStartTracking: noop,
+    takeCreatedSession: noop,
     acceptedConnectionRef: { current: null },
     hubConnection: {
       current: {
@@ -1277,6 +1332,9 @@ test('a hub connect that finishes after the page left stops its socket and is ne
   const bindings = {
     hubConnection,
     connectInFlightRef: { current: null },
+    connectGenerationRef: { current: 0 },
+    cancelConnectRef: { current: null },
+    initGenerationRef: { current: 0 },
     mountedRef: { current: true },
     rebuildTimerRef: { current: null },
     initializeSession: () => undefined,
@@ -1302,6 +1360,9 @@ test('a hub connect that finishes after the page left stops its socket and is ne
     setIsConnecting: () => undefined,
     setIsConnected: () => undefined,
     setHubConnectFailed: () => undefined,
+    startGenerationRef: { current: 0 },
+    startFollowingRef: { current: false },
+    startTimerRef: { current: null },
     updateRuns: () => undefined,
     runsRef: { current: [] },
     isPrefillRunActive: () => false,

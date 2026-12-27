@@ -40,6 +40,15 @@ test('a refused Clear temp cache is logged as a failure, not as cleared', async 
     liftHookCallback(PANEL, 'useCallback', "case 'clear-temp'"),
     {
       signalR,
+      hubCommandTurnRef: { current: Promise.resolve() },
+      takeTurn: (turnRef, send) => {
+        const turn = turnRef.current.then(send);
+        turnRef.current = turn.then(
+          () => undefined,
+          () => undefined
+        );
+        return turn;
+      },
       addLog: (type, message) => logs.push({ type, message }),
       t: (key) => key,
       setIsExecuting: () => undefined,

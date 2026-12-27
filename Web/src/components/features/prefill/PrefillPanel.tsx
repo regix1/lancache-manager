@@ -1,4 +1,4 @@
-import { useEffect, useCallback, useState, useRef } from 'react';
+import { useEffect, useCallback, useState, useRef, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import { currentCachedAppIds, resolveCachedAppIds } from './cachedApps';
 import {
@@ -139,6 +139,16 @@ const LANGUAGES_SAVE = 'prefillLanguages';
 
 // The hub's Clear temp cache answer: a refused or failed clear carries the key of its reason.
 type ClearCacheResult = { success: true } | { success: false; stageKey: string };
+
+// Runs the calls that share `turnRef` one after another; a failed one lets the next go.
+const takeTurn = <T,>(turnRef: RefObject<Promise<void>>, send: () => Promise<T>): Promise<T> => {
+  const turn = turnRef.current.then(send);
+  turnRef.current = turn.then(
+    () => undefined,
+    () => undefined
+  );
+  return turn;
+};
 
 interface ServicePrefillPanelProps extends PrefillPanelProps {
   hubPath: string;
@@ -637,11 +647,16 @@ function ServicePrefillPanel({
       onPendingServiceHandled();
       return;
     }
+    if (pendingService && signalR.startResultLost) {
+      onPendingServiceHandled();
+      return;
+    }
     if (
       pendingService &&
       !signalR.isInitializing &&
       !signalR.isCreating &&
       !signalR.isConnecting &&
+      !signalR.hubConnectFailed &&
       !signalR.session
     ) {
       signalR.createSession(clearLogs);
@@ -653,6 +668,8 @@ function ServicePrefillPanel({
     signalR.isInitializing,
     signalR.isCreating,
     signalR.isConnecting,
+    signalR.hubConnectFailed,
+    signalR.startResultLost,
     signalR.session,
     signalR.createSession,
     clearLogs,
@@ -1145,6 +1162,8 @@ function ServicePrefillPanel({
     }
   }, [refreshGames, reloadGamesOnce, notifyError, t, addLog, serviceId]);
 
+  const hubCommandTurnRef = useRef<Promise<void>>(Promise.resolve());
+
   const executeCommand = useCallback(
     async (commandType: CommandType) => {
       if (!signalR.session || !signalR.hubConnection.current) return;
@@ -1243,10 +1262,12 @@ function ServicePrefillPanel({
             if (ApiService.mockMode) break;
             addLog('info', t('prefill.log.clearingTempCache'));
             try {
-              const result = await signalR.hubConnection.current.invoke<ClearCacheResult>(
-                'ClearCacheAsync',
-                signalR.session.id
-              );
+              const sessionId = signalR.session.id;
+              const result = await takeTurn(hubCommandTurnRef, async () => {
+                const connection = signalR.hubConnection.current;
+                if (!connection) throw new Error('Hub connection is unavailable');
+                return connection.invoke<ClearCacheResult>('ClearCacheAsync', sessionId);
+              });
               if (result.success) {
                 addLog('success', t('prefill.log.tempCacheCleared'));
               } else {
@@ -1363,12 +1384,6 @@ function ServicePrefillPanel({
   // failed or got no answer. The size estimate reads the daemon's list, not this page's.
   const unansweredSelectionRef = useRef<string | null>(null);
   const selectionTurnRef = useRef<Promise<void>>(Promise.resolve());
-  // One send at a time, so the picks sent last are the ones the daemon keeps.
-  const inSelectionTurn = useCallback((send: () => Promise<void>): Promise<void> => {
-    const turn = selectionTurnRef.current.then(send);
-    selectionTurnRef.current = turn.catch(() => undefined);
-    return turn;
-  }, []);
   const sendSelection = useCallback(
     async (sessionId: string, appIds: string[]): Promise<void> => {
       unansweredSelectionRef.current = sessionId;
@@ -1391,7 +1406,7 @@ function ServicePrefillPanel({
       const normalizedAppIds = appIds.map((id) => String(id));
 
       try {
-        await inSelectionTurn(() => sendSelection(sessionId, normalizedAppIds));
+        await takeTurn(selectionTurnRef, () => sendSelection(sessionId, normalizedAppIds));
         if (gamesKeyRef.current !== key || saveSelectionRequestRef.current !== saveId) return;
         setSelectedAppIds(normalizedAppIds);
         addLog('success', t('prefill.log.selectedGames', { count: normalizedAppIds.length }));
@@ -1406,7 +1421,7 @@ function ServicePrefillPanel({
         throw err;
       }
     },
-    [signalR.session, addLog, inSelectionTurn, sendSelection, t]
+    [signalR.session, addLog, sendSelection, t]
   );
 
   // Confirmation dialog logic
@@ -1448,19 +1463,24 @@ function ServicePrefillPanel({
     }
 
     try {
-      await inSelectionTurn(async () => {
+      await takeTurn(selectionTurnRef, async () => {
         if (unansweredSelectionRef.current === estimateSessionId)
           await sendSelection(estimateSessionId, selectedAppIds);
       });
-      const status = (await signalR.hubConnection.current.invoke(
-        'GetSelectedAppsStatusAsync',
-        estimateSessionId,
-        selectedOS
-      )) as {
-        totalDownloadSize: number;
-        message?: string;
-        apps?: EstimatedSizeApp[];
-      };
+      const status = await takeTurn(hubCommandTurnRef, async () => {
+        const connection = signalR.hubConnection.current;
+        if (!connection || connection.state !== 'Connected') return null;
+        return (await connection.invoke(
+          'GetSelectedAppsStatusAsync',
+          estimateSessionId,
+          selectedOS
+        )) as {
+          totalDownloadSize: number;
+          message?: string;
+          apps?: EstimatedSizeApp[];
+        };
+      });
+      if (!status) return null;
 
       const bytes = status.totalDownloadSize || 0;
       // Resolved once the daemon has returned rows for the selection. An empty list back means
@@ -1516,7 +1536,6 @@ function ServicePrefillPanel({
     signalR.hubConnection,
     selectedAppIds,
     selectedOS,
-    inSelectionTurn,
     sendSelection,
     addLog,
     t
@@ -1729,19 +1748,31 @@ function ServicePrefillPanel({
     estimateRefreshes
   ]);
 
-  // A guest has no notification bar, so the popup's title and reason are drawn on the page instead.
-  const createSessionFailure =
-    !isAdmin && signalR.createSessionError ? (
+  const createSessionFailure = signalR.createSessionError ? (
+    signalR.createSessionErrorRetryable ? (
+      <ErrorBlock
+        title={t('prefill.errors.failedCreateSession')}
+        message={signalR.createSessionError}
+        retryLabel={t('common.retry')}
+        onRetry={() => signalR.createSession(clearLogs)}
+        retrying={signalR.isCreating || signalR.isConnecting}
+      />
+    ) : (
       <Alert color="error" title={t('prefill.errors.failedCreateSession')}>
         {signalR.createSessionError}
       </Alert>
-    ) : null;
+    )
+  ) : null;
 
   // No session, not loading, not pending - show home page
-  if (!signalR.session && !isLoadingSession && !pendingService) {
+  if (
+    !signalR.session &&
+    !isLoadingSession &&
+    (!pendingService || signalR.startResultLost || signalR.hubConnectFailed)
+  ) {
     return (
       <>
-        {(signalR.hubConnectFailed || createSessionFailure) && (
+        {(signalR.hubConnectFailed || signalR.startResultLost || createSessionFailure) && (
           <div className="flex flex-col gap-4">
             {signalR.hubConnectFailed && (
               <ErrorBlock
@@ -1750,6 +1781,15 @@ function ServicePrefillPanel({
                 retryLabel={t('common.retry')}
                 onRetry={retryConnection}
                 retrying={signalR.isConnecting || signalR.isInitializing}
+              />
+            )}
+            {signalR.startResultLost && (
+              <ErrorBlock
+                title={t('prefill.errors.failedCreateSession')}
+                message={t('prefill.errors.startResultLost')}
+                retryLabel={t('common.retry')}
+                onRetry={() => signalR.createSession(clearLogs)}
+                retrying={signalR.isCreating || signalR.isConnecting}
               />
             )}
             {createSessionFailure}
@@ -1771,7 +1811,14 @@ function ServicePrefillPanel({
   // Loading/Creating/Pending state
   if (!signalR.session) {
     const status = signalR.isCreating ? 'creating' : 'checking';
-    return <PrefillLoadingState status={status} serviceId={serviceId} />;
+    return (
+      <PrefillLoadingState
+        status={status}
+        serviceId={serviceId}
+        start={signalR.start}
+        connectionLost={signalR.start !== null && !signalR.isConnected}
+      />
+    );
   }
 
   // Active session - full interface
@@ -2076,7 +2123,7 @@ function ServicePrefillPanel({
               {t('prefill.auth.loggedIn', { service: serviceName })}
             </p>
           )}
-          {signalR.session.networkDiagnostics && (
+          {(signalR.session.networkDiagnostics || signalR.session.status === 'Active') && (
             <NetworkStatusSection diagnostics={signalR.session.networkDiagnostics} />
           )}
         </div>

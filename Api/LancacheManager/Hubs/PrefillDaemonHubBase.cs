@@ -158,45 +158,53 @@ public abstract class PrefillDaemonHubBase<TDaemon> : Hub where TDaemon : Prefil
     // Creates the session, checks the caller's access again once it is up, and subscribes the caller to it.
     private async Task<DaemonSessionDto> CreateSubscribedSessionAsync(Guid authSessionId)
     {
-        var httpContext = Context.GetHttpContext();
-        var ipAddress = httpContext?.Connection.RemoteIpAddress?.ToString();
-        var userAgent = httpContext?.Request.Headers["User-Agent"].FirstOrDefault();
-
-        var userSession = await _sessionService.GetLiveSessionAsync(authSessionId);
-        if (userSession == null || !HasPrefillAccess(userSession))
-            throw new ForbiddenException("Session access is no longer valid.") { StageKey = "errors.prefill.accessEnded" };
-        var sessionType = userSession.SessionType;
-        // For a guest only: a person who signs in on a browser that held a banned guest is not that guest.
-        Guid[] earlierGuestSessionIds = sessionType == SessionType.Guest && httpContext is not null
-            ? _guestBanCookie.Read(httpContext)
-            : [];
-
-        _logger.LogInformation("Creating {Hub} session for auth session {SessionId} (type {SessionType})",
-            HubDisplayName, authSessionId, sessionType);
-        DaemonSession session = await _daemonService.CreateSessionAsync(
-            authSessionId, ipAddress, userAgent, sessionType, earlierGuestSessionIds: earlierGuestSessionIds);
-
-        var current = await _sessionService.GetLiveSessionAsync(authSessionId);
-        if (current == null || current.SessionType != sessionType
-            || !HasPrefillAccess(current)
-            || !ReferenceEquals(_daemonService.GetSession(session.Id), session))
+        SessionStart start = _daemonService.BeginStart(authSessionId);
+        try
         {
-            try
+            var httpContext = Context.GetHttpContext();
+            var ipAddress = httpContext?.Connection.RemoteIpAddress?.ToString();
+            var userAgent = httpContext?.Request.Headers["User-Agent"].FirstOrDefault();
+
+            var userSession = await _sessionService.GetLiveSessionAsync(authSessionId);
+            if (userSession == null || !HasPrefillAccess(userSession))
+                throw new ForbiddenException("Session access is no longer valid.") { StageKey = "errors.prefill.accessEnded" };
+            var sessionType = userSession.SessionType;
+            // For a guest only: a person who signs in on a browser that held a banned guest is not that guest.
+            Guid[] earlierGuestSessionIds = sessionType == SessionType.Guest && httpContext is not null
+                ? _guestBanCookie.Read(httpContext)
+                : [];
+
+            _logger.LogInformation("Creating {Hub} session for auth session {SessionId} (type {SessionType})",
+                HubDisplayName, authSessionId, sessionType);
+            DaemonSession session = await _daemonService.CreateSessionAsync(
+                authSessionId, ipAddress, userAgent, sessionType, earlierGuestSessionIds: earlierGuestSessionIds);
+
+            var current = await _sessionService.GetLiveSessionAsync(authSessionId);
+            if (current == null || current.SessionType != sessionType
+                || !HasPrefillAccess(current)
+                || !ReferenceEquals(_daemonService.GetSession(session.Id), session))
             {
-                await _daemonService.TerminateSessionAsync(session.Id, "Session access is no longer valid", force: true,
-                    reasonKey: PrefillDaemonServiceBase.AccessEndedReasonKey);
+                try
+                {
+                    await _daemonService.TerminateSessionAsync(session.Id, "Session access is no longer valid", force: true,
+                        reasonKey: PrefillDaemonServiceBase.AccessEndedReasonKey);
+                }
+                catch (Exception ex)
+                {
+                    // The refusal below is the reason the guest sees; the unfinished removal stays registered for a retry.
+                    _logger.LogWarning(ex, "Could not remove the {Hub} session {SessionId} of an ended access", HubDisplayName, session.Id);
+                }
+                throw new ForbiddenException("Session access is no longer valid.") { StageKey = "errors.prefill.accessEnded" };
             }
-            catch (Exception ex)
-            {
-                // The refusal below is the reason the guest sees; the unfinished removal stays registered for a retry.
-                _logger.LogWarning(ex, "Could not remove the {Hub} session {SessionId} of an ended access", HubDisplayName, session.Id);
-            }
-            throw new ForbiddenException("Session access is no longer valid.") { StageKey = "errors.prefill.accessEnded" };
+
+            _daemonService.AddSubscriber(session.Id, Context.ConnectionId);
+
+            return DaemonSessionDto.FromSession(session);
         }
-
-        _daemonService.AddSubscriber(session.Id, Context.ConnectionId);
-
-        return DaemonSessionDto.FromSession(session);
+        finally
+        {
+            _daemonService.EndStart(start);
+        }
     }
 
     // An account holder may always prefill, a guest while the right for this service lasts.
@@ -212,7 +220,20 @@ public abstract class PrefillDaemonHubBase<TDaemon> : Hub where TDaemon : Prefil
 
         _daemonService.AddSubscriber(sessionId, Context.ConnectionId);
 
-        await Clients.Caller.SendAsync(SignalREvents.SessionSubscribed, DaemonSessionDto.FromSession(session));
+        await session.SessionUpdateSend.WaitAsync();
+        try
+        {
+            DaemonSessionDto snapshot;
+            lock (session.PrefillLock)
+            {
+                snapshot = DaemonSessionDto.FromSession(session);
+            }
+            await Clients.Caller.SendAsync(SignalREvents.SessionSubscribed, snapshot);
+        }
+        finally
+        {
+            session.SessionUpdateSend.Release();
+        }
 
         // Re-hydration: if a prefill is in flight, replay the retained live progress snapshot to
         // THIS caller only (reuses the existing PrefillProgress event; no new event; no
@@ -249,22 +270,68 @@ public abstract class PrefillDaemonHubBase<TDaemon> : Hub where TDaemon : Prefil
         return await _daemonService.GetSelectedAppsStatusAsync(sessionId, operatingSystems);
     }
 
+    private async Task<UserSession?> GetPrefillCallerAsync()
+    {
+        Guid? authSessionId = GetSessionId();
+        if (!authSessionId.HasValue
+            || await _sessionService.GetLiveSessionAsync(authSessionId.Value) is not { } userSession
+            || !HasPrefillAccess(userSession))
+        {
+            return null;
+        }
+
+        return userSession;
+    }
+
     /// <summary>
     /// Gets all sessions for the current user, and none once the user's right for this service is over.
     /// </summary>
     [HubMethodName("GetMySessions")]
     public async Task<IEnumerable<DaemonSessionDto>> GetMySessionsAsync()
     {
-        var authSessionId = GetSessionId();
-        if (!authSessionId.HasValue
-            || await _sessionService.GetLiveSessionAsync(authSessionId.Value) is not { } userSession
-            || !HasPrefillAccess(userSession))
+        UserSession? userSession = await GetPrefillCallerAsync();
+        if (userSession is null)
         {
             return Enumerable.Empty<DaemonSessionDto>();
         }
 
-        return _daemonService.GetUserSessions(authSessionId.Value)
+        return _daemonService.GetUserSessions(userSession.Id)
             .Select(DaemonSessionDto.FromSession);
+    }
+
+    /// <summary>
+    /// Reports the caller's running start and download progress, or their active session once no start runs.
+    /// </summary>
+    [HubMethodName("GetStart")]
+    public async Task<SessionStartResponse> GetStartAsync()
+    {
+        UserSession? userSession = await GetPrefillCallerAsync();
+        if (userSession is null)
+        {
+            return new SessionStartResponse();
+        }
+
+        (SessionStartStep? step, long? downloadedBytes) = _daemonService.GetStart(userSession.Id);
+        DaemonSessionDto? session = null;
+        if (step is null)
+        {
+            DaemonSession? active = _daemonService.GetUserSessions(userSession.Id)
+                .FirstOrDefault(entry => entry.Status == DaemonSessionStatus.Active);
+            if (active is not null)
+            {
+                lock (active.PrefillLock)
+                {
+                    session = DaemonSessionDto.FromSession(active);
+                }
+            }
+        }
+
+        return new SessionStartResponse
+        {
+            Step = step,
+            DownloadedBytes = downloadedBytes,
+            Session = session
+        };
     }
 
     /// <summary>

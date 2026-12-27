@@ -46,6 +46,12 @@ export interface PrefillSessionDto {
   networkDiagnostics?: NetworkDiagnostics;
 }
 
+export interface SessionStartResponse {
+  step: 'Preparing' | 'DownloadingImage' | 'StartingContainer' | null;
+  downloadedBytes: number | null;
+  session: PrefillSessionDto | null;
+}
+
 export interface PrefillPanelProps {
   onSessionEnd?: () => void;
 }

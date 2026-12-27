@@ -12,9 +12,16 @@ namespace LancacheManager.Core.Services;
 public abstract partial class PrefillDaemonServiceBase
 {
     private static readonly TimeSpan _imageCheckInterval = TimeSpan.FromMinutes(5);
-    private readonly SemaphoreSlim _imagePullLock = new(1, 1);
+    // An update is about 40 MB (3.6 Mbit/s); persistent starts time out on the page at 120 s, leaving 30 s to start the container. Also caps an always-on start with no local image.
+    private static readonly TimeSpan _newerImageWait = TimeSpan.FromSeconds(90);
+    // Without a local image, a personal start waits up to 10 minutes (70 MB at 1 Mbit/s) before asking the user to retry.
+    private static readonly TimeSpan _missingImageWait = TimeSpan.FromMinutes(10);
     private readonly object _imageStateLock = new();
+    private Task<string?>? _imageCheck;
     private DateTime _nextImageCheckAtUtc = DateTime.MinValue;
+    private string? _checkedImageName;
+    private bool _imageCheckFailedWithoutImage;
+    private long? _downloadedBytes;
     private string? _desiredImageName;
     private string? _desiredImageId;
     private bool _recreateOwed;
@@ -24,20 +31,38 @@ public abstract partial class PrefillDaemonServiceBase
     private bool _readoptOwed;
     private PersistentImageChange? _pendingImageChange;
 
+    internal long? DownloadedBytes
+    {
+        get
+        {
+            lock (_imageStateLock)
+            {
+                return _downloadedBytes;
+            }
+        }
+    }
+
     internal bool HasPersistentImageWork
     {
         get
         {
             lock (_imageStateLock)
             {
-                return _firstImageCheckOwed
-                    || _recreateOwed
-                    || _readoptOwed
-                    || _pendingImageChange is not null
-                    || GetActivePersistentSession() is not null;
+                return _firstImageCheckOwed || HasPersistentContainerWorkLocked();
             }
         }
     }
+
+    private bool HasPersistentContainerWorkLocked() =>
+        _recreateOwed
+        || _readoptOwed
+        || _pendingImageChange is not null
+        || GetActivePersistentSession() is not null;
+
+    private bool IsImageCheckDueLocked(string imageName, DateTime nowUtc) =>
+        !string.Equals(_checkedImageName, imageName, StringComparison.Ordinal)
+        || (_desiredImageName is not null && !string.Equals(_desiredImageName, imageName, StringComparison.Ordinal))
+        || nowUtc >= _nextImageCheckAtUtc;
 
     internal bool RecreateAwaitsFirstImageCheck
     {
@@ -80,174 +105,319 @@ public abstract partial class PrefillDaemonServiceBase
         return lastColon > lastSlash ? configured : configured + ":latest";
     }
 
-    private async Task<string?> EnsureImageExistsAsync(CancellationToken cancellationToken)
+    private async Task<string?> EnsureImageExistsAsync(TimeSpan missingImageWait, CancellationToken cancellationToken)
     {
         if (!_containerGateway.IsAvailable)
         {
             return null;
         }
 
-        await _imagePullLock.WaitAsync(cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        string imageName = ResolveImageName();
+        DateTimeOffset enteredAt = CacheStatusClock.GetUtcNow();
+        Task<string?>? check = CheckImageAsync(
+            imageName,
+            onlyIfDueOrRunning: true,
+            retryFailedWithoutImage: true);
+        if (check is null)
+        {
+            if (await UseLocalImageAsync(imageName, cancellationToken) is { } localImageId)
+            {
+                return localImageId;
+            }
+
+            // A missing local image makes the pull due even within the check interval.
+            check = CheckImageAsync(imageName, initialLocalImageLookup: Task.FromResult<ImageInspectResponse?>(null))!;
+        }
+
+        DateTimeOffset newerLimit = enteredAt.Add(_newerImageWait);
+        TimeSpan wait = newerLimit - CacheStatusClock.GetUtcNow();
         try
         {
-            var imageName = ResolveImageName();
-            var nowUtc = DateTime.UtcNow;
-            bool pullDue;
-            lock (_imageStateLock)
-            {
-                pullDue = !string.Equals(_desiredImageName, imageName, StringComparison.Ordinal)
-                    || nowUtc >= _nextImageCheckAtUtc;
-                if (pullDue)
-                {
-                    _nextImageCheckAtUtc = nowUtc.Add(_imageCheckInterval);
-                }
-            }
-
-            Task<ImageInspectResponse?>? localImageLookup = null;
-            if (!pullDue)
-            {
-                ImageInspectResponse? localImage = await FindLocalImageAsync(imageName, cancellationToken);
-                if (localImage is not null)
-                {
-                    if (string.IsNullOrWhiteSpace(localImage.ID))
-                    {
-                        throw new InvalidOperationException($"Docker returned no immutable image ID for {imageName}.");
-                    }
-
-                    StoreDesiredImage(imageName, localImage.ID);
-                    _logger.LogInformation("Image ready: {ImageName} (ID: {ImageId})", imageName, ShortContainerId(localImage.ID));
-                    return localImage.ID;
-                }
-
-                // A missing local image makes the pull due even within the check interval.
-                pullDue = true;
-                localImageLookup = Task.FromResult<ImageInspectResponse?>(null);
-                lock (_imageStateLock)
-                {
-                    _nextImageCheckAtUtc = nowUtc.Add(_imageCheckInterval);
-                }
-            }
-
-            if (pullDue)
-            {
-                _logger.LogInformation("Checking prefill daemon image: {ImageName}", imageName);
-                localImageLookup ??= FindLocalImageAsync(imageName, cancellationToken);
-                try
-                {
-                    var localImage = await localImageLookup;
-                    const int maxAttempts = 3;
-                    for (var attempt = 1; ; attempt++)
-                    {
-                        cancellationToken.ThrowIfCancellationRequested();
-                        try
-                        {
-                            // The tag's current digest is asked for first and the pull runs only when no local
-                            // image carries it, so an unchanged image is not pulled again on every check. The
-                            // Engine API declares RepoDigests without x-nullable: false, and an image that was
-                            // never pulled or pushed has none.
-                            if (localImage is not null)
-                            {
-                                var publishedDigest = await _containerGateway.GetDistributionDigestAsync(imageName, cancellationToken);
-                                if (localImage.RepoDigests?.Any(entry => entry.EndsWith("@" + publishedDigest, StringComparison.Ordinal)) == true)
-                                {
-                                    break;
-                                }
-                            }
-
-                            await _containerGateway.CreateImageAsync(
-                                new ImagesCreateParameters { FromImage = imageName },
-                                null,
-                                new Progress<JSONMessage>(message =>
-                                {
-                                    if (!string.IsNullOrEmpty(message.Status)
-                                        && (message.Status.Contains("Pulling", StringComparison.Ordinal)
-                                            || message.Status.Contains("Downloaded", StringComparison.Ordinal)
-                                            || message.Status.Contains("up to date", StringComparison.Ordinal)))
-                                    {
-                                        _logger.LogInformation("Pull: {Status}", message.Status);
-                                    }
-                                    if (!string.IsNullOrEmpty(message.ErrorMessage))
-                                    {
-                                        _logger.LogError("Pull error: {Error}", message.ErrorMessage);
-                                    }
-                                }),
-                                cancellationToken);
-                            cancellationToken.ThrowIfCancellationRequested();
-                            break;
-                        }
-                        catch (Exception ex) when (attempt < maxAttempts && IsImagePullTransient(ex))
-                        {
-                            cancellationToken.ThrowIfCancellationRequested();
-                            _logger.LogDebug(ex,
-                                "Prefill image pull failed for {ImageName}; retrying in {DelaySeconds}s (attempt {Attempt}/{MaxAttempts})",
-                                imageName, attempt, attempt, maxAttempts);
-                            await Task.Delay(TimeSpan.FromSeconds(attempt), cancellationToken);
-                        }
-                    }
-                }
-                catch (Exception ex)
-                {
-                    // A canceled pull, like one that leaves no image to start from below, is due again on
-                    // the next Start rather than after the check interval.
-                    if (cancellationToken.IsCancellationRequested)
-                    {
-                        lock (_imageStateLock) _nextImageCheckAtUtc = nowUtc;
-                    }
-                    cancellationToken.ThrowIfCancellationRequested();
-                    // Docker already ran out the limit on this image's inspect, so asking again only doubles the wait.
-                    if (ex is DockerTimeoutException && !localImageLookup.IsCompletedSuccessfully)
-                    {
-                        throw;
-                    }
-                    try
-                    {
-                        var cached = await _containerGateway.InspectImageAsync(imageName, cancellationToken);
-                        if (string.IsNullOrWhiteSpace(cached.ID))
-                        {
-                            throw new InvalidOperationException($"Docker returned no immutable image ID for {imageName}.");
-                        }
-                        _logger.LogWarning(ex,
-                            "Failed to pull latest image, using cached version: {ImageId}",
-                            ShortContainerId(cached.ID));
-                        StoreDesiredImage(imageName, cached.ID);
-                        return cached.ID;
-                    }
-                    catch (DockerImageNotFoundException)
-                    {
-                        // The caller logs the exception thrown below, so this line carries only the reason.
-                        _logger.LogError(
-                            "Failed to pull image {ImageName} and no cached version is available ({Reason}). The {ServiceName} Prefill feature requires this image.",
-                            imageName, ex.Message, ServiceName);
-                        lock (_imageStateLock) _nextImageCheckAtUtc = nowUtc;
-                        throw ImageDownloadFailed(imageName, ex);
-                    }
-                }
-            }
-
-            ImageInspectResponse image;
-            try
-            {
-                image = await _containerGateway.InspectImageAsync(imageName, cancellationToken);
-            }
-            catch (DockerImageNotFoundException ex)
-            {
-                lock (_imageStateLock) _nextImageCheckAtUtc = nowUtc;
-                throw ImageDownloadFailed(imageName, ex);
-            }
-            if (string.IsNullOrWhiteSpace(image.ID))
-            {
-                throw new InvalidOperationException($"Docker returned no immutable image ID for {imageName}.");
-            }
-
-            StoreDesiredImage(imageName, image.ID);
-            _logger.LogInformation("Image ready: {ImageName} (ID: {ImageId})", imageName, ShortContainerId(image.ID));
-            return image.ID;
+            // Shared _imageCheck task takes no caller token so one caller's cancel or limit ends only its own wait.
+            return await check.WaitAsync(wait > TimeSpan.Zero ? wait : TimeSpan.Zero, CacheStatusClock, cancellationToken);
         }
-        finally
+        catch (TimeoutException)
         {
-            _imagePullLock.Release();
+            if (check.IsCompleted)
+            {
+                return await check;
+            }
+
+            ImageInspectResponse? cached = await FindLocalImageAsync(imageName, cancellationToken);
+            if (cached is not null)
+            {
+                if (string.IsNullOrWhiteSpace(cached.ID))
+                {
+                    throw new InvalidOperationException($"Docker returned no immutable image ID for {imageName}.");
+                }
+
+                _logger.LogWarning(
+                    "New image for {ImageName} is still downloading; using cached version: {ImageId}",
+                    imageName, ShortContainerId(cached.ID));
+                return cached.ID;
+            }
+        }
+
+        DateTimeOffset missingLimit = enteredAt.Add(missingImageWait);
+        TimeSpan remaining = missingLimit - CacheStatusClock.GetUtcNow();
+        try
+        {
+            // Shared _imageCheck task takes no caller token so one caller's cancel or limit ends only its own wait.
+            return await check.WaitAsync(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero, CacheStatusClock, cancellationToken);
+        }
+        catch (TimeoutException)
+        {
+            if (check.IsCompleted)
+            {
+                return await check;
+            }
+
+            throw ImageStillDownloading(imageName);
         }
     }
+
+    private Task<string?>? CheckImageAsync(
+        string imageName,
+        Task<ImageInspectResponse?>? initialLocalImageLookup = null,
+        bool onlyIfDueOrRunning = false,
+        bool retryFailedWithoutImage = false)
+    {
+        Task<string?>? work = null;
+        bool started = false;
+        lock (_imageStateLock)
+        {
+            if (_imageCheck is { IsCompleted: false } running)
+            {
+                work = running;
+            }
+            else
+            {
+                DateTime nowUtc = CacheStatusClock.GetUtcNow().UtcDateTime;
+                if (!onlyIfDueOrRunning
+                    || (retryFailedWithoutImage && _imageCheckFailedWithoutImage)
+                    || IsImageCheckDueLocked(imageName, nowUtc))
+                {
+                    _nextImageCheckAtUtc = nowUtc.Add(_imageCheckInterval);
+                    _checkedImageName = imageName;
+                    _imageCheckFailedWithoutImage = false;
+                    work = RunImageCheckAsync(imageName, nowUtc, initialLocalImageLookup, _dockerStartWorkStop.Token);
+                    _imageCheck = work;
+                    started = true;
+                }
+            }
+        }
+
+        if (started && work is not null)
+        {
+            _ = ObserveImageCheckAsync(work);
+        }
+
+        return work;
+    }
+
+    private async Task ObserveImageCheckAsync(Task<string?> check)
+    {
+        try
+        {
+            _ = await check;
+        }
+        catch (OperationCanceledException) when (_dockerStartWorkStop.IsCancellationRequested)
+        {
+            _logger.LogDebug("Prefill image check for {ServiceName} was canceled during shutdown", ServiceName);
+        }
+        catch (Exception ex)
+        {
+            // Callers receive the check's failure; this prevents an unobserved exception when every caller stopped waiting.
+            _logger.LogDebug(ex, "Prefill image check for {ServiceName} ended with an error", ServiceName);
+        }
+    }
+
+    private async Task<string?> RunImageCheckAsync(
+        string imageName,
+        DateTime nowUtc,
+        Task<ImageInspectResponse?>? initialLocalImageLookup,
+        CancellationToken cancellationToken)
+    {
+        _logger.LogInformation("Checking prefill daemon image: {ImageName}", imageName);
+        Task<ImageInspectResponse?> localImageLookup = initialLocalImageLookup ?? FindLocalImageAsync(imageName, cancellationToken);
+        var progress = new ImagePullProgress(this);
+        try
+        {
+            ImageInspectResponse? localImage = await localImageLookup;
+            const int maxAttempts = 3;
+            try
+            {
+                for (int attempt = 1; ; attempt++)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    try
+                    {
+                        // The tag's current digest is asked for first and the pull runs only when no local
+                        // image carries it, so an unchanged image is not pulled again on every check. The
+                        // Engine API declares RepoDigests without x-nullable: false, and an image that was
+                        // never pulled or pushed has none.
+                        if (localImage is not null)
+                        {
+                            string publishedDigest = await _containerGateway.GetDistributionDigestAsync(imageName, cancellationToken);
+                            if (localImage.RepoDigests?.Any(entry => entry.EndsWith("@" + publishedDigest, StringComparison.Ordinal)) == true)
+                            {
+                                break;
+                            }
+                        }
+
+                        lock (_imageStateLock)
+                        {
+                            _downloadedBytes ??= 0;
+                        }
+
+                        await _containerGateway.CreateImageAsync(
+                            new ImagesCreateParameters { FromImage = imageName },
+                            null,
+                            progress,
+                            cancellationToken);
+                        cancellationToken.ThrowIfCancellationRequested();
+                        break;
+                    }
+                    catch (Exception ex) when (attempt < maxAttempts && IsImagePullTransient(ex))
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        _logger.LogDebug(ex,
+                            "Prefill image pull failed for {ImageName}; retrying in {DelaySeconds}s (attempt {Attempt}/{MaxAttempts})",
+                            imageName, attempt, attempt, maxAttempts);
+                        await Task.Delay(TimeSpan.FromSeconds(attempt), cancellationToken);
+                    }
+                }
+            }
+            finally
+            {
+                lock (_imageStateLock)
+                {
+                    _downloadedBytes = null;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            if (cancellationToken.IsCancellationRequested)
+            {
+                if (!_stopping)
+                {
+                    lock (_imageStateLock)
+                    {
+                        _nextImageCheckAtUtc = nowUtc;
+                    }
+                }
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+
+            // Docker already ran out the limit on this image's inspect, so asking again only doubles the wait.
+            if (ex is DockerTimeoutException && !localImageLookup.IsCompletedSuccessfully)
+            {
+                throw;
+            }
+
+            try
+            {
+                ImageInspectResponse cached = await _containerGateway.InspectImageAsync(imageName, cancellationToken);
+                if (string.IsNullOrWhiteSpace(cached.ID))
+                {
+                    throw new InvalidOperationException($"Docker returned no immutable image ID for {imageName}.");
+                }
+                _logger.LogWarning(ex,
+                    "Failed to pull latest image, using cached version: {ImageId}",
+                    ShortContainerId(cached.ID));
+                StoreDesiredImage(imageName, cached.ID);
+                return cached.ID;
+            }
+            catch (DockerImageNotFoundException)
+            {
+                // The caller logs the exception thrown below, so this line carries only the reason.
+                _logger.LogError(
+                    "Failed to pull image {ImageName} and no cached version is available ({Reason}). The {ServiceName} Prefill feature requires this image.",
+                    imageName, ex.Message, ServiceName);
+                RecordImageCheckWithoutImage(nowUtc);
+                throw ImageDownloadFailed(imageName, ex);
+            }
+        }
+
+        ImageInspectResponse image;
+        try
+        {
+            image = await _containerGateway.InspectImageAsync(imageName, cancellationToken);
+        }
+        catch (DockerImageNotFoundException ex)
+        {
+            RecordImageCheckWithoutImage(nowUtc);
+            throw ImageDownloadFailed(imageName, ex);
+        }
+        if (string.IsNullOrWhiteSpace(image.ID))
+        {
+            throw new InvalidOperationException($"Docker returned no immutable image ID for {imageName}.");
+        }
+
+        StoreDesiredImage(imageName, image.ID);
+        _logger.LogInformation("Image ready: {ImageName} (ID: {ImageId})", imageName, ShortContainerId(image.ID));
+        return image.ID;
+    }
+
+    private void RecordImageCheckWithoutImage(DateTime nowUtc)
+    {
+        lock (_imageStateLock)
+        {
+            _imageCheckFailedWithoutImage = true;
+            if (HasPersistentContainerWorkLocked())
+            {
+                _nextImageCheckAtUtc = nowUtc;
+            }
+        }
+    }
+
+    // Docker.DotNet calls Report inside its read loop, so the layer totals stay current without waiting for pool threads.
+    private sealed class ImagePullProgress(PrefillDaemonServiceBase owner) : IProgress<JSONMessage>
+    {
+        private readonly Dictionary<string, long> _layerBytes = new(StringComparer.Ordinal);
+
+        public void Report(JSONMessage value)
+        {
+            if (string.Equals(value.Status, "Downloading", StringComparison.Ordinal)
+                && value.Progress is { Current: > 0 } progress)
+            {
+                string layer = value.ID ?? string.Empty;
+                lock (owner._imageStateLock)
+                {
+                    if (!_layerBytes.TryGetValue(layer, out long previous) || progress.Current > previous)
+                    {
+                        _layerBytes[layer] = progress.Current;
+                        owner._downloadedBytes = _layerBytes.Values.Sum();
+                    }
+                }
+            }
+
+            if (!string.IsNullOrEmpty(value.Status)
+                && (value.Status.Contains("Pulling", StringComparison.Ordinal)
+                    || value.Status.Contains("Downloaded", StringComparison.Ordinal)
+                    || value.Status.Contains("up to date", StringComparison.Ordinal)))
+            {
+                owner._logger.LogInformation("Pull: {Status}", value.Status);
+            }
+            if (!string.IsNullOrEmpty(value.ErrorMessage))
+            {
+                owner._logger.LogError("Pull error: {Error}", value.ErrorMessage);
+            }
+        }
+    }
+
+    private static ServiceUnavailableException ImageStillDownloading(string imageName) =>
+        new($"The prefill image {imageName} is still downloading on the server. Try again in a few minutes.")
+        {
+            StageKey = "errors.prefill.imageStillDownloading",
+            Context = new()
+            {
+                ["image"] = imageName
+            }
+        };
 
     private static ServiceUnavailableException ImageDownloadFailed(string imageName, Exception innerException)
     {
@@ -269,6 +439,24 @@ public abstract partial class PrefillDaemonServiceBase
                 ["registry"] = imageHost
             }
         };
+    }
+
+    private async Task<string?> UseLocalImageAsync(string imageName, CancellationToken cancellationToken)
+    {
+        ImageInspectResponse? localImage = await FindLocalImageAsync(imageName, cancellationToken);
+        if (localImage is null)
+        {
+            return null;
+        }
+
+        if (string.IsNullOrWhiteSpace(localImage.ID))
+        {
+            throw new InvalidOperationException($"Docker returned no immutable image ID for {imageName}.");
+        }
+
+        StoreDesiredImage(imageName, localImage.ID);
+        _logger.LogInformation("Image ready: {ImageName} (ID: {ImageId})", imageName, ShortContainerId(localImage.ID));
+        return localImage.ID;
     }
 
     private async Task<ImageInspectResponse?> FindLocalImageAsync(string imageName, CancellationToken cancellationToken)
@@ -307,9 +495,20 @@ public abstract partial class PrefillDaemonServiceBase
             await RunOwedDockerStartWorkAsync(cancellationToken);
         }
 
-        if (!HasPersistentImageWork || !_containerGateway.IsAvailable)
+        if (!_containerGateway.IsAvailable)
         {
             return;
+        }
+
+        bool persistentWork = HasPersistentImageWork;
+        Task<string?>? startedCheck = null;
+        if (!persistentWork)
+        {
+            startedCheck = CheckImageAsync(ResolveImageName(), onlyIfDueOrRunning: true);
+            if (startedCheck is null)
+            {
+                return;
+            }
         }
 
         try
@@ -328,7 +527,7 @@ public abstract partial class PrefillDaemonServiceBase
             string? desiredImageId;
             try
             {
-                desiredImageId = await EnsureImageExistsAsync(cancellationToken);
+                desiredImageId = await ResolveImageForReconcileAsync(startedCheck, cancellationToken);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -351,7 +550,7 @@ public abstract partial class PrefillDaemonServiceBase
                 return;
             }
 
-            if (string.IsNullOrWhiteSpace(desiredImageId))
+            if (!persistentWork || string.IsNullOrWhiteSpace(desiredImageId))
             {
                 return;
             }
@@ -376,6 +575,32 @@ public abstract partial class PrefillDaemonServiceBase
                 }
             }
         }
+    }
+
+    private async Task<string?> ResolveImageForReconcileAsync(
+        Task<string?>? startedCheck,
+        CancellationToken cancellationToken)
+    {
+        if (startedCheck is not null)
+        {
+            // Shared _imageCheck task takes no caller token so one caller's cancel ends only its own wait.
+            return await startedCheck.WaitAsync(cancellationToken);
+        }
+
+        string imageName = ResolveImageName();
+        Task<string?>? check = CheckImageAsync(imageName, onlyIfDueOrRunning: true);
+        if (check is null)
+        {
+            if (await UseLocalImageAsync(imageName, cancellationToken) is { } localImageId)
+            {
+                return localImageId;
+            }
+
+            check = CheckImageAsync(imageName, initialLocalImageLookup: Task.FromResult<ImageInspectResponse?>(null))!;
+        }
+
+        // Shared _imageCheck task takes no caller token so one caller's cancel ends only its own wait.
+        return await check.WaitAsync(cancellationToken);
     }
 
     private async Task ReconcilePersistentImageAsync(

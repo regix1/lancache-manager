@@ -1,10 +1,14 @@
 import { useTranslation } from 'react-i18next';
 import { Card, CardContent } from '../../ui/Card';
 import LoadingSpinner from '@components/common/LoadingSpinner';
+import { formatBytes } from '@utils/formatters';
+import type { SessionStartResponse } from './types';
 
 interface PrefillLoadingStateProps {
   status: 'checking' | 'creating';
   serviceId: string;
+  start?: SessionStartResponse | null;
+  connectionLost?: boolean;
 }
 
 // Full literal class names so Tailwind's content scanner keeps these @layer components
@@ -27,7 +31,12 @@ const LOADING_SPINNER_CLASS: Record<'steam' | 'epic' | 'battlenet' | 'riot' | 'x
   xbox: 'prefill-loading-spinner--xbox'
 };
 
-export function PrefillLoadingState({ status, serviceId }: PrefillLoadingStateProps) {
+export function PrefillLoadingState({
+  status,
+  serviceId,
+  start = null,
+  connectionLost = false
+}: PrefillLoadingStateProps) {
   const { t } = useTranslation();
   const accent: 'steam' | 'epic' | 'battlenet' | 'riot' | 'xbox' =
     serviceId === 'epic'
@@ -41,9 +50,26 @@ export function PrefillLoadingState({ status, serviceId }: PrefillLoadingStatePr
             : 'steam';
 
   const title =
-    status === 'creating'
-      ? t('prefill.loading.creatingSession')
-      : t('prefill.loading.lookingForSession');
+    status !== 'creating'
+      ? t('prefill.loading.lookingForSession')
+      : start?.step === 'DownloadingImage'
+        ? t('prefill.loading.downloadingImage')
+        : start?.step === 'StartingContainer'
+          ? t('prefill.loading.startingContainer')
+          : t('prefill.loading.creatingSession');
+
+  const detail =
+    status === 'creating' && connectionLost
+      ? t('prefill.loading.connectionLost')
+      : status === 'creating' && start?.step === 'DownloadingImage'
+        ? start.downloadedBytes !== null && start.downloadedBytes > 0
+          ? t('prefill.loading.downloadedSoFar', { size: formatBytes(start.downloadedBytes) })
+          : t('prefill.loading.mayTakeMoment')
+        : status === 'creating' &&
+            start?.step === 'StartingContainer' &&
+            start.downloadedBytes !== null
+          ? t('prefill.loading.olderImage')
+          : t('prefill.loading.mayTakeMoment');
 
   // 'checking' (looking for an existing session) is the neutral initial step to get onto the page,
   // so it uses the theme accent; 'creating' is actively spinning up THIS service, so it keeps the
@@ -65,8 +91,13 @@ export function PrefillLoadingState({ status, serviceId }: PrefillLoadingStatePr
               <LoadingSpinner inline size="xl" className={spinnerColorClass} />
             </div>
             <div className="text-center">
-              <p className="text-lg font-medium text-themed-primary">{title}</p>
-              <p className="text-sm text-themed-muted mt-1">{t('prefill.loading.mayTakeMoment')}</p>
+              <p
+                role="status"
+                className="text-lg font-medium text-themed-primary min-h-14 sm:min-h-7"
+              >
+                {title}
+              </p>
+              <p className="text-sm text-themed-muted mt-1 min-h-10">{detail}</p>
             </div>
           </div>
         </CardContent>

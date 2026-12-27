@@ -2,6 +2,7 @@ using System.Net;
 using System.Reflection;
 using System.Text.Json;
 using Docker.DotNet;
+using Docker.DotNet.Models;
 using LancacheManager.Controllers;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
@@ -64,9 +65,14 @@ public sealed partial class PrefillContainerOrchestrationTests
         using var cts = new CancellationTokenSource();
         if (canceled)
         {
+            gateway.HoldImagePull = true;
             gateway.OnImagePull = () => cts.Cancel();
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => PullAsync(daemon, cts.Token));
             gateway.OnImagePull = null;
+            gateway.ReleaseImagePull.SetResult();
+            await PullAsync(daemon, CancellationToken.None);
+            Assert.Equal(2, gateway.ImagePulls.Count);
+            return;
         }
         else
         {
@@ -2048,7 +2054,7 @@ public sealed partial class PrefillContainerOrchestrationTests
 
         Task<string?> call = (Task<string?>)typeof(PrefillDaemonServiceBase)
             .GetMethod("EnsureImageExistsAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .Invoke(daemon, [CancellationToken.None])!;
+            .Invoke(daemon, [TimeSpan.FromMinutes(10), CancellationToken.None])!;
         string? imageId = await call;
 
         Assert.Equal(gateway.ResolvedImageId, imageId);
@@ -2118,19 +2124,168 @@ public sealed partial class PrefillContainerOrchestrationTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task CanceledImagePullDoesNotRetryOrFallBackAsync(bool canceledBeforePull)
+    public async Task CanceledImagePullEndsOnlyCallerWaitAsync(bool canceledBeforePull)
     {
         var (_, database) = NewDatabase();
         var sessions = new PrefillSessionService(database, NullLogger<PrefillSessionService>.Instance);
         using var cancel = new CancellationTokenSource();
-        var gateway = new RecordingContainerGateway { OnImagePull = cancel.Cancel };
+        var gateway = new RecordingContainerGateway
+        {
+            HoldImagePull = !canceledBeforePull,
+            OnImagePull = cancel.Cancel
+        };
         using var daemon = BuildDaemon(PrefillPlatform.Epic, MakeDeps(database, sessions, Config(PersistenceMode.FullPersistence, true)), gateway);
         if (canceledBeforePull) await cancel.CancelAsync();
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => PullAsync(daemon, cancel.Token));
 
         Assert.Equal(canceledBeforePull ? 0 : 1, gateway.CountOf("CreateImage"));
-        Assert.Equal(canceledBeforePull ? 0 : 1, gateway.CountOf("InspectImage:"));
+        if (canceledBeforePull)
+        {
+            Assert.Equal(0, gateway.CountOf("InspectImage:"));
+            return;
+        }
+
+        gateway.ReleaseImagePull.SetResult();
+        await PullAsync(daemon, CancellationToken.None);
+        Assert.Equal(1, gateway.CountOf("CreateImage"));
+        Assert.Equal(2, gateway.CountOf("InspectImage:"));
+    }
+
+    [Fact]
+    public async Task ImagePullHeldPastLimitUsesCachedImageAndNextStartUsesNewImageAsync()
+    {
+        var clock = new CacheStatusClock(new DateTimeOffset(2026, 12, 27, 12, 0, 0, TimeSpan.Zero));
+        var (_, database) = NewDatabase();
+        var sessions = new PrefillSessionService(database, NullLogger<PrefillSessionService>.Instance);
+        var gateway = new RecordingContainerGateway
+        {
+            ImageExists = true,
+            ResolvedImageId = "sha256:image-old",
+            HoldImagePull = true
+        };
+        using var daemon = new TestSteamDaemon(
+            MakeDeps(database, sessions, Config(PersistenceMode.FullPersistence, true), cacheStatusClock: clock),
+            gateway);
+        Guid firstGuestId = await SeedGuestAsync(database);
+        Guid secondGuestId = await SeedGuestAsync(database);
+        Guid systemId = ScheduledPrefillConstants.DeriveSystemUserId();
+
+        Task backgroundCheck = daemon.ReconcilePersistentImageAsync(CancellationToken.None);
+        await gateway.ImagePullEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Task<DaemonSession> personalStart = daemon.CreateSessionAsync(firstGuestId, sessionType: SessionType.Guest);
+        Task<DaemonSession> persistentStart = daemon.CreateSessionAsync(systemId, isPersistent: true);
+        await clock.WaitForActiveTimersAsync(2);
+
+        clock.Advance(TimeSpan.FromSeconds(90));
+        DaemonSession[] started = await Task.WhenAll(personalStart, persistentStart).WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.All(started, session => Assert.Equal("sha256:image-old", session.ImageId));
+        Assert.Equal(2, gateway.CreatedParameters.Count);
+        Assert.All(gateway.CreatedParameters, created => Assert.Equal("sha256:image-old", created.Image));
+        Assert.False(backgroundCheck.IsCompleted);
+        Assert.Single(gateway.ImagePulls);
+
+        gateway.ResolvedImageId = "sha256:image-new";
+        gateway.ReleaseImagePull.SetResult();
+        await backgroundCheck.WaitAsync(TimeSpan.FromSeconds(5));
+
+        DaemonSession nextPersonal = await daemon.CreateSessionAsync(secondGuestId, sessionType: SessionType.Guest);
+        Assert.Equal("sha256:image-new", nextPersonal.ImageId);
+        Assert.Equal("sha256:image-new", gateway.CreatedParameters[2].Image);
+        Assert.Single(gateway.ImagePulls);
+    }
+
+    [Fact]
+    public async Task ImagePullWithoutCachedImageThrowsStillDownloadingAtLimitAsync()
+    {
+        var clock = new CacheStatusClock(new DateTimeOffset(2026, 12, 27, 12, 0, 0, TimeSpan.Zero));
+        var (_, database) = NewDatabase();
+        var sessions = new PrefillSessionService(database, NullLogger<PrefillSessionService>.Instance);
+        var gateway = new RecordingContainerGateway
+        {
+            ImageExists = false,
+            HoldImagePull = true
+        };
+        using var daemon = new TestSteamDaemon(
+            MakeDeps(database, sessions, Config(PersistenceMode.FullPersistence, false), cacheStatusClock: clock),
+            gateway);
+
+        Task waitingStart = PullAsync(daemon, CancellationToken.None);
+        await gateway.ImagePullEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await clock.WaitForActiveTimersAsync(1);
+
+        clock.Advance(TimeSpan.FromSeconds(90));
+        await clock.WaitForActiveTimersAsync(1);
+        Assert.False(waitingStart.IsCompleted);
+
+        clock.Advance(TimeSpan.FromMinutes(8) + TimeSpan.FromSeconds(30));
+        ServiceUnavailableException failure = await Assert.ThrowsAsync<ServiceUnavailableException>(
+            () => waitingStart.WaitAsync(TimeSpan.FromSeconds(5)));
+
+        Assert.Equal("errors.prefill.imageStillDownloading", failure.StageKey);
+        Assert.NotNull(failure.Context);
+        Assert.Equal("ghcr.io/regix1/steam-prefill-daemon:latest", failure.Context["image"]);
+
+        gateway.ImageExists = true;
+        gateway.ReleaseImagePull.SetResult();
+        await PullAsync(daemon, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Single(gateway.ImagePulls);
+    }
+
+    [Fact]
+    public async Task StopAsyncCancelsHeldImagePullAsync()
+    {
+        var (_, database) = NewDatabase();
+        var sessions = new PrefillSessionService(database, NullLogger<PrefillSessionService>.Instance);
+        var gateway = new RecordingContainerGateway { ImageExists = false, HoldImagePull = true };
+        using var daemon = new TestSteamDaemon(
+            MakeDeps(database, sessions, Config(PersistenceMode.FullPersistence, false)),
+            gateway);
+
+        Task pull = PullAsync(daemon, CancellationToken.None);
+        await gateway.ImagePullEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        await daemon.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pull.WaitAsync(TimeSpan.FromSeconds(5)));
+    }
+
+    [Fact]
+    public async Task ImagePullReportsDownloadedBytesPerLayerAndClearsAfterFailureAsync()
+    {
+        var (_, database) = NewDatabase();
+        var sessions = new PrefillSessionService(database, NullLogger<PrefillSessionService>.Instance);
+        var gateway = new RecordingContainerGateway { ImageExists = false };
+        PropertyInfo? downloadedBytesProperty = typeof(PrefillDaemonServiceBase)
+            .GetProperty("DownloadedBytes", BindingFlags.Instance | BindingFlags.NonPublic);
+        Assert.NotNull(downloadedBytesProperty);
+
+        gateway.ImagePullMessages.AddRange(
+        [
+            new JSONMessage { ID = "layer-a", Status = "Downloading", Progress = new JSONProgress { Current = 100 } },
+            new JSONMessage { ID = "layer-b", Status = "Downloading", Progress = new JSONProgress { Current = 250 } },
+            new JSONMessage { ID = "layer-a", Status = "Downloading", Progress = new JSONProgress { Current = 80 } },
+            new JSONMessage { ID = "layer-a", Status = "Extracting", Progress = new JSONProgress { Current = 999 } },
+            new JSONMessage { ID = "layer-a", Status = "Downloading", Progress = new JSONProgress { Current = 300 } }
+        ]);
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            gateway.ImagePullFailures.Enqueue(new IOException("simulated pull failure"));
+        }
+
+        using var daemon = new TestSteamDaemon(
+            MakeDeps(database, sessions, Config(PersistenceMode.FullPersistence, false)),
+            gateway);
+
+        var observed = new List<long?>();
+        gateway.OnImagePullMessage = _ => observed.Add((long?)downloadedBytesProperty.GetValue(daemon));
+
+        await Assert.ThrowsAsync<ServiceUnavailableException>(() => PullAsync(daemon, CancellationToken.None));
+
+        Assert.Equal(new long?[] { 100, 350, 350, 350, 550, 550, 550, 550, 550, 550, 550, 550, 550, 550, 550 }, observed);
+        Assert.Null((long?)downloadedBytesProperty.GetValue(daemon));
     }
 
     private (
@@ -2253,7 +2408,7 @@ public sealed partial class PrefillContainerOrchestrationTests
 
     private static Task PullAsync(PrefillDaemonServiceBase daemon, CancellationToken cancellationToken) =>
         (Task)typeof(PrefillDaemonServiceBase).GetMethod("EnsureImageExistsAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .Invoke(daemon, [cancellationToken])!;
+            .Invoke(daemon, [TimeSpan.FromMinutes(10), cancellationToken])!;
 
     private static DaemonStatus IdleStatus(string daemonInstanceId) => new()
     {
