@@ -24,9 +24,14 @@ public class DownloadHub : Hub
     public const string GuestGroup = "GuestUsers";
     // AdminGroup holds the role "user" too; this one holds only the role Admin.
     public const string AdminRoleGroup = "AdminRoleUsers";
+    // Holds only the role "user", for always-on container updates sent without account names.
+    public const string UserRoleGroup = "UserRoleUsers";
 
     /// <summary>The windows of one session, for the events that session itself has to hear.</summary>
     public static string SessionGroup(Guid sessionId) => $"Session-{sessionId}";
+
+    /// <summary>The windows of one user-role account, for events about that account's sessions.</summary>
+    public static string AccountGroup(Guid accountId) => $"Account-{accountId}";
 
     public DownloadHub(
         ConnectionTrackingService connectionTrackingService,
@@ -70,10 +75,18 @@ public class DownloadHub : Hub
     private async Task JoinAccountHolderGroupsAsync(UserSession session, bool maySeeMainAdmin)
     {
         await Groups.AddToGroupAsync(Context.ConnectionId, AdminGroup);
-        await Groups.AddToGroupAsync(Context.ConnectionId, maySeeMainAdmin ? MainAdminGroup : OtherAdminGroup);
         if (session.SessionType == SessionType.Admin)
         {
+            await Groups.AddToGroupAsync(Context.ConnectionId, maySeeMainAdmin ? MainAdminGroup : OtherAdminGroup);
             await Groups.AddToGroupAsync(Context.ConnectionId, AdminRoleGroup);
+        }
+        else if (session.SessionType == SessionType.User)
+        {
+            await Groups.AddToGroupAsync(Context.ConnectionId, UserRoleGroup);
+            if (session.AccountId is Guid accountId)
+            {
+                await Groups.AddToGroupAsync(Context.ConnectionId, AccountGroup(accountId));
+            }
         }
     }
 
@@ -118,7 +131,8 @@ public class DownloadHub : Hub
             // client connected.
             try
             {
-                var activity = await _activityRegistry.GetSnapshotAsync(includeMainAdminOnly: maySeeMainAdmin);
+                VisibleAccounts visible = canManage ? await _sessionService.VisibleAccountsAsync(session) : default;
+                ActivitySnapshot activity = await _activityRegistry.GetSnapshotAsync(visible);
                 var visibleActivity = canManage
                     ? activity
                     : ActivityRegistry.ToGuestVisibleSnapshot(activity);

@@ -400,7 +400,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         await Assert.ThrowsAsync<ServiceUnavailableException>(() => daemon.TerminateSessionAsync(session.Id, force: true));
 
         var update = recorder.Invocations.ToArray().Last(call =>
-            call.Method == nameof(ISignalRNotificationService.NotifyAdminAsync)
+            call.Method == nameof(ISignalRNotificationService.NotifySessionAsync)
             && (string?)call.Args[0] == SignalREvents.DaemonSessionUpdated);
         Assert.Equal("Failed", Assert.IsType<DaemonSessionDto>(update.Args[1]).Status);
     }

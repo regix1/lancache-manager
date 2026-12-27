@@ -184,40 +184,6 @@ const renderAccountDetail = (account, viewer) => {
 const user = { sessionType: 'user', accountId: 'me' };
 const admin = { sessionType: 'admin', accountId: 'owner' };
 
-test("a user-role account sees no actions and no preference rows on another account's session", () => {
-  const { controls, components } = drawSessionDetail(
-    sessionOf('other-account'),
-    otherAccount,
-    user
-  );
-  assert.deepEqual(
-    controls,
-    [],
-    `another account's live session offers a user-role account these controls: ${controls.join(', ')}`
-  );
-  assert.equal(
-    components.includes('SessionPreferences'),
-    false,
-    "another account's session draws its preference rows for a user-role account"
-  );
-  assert.equal(
-    components.includes('ErrorBlock'),
-    false,
-    "another account's session draws the guest defaults error and Retry for a user-role account"
-  );
-
-  const ended = drawSessionDetail(
-    sessionOf('other-account', { isRevoked: true, revokedAt: '2026-11-14T09:30:00Z' }),
-    otherAccount,
-    user
-  );
-  assert.deepEqual(
-    ended.controls,
-    [],
-    `another account's ended session offers a user-role account: ${ended.controls.join(', ')}`
-  );
-});
-
 test('a user-role account keeps its own session rows, and an admin keeps everyone else', () => {
   const own = drawSessionDetail(
     sessionOf('me', { id: 'me-other-device' }),
@@ -253,19 +219,44 @@ test('a user-role account keeps its own session rows, and an admin keeps everyon
   }
 });
 
-test('a user-role account gets no actions on another account, and keeps Edit on its own', () => {
-  const other = renderAccountDetail(otherAccount, user);
-  assert.equal(
-    other.includes('<button'),
-    false,
-    `another account offers a user-role account a button: ${other}`
+test('the main administrator gets Change password on their own session only when hasPassword is true', () => {
+  const ownerAccount = {
+    ...otherAccount,
+    id: 'owner',
+    username: 'owner',
+    role: 'admin',
+    isMainAdmin: true
+  };
+  const ownerSession = sessionOf('owner', {
+    id: 'owner-session',
+    sessionType: 'admin',
+    isCurrentSession: true
+  });
+
+  const withPassword = drawSessionDetail(
+    ownerSession,
+    { ...ownerAccount, hasPassword: true },
+    admin
   );
-  assert.equal(
-    other.includes('<menu'),
-    false,
-    `another account offers a user-role account a menu: ${other}`
+  assert.deepEqual(
+    withPassword.controls,
+    ['activeSessions.actions.logout', 'user.panes.menu.changePassword'],
+    `expected only Logout and Change password, got: ${withPassword.controls.join(', ')}`
   );
 
+  const withoutPassword = drawSessionDetail(
+    ownerSession,
+    { ...ownerAccount, hasPassword: false },
+    admin
+  );
+  assert.deepEqual(
+    withoutPassword.controls,
+    ['activeSessions.actions.logout'],
+    `expected no menu when hasPassword is false, got: ${withoutPassword.controls.join(', ')}`
+  );
+});
+
+test('a user-role account keeps Edit on its own account, and an admin keeps all actions on another account', () => {
   const own = renderAccountDetail({ ...otherAccount, id: 'me', username: 'me' }, user);
   assert.ok(
     own.includes('user.panes.menu.editAccount'),

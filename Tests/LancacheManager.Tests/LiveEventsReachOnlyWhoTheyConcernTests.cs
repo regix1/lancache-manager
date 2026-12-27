@@ -1,10 +1,12 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Reflection;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using LancacheManager.Controllers;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
+using LancacheManager.Core.Services.SteamPrefill;
 using LancacheManager.Hubs;
 using LancacheManager.Infrastructure.Data;
 using LancacheManager.Infrastructure.Services;
@@ -12,7 +14,10 @@ using LancacheManager.Models;
 using LancacheManager.Security;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using static LancacheManager.Core.Services.UserPreferencesService;
 using HubOverLongPolling = LancacheManager.Tests.DownloadHubCookieConnectionTests.HubOverLongPolling;
 
@@ -20,8 +25,8 @@ namespace LancacheManager.Tests;
 
 /// <summary>
 /// A live event tells a browser no more than the page behind it may read. A guest hears nothing about another
-/// person's session, a hidden client name or a saved game login, and nobody but the owner hears about the owner's
-/// sessions, which GET /api/sessions withholds from every other account. The person a change concerns still hears it.
+/// person's session, a hidden client name or a saved game login, nobody but the owner hears about the owner's
+/// sessions, and a user hears nothing about another person's session. The person a change concerns still hears it.
 /// </summary>
 // The host boots the app on the suite's shared database and shared session (SessionService._authDisabledAdminSession).
 [Collection(nameof(EndpointAuthorizationCollection))]
@@ -289,17 +294,23 @@ public sealed class LiveEventsReachOnlyWhoTheyConcernTests
             string whose = aboutTheOwner ? "the owner's" : session == guestSession ? "another guest's" : "a user's";
             if (bystander.HasReceived(Frame(eventName, session)))
                 wrong.Add($"a guest hears {eventName} with {whose} session id");
-            // Both have the Users page, which lists every session but the owner's and follows these events.
-            foreach ((string person, HubOverLongPolling connection) in new[] { ("user", user), ("second administrator", secondAdmin) })
-            {
-                bool heard = aboutTheOwner
-                    ? connection.HasReceived(Frame(eventName, session))
-                    : await connection.ReceivedAsync(Frame(eventName, session));
-                if (heard && aboutTheOwner)
-                    wrong.Add($"a {person} hears {eventName} with the owner's session id");
-                if (!heard && !aboutTheOwner)
-                    wrong.Add($"the Users page of a {person} no longer hears {eventName}");
-            }
+            // The second administrator hears every session except the owner's.
+            bool adminHeard = aboutTheOwner
+                ? secondAdmin.HasReceived(Frame(eventName, session))
+                : await secondAdmin.ReceivedAsync(Frame(eventName, session));
+            if (adminHeard && aboutTheOwner)
+                wrong.Add($"a second administrator hears {eventName} with the owner's session id");
+            if (!adminHeard && !aboutTheOwner)
+                wrong.Add($"the Users page of a second administrator no longer hears {eventName}");
+            // A user hears only events about their own session.
+            bool aboutTheUser = session == userSession;
+            bool userHeard = aboutTheUser
+                ? await user.ReceivedAsync(Frame(eventName, session))
+                : user.HasReceived(Frame(eventName, session));
+            if (userHeard && !aboutTheUser)
+                wrong.Add($"a user hears {eventName} with {whose} session id");
+            if (!userHeard && aboutTheUser)
+                wrong.Add($"a user no longer hears {eventName} about their own session");
         }
         // The same ids under any other event or shape.
         foreach (Guid session in sent.Select(entry => entry.SessionId).Distinct())
@@ -336,6 +347,9 @@ public sealed class LiveEventsReachOnlyWhoTheyConcernTests
         (string userCookie, string userToken) = await DownloadHubCookieConnectionTests.SessionAsync(host, scope, SessionType.User);
         using HttpClient firstClient = await host.CreateGuestClientAsync();
         using HttpClient secondClient = await host.CreateGuestClientAsync();
+        using HubOverLongPolling? secondAdmin = everySession
+            ? null
+            : await ConnectAsync(host, (await DownloadHubCookieConnectionTests.SessionAsync(host, scope, SessionType.Admin)).Cookie);
         using HubOverLongPolling user = await ConnectAsync(host, userCookie);
         using HubOverLongPolling first = await ConnectAsync(host, CookieOf(firstClient));
         using HubOverLongPolling second = await ConnectAsync(host, CookieOf(secondClient));
@@ -350,8 +364,14 @@ public sealed class LiveEventsReachOnlyWhoTheyConcernTests
         await SendAsync(ownerClient.SendAsync(ending));
 
         var wrong = new List<string>();
-        if (!everySession && !await user.ReceivedAsync($"\"target\":\"{SignalREvents.UserSessionsCleared}\""))
-            wrong.Add("the Users page of the user no longer hears that the guests' sessions ended");
+        if (secondAdmin is not null)
+        {
+            if (!await secondAdmin.ReceivedAsync($"\"target\":\"{SignalREvents.UserSessionsCleared}\""))
+                wrong.Add("the Users page of the second administrator no longer hears that the guests' sessions ended");
+            await SettleAsync(host, user);
+            if (user.HasReceived($"\"target\":\"{SignalREvents.UserSessionsCleared}\""))
+                wrong.Add("a user hears that the guests' sessions ended");
+        }
         foreach ((string person, HubOverLongPolling window, Guid own) in new[]
         {
             ("the first guest", first, firstSession), ("the second guest", second, secondSession), ("the user", user, userSession)
@@ -375,6 +395,312 @@ public sealed class LiveEventsReachOnlyWhoTheyConcernTests
         Assert.True(
             wrong.Count == 0,
             $"after {(everySession ? "a reset of every session" : "the end of every guest's session")}: {string.Join("; ", wrong)}");
+    }
+
+    /// <summary>
+    /// Two users A and B, a second administrator and a guest are connected. Every session event for B reaches
+    /// the administrator and B's own open window exactly once, and never reaches A or the guest. A's second
+    /// browser sign-in reaches A's first window and the administrator exactly once.
+    /// </summary>
+    [Fact]
+    public async Task ASessionEventReachesItsUserAndAdministratorsOnceAndNeverAnotherUserAsync()
+    {
+        using var host = new EndpointAuthorizationHost();
+        using HttpClient isolationClient = host.Application.CreateClient();
+        await host.AssertIsolationAsync(isolationClient);
+        using IServiceScope scope = host.Application.Services.CreateScope();
+        SessionService sessions = scope.ServiceProvider.GetRequiredService<SessionService>();
+        IDbContextFactory<AppDbContext> contexts = host.Application.Services.GetRequiredService<IDbContextFactory<AppDbContext>>();
+
+        // Open the owner and guest sessions before the listeners connect so A does not receive their sign-in frames.
+        // CreateAdminClientAsync creates the main administrator if the shared database has none yet, so every
+        // NewAccountAsync call below creates a user-role account.
+        using HttpClient ownerClient = await host.CreateAdminClientAsync();
+        (string aUsername, string aPassword) = await host.NewAccountAsync();
+        (string bUsername, string bPassword) = await host.NewAccountAsync();
+        UserAccount accountA;
+        UserAccount accountB;
+        await using (AppDbContext read = await contexts.CreateDbContextAsync())
+        {
+            accountA = await read.UserAccounts.AsNoTracking().SingleAsync(account => account.Username == aUsername);
+            accountB = await read.UserAccounts.AsNoTracking().SingleAsync(account => account.Username == bUsername);
+        }
+
+        using HttpClient guestClient = await host.CreateGuestClientAsync();
+        (string secondAdminCookie, _) = await DownloadHubCookieConnectionTests.SessionAsync(host, scope, SessionType.Admin);
+        (string aFirstCookie, _) = await DownloadHubCookieConnectionTests.SessionAsync(host, scope, SessionType.User, accountA);
+        (string bWindowCookie, _) = await DownloadHubCookieConnectionTests.SessionAsync(host, scope, SessionType.User, accountB);
+        (_, string bOtherToken) = await DownloadHubCookieConnectionTests.SessionAsync(host, scope, SessionType.User, accountB);
+        Guid bOtherSession = await SessionIdAsync(sessions, bOtherToken);
+
+        using HubOverLongPolling secondAdmin = await ConnectAsync(host, secondAdminCookie);
+        using HubOverLongPolling aFirst = await ConnectAsync(host, aFirstCookie);
+        using HubOverLongPolling bWindow = await ConnectAsync(host, bWindowCookie);
+        using HubOverLongPolling guest = await ConnectAsync(host, CookieOf(guestClient));
+
+        using HttpClient bClient = await AccountPasswordTests.SignedInClientAsync(host, bUsername, bPassword);
+        Guid bSession = await AccountHolderRouteAccessTests.SessionIdAsync(bClient);
+        await SendAsync(ownerClient.PutAsJsonAsync($"/api/user-preferences/session/{bSession}", new UserPreferencesDto { SharpCorners = true }));
+        await SendAsync(ownerClient.PatchAsJsonAsync($"/api/sessions/{bSession}/refresh-rate", new RefreshRateRequest { RefreshRate = "SLOW" }));
+        await UseAgainAfterAPauseAsync(contexts, sessions, bSession);
+        await SendAsync(bClient.PostAsync("/api/auth/logout", null));
+        await SendAsync(ownerClient.DeleteAsync($"/api/sessions/{bOtherSession}"));
+
+        using HttpClient aSecondClient = await AccountPasswordTests.SignedInClientAsync(host, aUsername, aPassword);
+        Guid aSecondSession = await AccountHolderRouteAccessTests.SessionIdAsync(aSecondClient);
+
+        List<(string EventName, Guid SessionId)> bEvents =
+        [
+            (SignalREvents.UserSessionCreated, bSession),
+            (SignalREvents.UserPreferencesUpdated, bSession),
+            (SignalREvents.GuestRefreshRateUpdated, bSession),
+            (SignalREvents.SessionLastSeenUpdated, bSession),
+            (SignalREvents.UserSessionRevoked, bSession),
+            (SignalREvents.UserSessionRevoked, bOtherSession),
+            (SignalREvents.UserSessionDeleted, bOtherSession)
+        ];
+        (string EventName, Guid SessionId) aSignIn = (SignalREvents.UserSessionCreated, aSecondSession);
+
+        var wrong = new List<string>();
+        foreach ((string eventName, Guid session) in bEvents)
+        {
+            if (!await secondAdmin.ReceivedAsync(Frame(eventName, session)))
+                wrong.Add($"the administrator never heard {eventName} for B's session {session}");
+            if (!await bWindow.ReceivedAsync(Frame(eventName, session)))
+                wrong.Add($"B's open window never heard {eventName} for B's session {session}");
+        }
+        if (!await secondAdmin.ReceivedAsync(Frame(aSignIn.EventName, aSignIn.SessionId)))
+            wrong.Add("the administrator never heard A's second sign-in");
+        if (!await aFirst.ReceivedAsync(Frame(aSignIn.EventName, aSignIn.SessionId)))
+            wrong.Add("A's first window never heard A's second sign-in");
+
+        await SettleAsync(host, secondAdmin, aFirst, bWindow, guest);
+
+        foreach ((string eventName, Guid session) in bEvents)
+        {
+            string frame = Frame(eventName, session);
+            int adminCount = CountOccurrences(secondAdmin.Received, frame);
+            int bCount = CountOccurrences(bWindow.Received, frame);
+            int aCount = CountOccurrences(aFirst.Received, frame);
+            int guestCount = CountOccurrences(guest.Received, frame);
+            if (adminCount != 1)
+                wrong.Add($"the administrator heard {eventName} for B's session {session} {adminCount} times");
+            if (bCount != 1)
+                wrong.Add($"B's open window heard {eventName} for B's session {session} {bCount} times");
+            if (aCount != 0)
+                wrong.Add($"A heard {eventName} for B's session {session} {aCount} times");
+            if (guestCount != 0)
+                wrong.Add($"the guest heard {eventName} for B's session {session} {guestCount} times");
+        }
+
+        string aSignInFrame = Frame(aSignIn.EventName, aSignIn.SessionId);
+        int aSignInCount = CountOccurrences(aFirst.Received, aSignInFrame);
+        int adminASignInCount = CountOccurrences(secondAdmin.Received, aSignInFrame);
+        int bASignInCount = CountOccurrences(bWindow.Received, aSignInFrame);
+        int guestASignInCount = CountOccurrences(guest.Received, aSignInFrame);
+        if (aSignInCount != 1)
+            wrong.Add($"A's first window heard A's second sign-in {aSignInCount} times");
+        if (adminASignInCount != 1)
+            wrong.Add($"the administrator heard A's second sign-in {adminASignInCount} times");
+        if (bASignInCount != 0)
+            wrong.Add($"B heard A's second sign-in {bASignInCount} times");
+        if (guestASignInCount != 0)
+            wrong.Add($"the guest heard A's second sign-in {guestASignInCount} times");
+        foreach (Guid bId in new[] { bSession, bOtherSession })
+        {
+            if (aFirst.Received.Contains(bId.ToString(), StringComparison.Ordinal))
+                wrong.Add($"A received B's session id {bId} in a live event");
+        }
+
+        var allowedForA = new HashSet<string>(StringComparer.Ordinal)
+        {
+            SignalREvents.ActivityUpdated,
+            SignalREvents.UserSessionCreated
+        };
+        List<string> receivedByA = ReceivedEventNames(aFirst.Received);
+        List<string> unexpectedForA = [.. receivedByA.Where(name => !allowedForA.Contains(name)).Distinct(StringComparer.Ordinal)];
+        if (unexpectedForA.Count > 0)
+            wrong.Add($"A received events outside the allowed list: {string.Join(", ", unexpectedForA)}");
+
+        Assert.True(wrong.Count == 0, "user session events reached the wrong windows: " + string.Join("; ", wrong));
+    }
+
+    /// <summary>
+    /// Prefill session events, run endings, sign-in run updates and activity snapshots for user B reach B's
+    /// window and an administrator exactly once each, and never reach user A or a guest. A guest's sign-in
+    /// run emits no OperationUpdated to the guest or to user A.
+    /// </summary>
+    [Fact]
+    public async Task BPrefillAndRunEventsReachBAndAdministratorsOnceAndNeverAAsync()
+    {
+        using var host = new EndpointAuthorizationHost();
+        using HttpClient isolationClient = host.Application.CreateClient();
+        await host.AssertIsolationAsync(isolationClient);
+        using IServiceScope scope = host.Application.Services.CreateScope();
+        SessionService sessions = scope.ServiceProvider.GetRequiredService<SessionService>();
+        IDbContextFactory<AppDbContext> contexts = host.Application.Services.GetRequiredService<IDbContextFactory<AppDbContext>>();
+        ISignalRNotificationService notifications = host.Application.Services.GetRequiredService<ISignalRNotificationService>();
+        IUnifiedOperationTracker tracker = host.Application.Services.GetRequiredService<IUnifiedOperationTracker>();
+        IActivityRegistry activity = host.Application.Services.GetRequiredService<IActivityRegistry>();
+
+        using HttpClient ownerClient = await host.CreateAdminClientAsync();
+        (string aUsername, string aPassword) = await host.NewAccountAsync();
+        (string bUsername, string bPassword) = await host.NewAccountAsync();
+        UserAccount accountA;
+        UserAccount accountB;
+        await using (AppDbContext read = await contexts.CreateDbContextAsync())
+        {
+            accountA = await read.UserAccounts.AsNoTracking().SingleAsync(account => account.Username == aUsername);
+            accountB = await read.UserAccounts.AsNoTracking().SingleAsync(account => account.Username == bUsername);
+        }
+
+        using HttpClient guestClient = await host.CreateGuestClientAsync();
+        Guid guestSession = await AccountHolderRouteAccessTests.SessionIdAsync(guestClient);
+        (string secondAdminCookie, _) = await DownloadHubCookieConnectionTests.SessionAsync(host, scope, SessionType.Admin);
+        (string aCookie, _) = await DownloadHubCookieConnectionTests.SessionAsync(host, scope, SessionType.User, accountA);
+        (string bCookie, string bToken) = await DownloadHubCookieConnectionTests.SessionAsync(host, scope, SessionType.User, accountB);
+        Guid bSession = await SessionIdAsync(sessions, bToken);
+
+        string bDaemonId = Guid.NewGuid().ToString("N")[..16];
+        Guid bPrefillRunId = Guid.NewGuid();
+        var bAudience = new SessionAudience(bSession, MainAdminOnly: false, OwnGroup: false, UserAccountId: accountB.Id);
+        var guestAudience = new SessionAudience(guestSession, MainAdminOnly: false, OwnGroup: true);
+        await using (AppDbContext seed = await contexts.CreateDbContextAsync())
+        {
+            seed.PrefillSessions.Add(new PrefillSession
+            {
+                SessionId = bDaemonId,
+                CreatedBySessionId = bSession,
+                CreatedByAccountId = accountB.Id,
+                CreatedAtUtc = DateTime.UtcNow,
+                ExpiresAtUtc = DateTime.UtcNow.AddHours(1)
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        var daemon = new TestableSteamDaemonService(
+            NullLogger<SteamDaemonService>.Instance,
+            notifications,
+            host.Application.Services.GetRequiredService<IConfiguration>(),
+            host.Application.Services.GetRequiredService<IPathResolver>(),
+            host.Application.Services.GetRequiredService<IStateService>(),
+            host.Application.Services.GetRequiredService<PrefillSessionService>(),
+            host.Application.Services.GetRequiredService<PrefillCacheService>(),
+            host.Application.Services.GetRequiredService<IOptionsMonitor<PrefillNetworkOptions>>(),
+            operationTracker: tracker);
+        var bDaemon = new DaemonSession
+        {
+            Id = bDaemonId,
+            UserId = bSession,
+            IsPersistent = false,
+            Status = DaemonSessionStatus.Active,
+            CreatedAt = DateTime.UtcNow,
+            ExpiresAt = DateTime.UtcNow.AddHours(1)
+        };
+        daemon.InjectSession(bDaemon);
+
+        using HubOverLongPolling secondAdmin = await ConnectAsync(host, secondAdminCookie);
+        using HubOverLongPolling aFirst = await ConnectAsync(host, aCookie);
+        using HubOverLongPolling bWindow = await ConnectAsync(host, bCookie);
+        using HubOverLongPolling guest = await ConnectAsync(host, CookieOf(guestClient));
+
+        MethodInfo notifySessionAdmins = typeof(PrefillDaemonServiceBase).GetMethod(
+            "NotifySessionAdminsAsync",
+            BindingFlags.Instance | BindingFlags.NonPublic,
+            [typeof(DaemonSession), typeof(string), typeof(object)])!;
+        Task SendViaBaseAsync(string eventName, object body) =>
+            (Task)notifySessionAdmins.Invoke(daemon, [bDaemon, eventName, body])!;
+
+        await DaemonTestMethods.InvokePrivateHandlerAsync(
+            daemon, "NotifyHubAsync", bDaemon, SignalREvents.DaemonSessionCreated, DaemonSessionDto.FromSession(bDaemon));
+        await DaemonTestMethods.InvokePrivateHandlerAsync(
+            daemon, "NotifyHubAsync", bDaemon, SignalREvents.DaemonSessionUpdated, DaemonSessionDto.FromSession(bDaemon));
+        await DaemonTestMethods.InvokePrivateHandlerAsync(
+            daemon, "BroadcastHistoryUpdatedAsync", bDaemon.Id, bAudience, false);
+        await SendViaBaseAsync(SignalREvents.PrefillStateChanged, new
+        {
+            sessionId = bDaemon.Id,
+            operationId = bPrefillRunId,
+            state = "completed"
+        });
+        await SendViaBaseAsync(SignalREvents.DaemonSessionTerminated, new
+        {
+            sessionId = bDaemon.Id,
+            reason = "ended"
+        });
+        using var bLoginCts = new CancellationTokenSource();
+        Guid bLoginRunId = tracker.RegisterOperation(
+            OperationType.PrefillLogin,
+            "Steam Prefill Sign-In",
+            bLoginCts,
+            metadata: PrefillPlatform.Steam,
+            notice: new RunNotice(NotificationMode.All, RunTrigger.Manual) { Audience = bAudience },
+            ownerSessionId: bSession);
+        using var guestLoginCts = new CancellationTokenSource();
+        Guid guestLoginRunId = tracker.RegisterOperation(
+            OperationType.PrefillLogin,
+            "Steam Prefill Sign-In",
+            guestLoginCts,
+            metadata: PrefillPlatform.Steam,
+            notice: new RunNotice(NotificationMode.All, RunTrigger.Manual) { Audience = guestAudience },
+            ownerSessionId: guestSession);
+        await activity.ReportAsync(ActivityDomains.PrefillSession, bDaemon.Id, ActivityAspects.Present, true, audience: bAudience);
+        await activity.ReportAsync(ActivityDomains.PrefillSession, bDaemon.Id, ActivityAspects.Present, false);
+
+        (string EventName, string Marker)[] expectedForB =
+        [
+            (SignalREvents.DaemonSessionCreated, $"\"target\":\"{SignalREvents.DaemonSessionCreated}\""),
+            (SignalREvents.DaemonSessionUpdated, $"\"target\":\"{SignalREvents.DaemonSessionUpdated}\""),
+            (SignalREvents.PrefillHistoryUpdated, $"\"target\":\"{SignalREvents.PrefillHistoryUpdated}\""),
+            (SignalREvents.PrefillStateChanged, $"\"target\":\"{SignalREvents.PrefillStateChanged}\""),
+            (SignalREvents.DaemonSessionTerminated, $"\"target\":\"{SignalREvents.DaemonSessionTerminated}\""),
+            (SignalREvents.OperationUpdated, bLoginRunId.ToString())
+        ];
+        var wrong = new List<string>();
+        foreach ((string eventName, string marker) in expectedForB)
+        {
+            if (!await secondAdmin.ReceivedAsync(marker))
+                wrong.Add($"the administrator never heard {eventName} for B");
+            if (!await bWindow.ReceivedAsync(marker))
+                wrong.Add($"B's window never heard {eventName} for B");
+        }
+        if (!await secondAdmin.ReceivedAsync(guestLoginRunId.ToString()))
+            wrong.Add("the administrator never heard the guest's sign-in run");
+
+        await SettleAsync(host, secondAdmin, aFirst, bWindow, guest);
+
+        foreach ((string eventName, string marker) in expectedForB)
+        {
+            int adminCount = CountOccurrences(secondAdmin.Received, marker);
+            int bCount = CountOccurrences(bWindow.Received, marker);
+            if (adminCount != 1)
+                wrong.Add($"the administrator heard {eventName} for B {adminCount} times");
+            if (bCount != 1)
+                wrong.Add($"B's window heard {eventName} for B {bCount} times");
+        }
+        if (CountOccurrences(secondAdmin.Received, guestLoginRunId.ToString()) != 1)
+            wrong.Add("the administrator did not hear the guest's sign-in run exactly once");
+        if (guest.Received.Contains(SignalREvents.OperationUpdated, StringComparison.Ordinal))
+            wrong.Add("the guest's window received OperationUpdated for its sign-in run");
+
+        foreach (string secret in new[] { bDaemonId, bPrefillRunId.ToString(), bLoginRunId.ToString(), bSession.ToString(), guestLoginRunId.ToString() })
+        {
+            if (aFirst.Received.Contains(secret, StringComparison.Ordinal))
+                wrong.Add($"A received {secret}");
+        }
+        foreach (string secret in new[] { bDaemonId, bPrefillRunId.ToString(), bLoginRunId.ToString(), bSession.ToString() })
+        {
+            if (guest.Received.Contains(secret, StringComparison.Ordinal))
+                wrong.Add($"the guest received {secret}");
+        }
+        var allowedForA = new HashSet<string>(StringComparer.Ordinal) { SignalREvents.ActivityUpdated };
+        List<string> unexpectedForA = [.. ReceivedEventNames(aFirst.Received).Where(name => !allowedForA.Contains(name)).Distinct(StringComparer.Ordinal)];
+        if (unexpectedForA.Count > 0)
+            wrong.Add($"A received events outside the allowed list: {string.Join(", ", unexpectedForA)}");
+        if (!bWindow.Received.Contains(bDaemonId, StringComparison.Ordinal))
+            wrong.Add("B's window never received B's prefill session activity");
+
+        Assert.True(wrong.Count == 0, "prefill, run and activity events reached the wrong windows: " + string.Join("; ", wrong));
     }
 
     /// <summary>
@@ -498,4 +824,33 @@ public sealed class LiveEventsReachOnlyWhoTheyConcernTests
 
     private static string Frame(string eventName, Guid sessionId)
         => $"\"target\":\"{eventName}\",\"arguments\":[{{\"sessionId\":\"{sessionId}\"";
+
+    private static int CountOccurrences(string text, string value)
+    {
+        int count = 0;
+        int index = 0;
+        while ((index = text.IndexOf(value, index, StringComparison.Ordinal)) >= 0)
+        {
+            count++;
+            index += value.Length;
+        }
+        return count;
+    }
+
+    private static List<string> ReceivedEventNames(string frames)
+    {
+        var names = new List<string>();
+        foreach (string chunk in frames.Split('\u001e', StringSplitOptions.RemoveEmptyEntries))
+        {
+            using JsonDocument document = JsonDocument.Parse(chunk);
+            if (document.RootElement.TryGetProperty("type", out JsonElement kind)
+                && kind.GetInt32() == 1
+                && document.RootElement.TryGetProperty("target", out JsonElement target)
+                && target.GetString() is string name)
+            {
+                names.Add(name);
+            }
+        }
+        return names;
+    }
 }

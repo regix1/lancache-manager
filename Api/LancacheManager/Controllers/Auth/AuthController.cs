@@ -476,7 +476,8 @@ public class AuthController : ControllerBase
         {
             sessionId = session.Id.ToString(),
             sessionType = session.SessionType
-        }, new SessionAudience(session.Id, account.IsMainAdmin, OwnGroup: false));
+        }, new SessionAudience(session.Id, account.IsMainAdmin, OwnGroup: false,
+            UserAccountId: session.SessionType == SessionType.User ? account.Id : null));
 
         return Ok(new LoginResponse
         {
@@ -1546,9 +1547,8 @@ public class AuthController : ControllerBase
     /// their grant to expire or changing the site-wide default. Turning a service off also ends the
     /// guest's running prefill session of that service.
     ///
-    /// A session belonging to the owner answers as one that does not exist, the same way the
-    /// session list and every other by-id session route answer it. A user-role account changes only
-    /// the sessions its own account holds, so it is refused every guest session.
+    /// A session excluded by <see cref="MainAdminVisibility"/> answers as one that does not exist,
+    /// the same way the session list and every other by-id session route answer it.
     /// </remarks>
     /// <param name="service">"steam" (default) | "epic" | "battlenet" | "riot" | "xbox".</param>
     [Authorize(Policy = "AccountHolder")]
@@ -1560,11 +1560,6 @@ public class AuthController : ControllerBase
         if (!await _sessionService.CallerMaySeeSessionAsync(HttpContext.GetUserSession(), sessionId))
         {
             return NotFound(ApiResponse.NotFound("Session"));
-        }
-
-        if (!await _sessionService.CallerMayChangeSessionAsync(HttpContext.GetUserSession(), sessionId))
-        {
-            return Forbid();
         }
 
         var normalizedService = service.Trim().ToLowerInvariant();

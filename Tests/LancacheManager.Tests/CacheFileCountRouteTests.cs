@@ -6,6 +6,7 @@ using LancacheManager.Core.Services;
 using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Middleware;
 using LancacheManager.Models;
+using LancacheManager.Security;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging.Abstractions;
 using static LancacheManager.Tests.CacheFileCountBackgroundTests;
@@ -1075,12 +1076,14 @@ public sealed class CacheFileCountRouteTests
 
         public OperationStatus? GetReapedStatus(Guid operationId) => inner.GetReapedStatus(operationId);
 
+        public SessionAudience? GetReapedAudience(Guid operationId) => inner.GetReapedAudience(operationId);
+
         public IEnumerable<OperationInfo> GetActiveOperations(OperationType? filterType = null) =>
             inner.GetActiveOperations(filterType);
 
         public IEnumerable<OperationInfo> GetWaitingOperations() => inner.GetWaitingOperations();
 
-        public OperationRunsSnapshot GetRuns(bool includeMainAdminOnly = true) => inner.GetRuns(includeMainAdminOnly);
+        public OperationRunsSnapshot GetRuns(VisibleAccounts visible = default) => inner.GetRuns(visible);
 
         public void SetBlockedByName(
             Guid operationId,

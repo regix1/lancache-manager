@@ -614,8 +614,8 @@ public abstract partial class PrefillDaemonServiceBase
     private async Task CloseSessionRunsAsync(PrefillSession latestRow, CancellationToken cancellationToken)
     {
         await _sessionService.InterruptRunsAsync(latestRow.SessionId, "instance-changed", cancellationToken);
-        bool latestOwnedByMainAdmin = await _sessionService.IsAuthSessionOwnedByMainAdminAsync(latestRow.CreatedBySessionId);
-        await BroadcastHistoryUpdatedAsync(latestRow.SessionId, latestOwnedByMainAdmin);
+        SessionAudience latestAudience = await _sessionService.GetAudienceAsync(latestRow.CreatedBySessionId);
+        await BroadcastHistoryUpdatedAsync(latestRow.SessionId, latestAudience, latestRow.IsPersistent);
     }
 
     /// <summary>

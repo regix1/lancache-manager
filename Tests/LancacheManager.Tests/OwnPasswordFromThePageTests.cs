@@ -44,7 +44,7 @@ public sealed class OwnPasswordFromThePageTests
     }
 
     /// <summary>
-    /// Every member reads the list of accounts, so whether somebody else signs in without a password is not on it.
+    /// A member sees only its own account in the list, and its own row tells whether it has a password.
     /// </summary>
     [Theory]
     [InlineData(true)]
@@ -65,7 +65,7 @@ public sealed class OwnPasswordFromThePageTests
             (await accounts.EditAccountAsync(person.Id, new EditAccountRequest { Username = "renamed" })).Result).Value);
 
         Assert.Equal(hasPassword, listed.Single(account => account.Id == person.Id).HasPassword);
-        Assert.Null(listed.Single(account => account.Id == other.Id).HasPassword);
+        Assert.DoesNotContain(listed, account => account.Id == other.Id);
         Assert.Equal(hasPassword, renamed.HasPassword);
     }
 

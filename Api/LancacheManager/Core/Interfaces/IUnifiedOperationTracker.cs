@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using LancacheManager.Models;
+using LancacheManager.Security;
 
 namespace LancacheManager.Core.Interfaces;
 
@@ -184,6 +185,12 @@ public interface IUnifiedOperationTracker
     OperationStatus? GetReapedStatus(Guid operationId);
 
     /// <summary>
+    /// Who may read the kept ending of a dropped run, for at least 5 minutes after it was dropped. Null when the
+    /// ending carries no audience, was never tracked, or was dropped longer ago.
+    /// </summary>
+    SessionAudience? GetReapedAudience(Guid operationId);
+
+    /// <summary>
     /// Gets all active operations, optionally filtered by type.
     /// Excludes <see cref="OperationStatus.Queued"/> operations: waiting ops have not started
     /// any work, must not block conflict checks, and must stay invisible to the per-type
@@ -200,9 +207,9 @@ public interface IUnifiedOperationTracker
     /// <summary>
     /// Every tracked run the browser draws, including kept endings, and the revision read before
     /// they were listed. Each row is read under its operation's lock, so no row is half-updated.
-    /// With <paramref name="includeMainAdminOnly"/> false, runs only the installation's owner may see are left out.
+    /// Only runs with no audience or whose audience <paramref name="visible"/> includes are returned.
     /// </summary>
-    OperationRunsSnapshot GetRuns(bool includeMainAdminOnly = true);
+    OperationRunsSnapshot GetRuns(VisibleAccounts visible = default);
 
     /// <summary>
     /// Records the name, type, target, target kind, full-repair flag and unnamed log-lock wait flag of the

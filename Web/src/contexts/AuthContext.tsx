@@ -71,6 +71,8 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
   // The session the server said has ended, or this window signed out of. A status read already
   // out may still name it, and that answer predates the end
   const endedSessionIdRef = useRef<string | null>(null);
+  // Active holds from dialogs whose own request ends this session before answering or before close.
+  const sessionHoldCountRef = useRef(0);
   const sessionChannelRef = useRef<BroadcastChannel | null>(null);
   useEffect(() => {
     sessionIdRef.current = sessionId;
@@ -85,8 +87,19 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
     window.dispatchEvent(new Event(APP_EVENTS.AUTH_SESSION_UPDATED));
   }, []);
 
+  const holdAuth = useCallback((): (() => void) => {
+    sessionHoldCountRef.current += 1;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      sessionHoldCountRef.current = Math.max(0, sessionHoldCountRef.current - 1);
+    };
+  }, []);
+
   const fetchAuth = useCallback(async (): Promise<AuthStatusResponse | null> => {
     const call = ++authCheckCountRef.current;
+    let heldSignedOut = false;
     // Timeout is handled by AbortController in auth.service.ts (10s)
     try {
       let data = await authService.checkAuth();
@@ -107,6 +120,13 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
         data = droppedAuthAnswerRef.current;
       }
       if (data.sessionId !== null && data.sessionId === endedSessionIdRef.current) return null;
+      const signedOut =
+        !data.isAuthenticated ||
+        (!isAccountHolder(data.sessionType) && data.sessionType !== 'guest');
+      if (signedOut && sessionHoldCountRef.current > 0) {
+        heldSignedOut = true;
+        return data;
+      }
       droppedAuthAnswerRef.current = null;
       // Compared before any state write, since a render can move the ref to the new id. A read that
       // answers signed out is not sent: a database fault or a 401 read with a replaced cookie answers
@@ -155,7 +175,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
       }
       return data;
     } finally {
-      if (call === authCheckCountRef.current) {
+      if (call === authCheckCountRef.current && !heldSignedOut) {
         setIsLoading(false);
         notifyAuthSessionUpdated();
       }
@@ -295,6 +315,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
   // never miss events during re-registration windows.
   useEffect(() => {
     const clearAuthState = () => {
+      if (sessionHoldCountRef.current > 0) return;
       setAuthMode('unauthenticated');
       setSessionType(null);
       setSessionId(null);
@@ -496,6 +517,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
         startGuestSession,
         logout,
         refreshAuth,
+        holdAuth,
         prefillEnabled,
         steamPrefillEnabled,
         epicPrefillEnabled,

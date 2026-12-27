@@ -107,6 +107,7 @@ public abstract partial class PrefillDaemonServiceBase
             DaemonAuthState newAuthState;
             var cancelMarkCleared = false;
             var witnessArmed = false;
+            bool restarted = false;
             // Post-detach/replace/terminate guard: daemon event callbacks are dispatched fire-and-forget,
             // so a status event still in flight can arrive after this session was detached at shutdown, replaced
             // (error-state), or terminated. Ignore it before any DB write / broadcast if it is no longer
@@ -142,6 +143,17 @@ public abstract partial class PrefillDaemonServiceBase
                 {
                     session.SignOutCount++;
                     return;
+                }
+
+                bool differentInstance = status.DaemonInstanceId is { } reportedInstance
+                    && session.Capabilities?.DaemonInstanceId is { } sessionInstance
+                    && reportedInstance != sessionInstance;
+                restarted = differentInstance || session.DaemonRestarted;
+                // A read naming another process is not a status of the process Capabilities tracks; every other
+                // applied status (including a push or a signed-in report from the new process) clears the mark.
+                if (!differentInstance)
+                {
+                    session.DaemonRestarted = false;
                 }
 
                 previousAuthState = session.AuthState;
@@ -368,26 +380,28 @@ public abstract partial class PrefillDaemonServiceBase
 
             // Status reads carry the daemon's drop code too, so whichever report lands first starts
             // the one retry for this drop, including the first status read after a manager restart.
-            if (newAuthState == DaemonAuthState.NotAuthenticated && status.ErrorCode == "auth-lost" && session.IsPersistent)
-            {
-                StartSignInAgain(session);
-            }
-
             // A log-off reports a signed-in container signed out without the drop code while the daemon keeps the
             // saved login (Steam as awaiting-login, Epic and Xbox as auth-required or through the status read as not
             // logged in), so the stored mark keeps a restart or a recreate from signing it in again. A drop code, also
-            // one that follows that report, says the connection dropped instead.
+            // one that follows that report, says the connection dropped instead. A restart leaves SignedOut as it was,
+            // and Steam retries it when SignedOut is clear.
             if (newAuthState == DaemonAuthState.NotAuthenticated && session.IsPersistent)
             {
-                bool signedOut;
+                bool shouldRetry;
                 bool signedOutChanged;
                 lock (session.PrefillLock)
                 {
-                    signedOut = status.ErrorCode != "auth-lost"
+                    bool signedOut = status.ErrorCode != "auth-lost"
                         && (session.SignedOut
-                            || (previousAuthState == DaemonAuthState.Authenticated && status.Status != "logged-in"));
+                            || (!restarted && previousAuthState == DaemonAuthState.Authenticated && status.Status != "logged-in"));
                     signedOutChanged = signedOut != session.SignedOut;
                     session.SignedOut = signedOut;
+                    shouldRetry = status.ErrorCode == "auth-lost"
+                        || (restarted && Platform == PrefillPlatform.Steam && !signedOut);
+                }
+                if (shouldRetry)
+                {
+                    StartSignInAgain(session);
                 }
                 if (signedOutChanged)
                 {
@@ -778,12 +792,12 @@ public abstract partial class PrefillDaemonServiceBase
             new { sessionId = session.Id, status });
     }
 
-    private async Task BroadcastHistoryUpdatedAsync(string sessionId, bool ownedByMainAdmin)
+    private async Task BroadcastHistoryUpdatedAsync(string sessionId, SessionAudience audience, bool isPersistent)
     {
         var historyEvent = new { sessionId };
-        // Narrowed to the visibility-scoped admin group on the downloads hub: only management pages
+        // Narrowed to the visibility-scoped viewers on the downloads hub: only management pages
         // allowed to see this session consume this event.
-        await _notifications.NotifyAdminAsync(EventPrefillHistoryUpdated, historyEvent, ownedByMainAdmin);
+        await NotifySessionAdminsAsync(audience, isPersistent, EventPrefillHistoryUpdated, historyEvent);
     }
 
     /// <summary>
@@ -1121,14 +1135,20 @@ public abstract partial class PrefillDaemonServiceBase
             if (session.Capabilities is { } applied && status.ReadStamp < applied.ReadStamp) return;
             if (!status.SupportsConcurrentPrefill)
             {
-                session.Capabilities = status;
+                bool startSavedSignIn;
                 lock (session.PrefillLock)
                 {
+                    startSavedSignIn = ReplaceCapabilitiesLocked(session, status);
                     // A drop after this pass's status read already marked the session recovering. A client that
                     // has reconnected since lets this older read end it; the drop's own pass, which found this
                     // pass holding the lease, then runs again after it with a fresh read.
                     if (session.Client is not DaemonClientBase { IsConnected: false })
                         session.Recovering = session.Runs.Values.Any(run => run.IsActive);
+                }
+                if (startSavedSignIn)
+                {
+                    LastHeadlessSelfAuthAttempt = InvokeSafeAsync(
+                        () => SignInWithSavedLoginAsync(session), nameof(AttemptHeadlessPersistentSelfAuthAsync));
                 }
                 var nonConcurrentNowUtc = CacheStatusClock.GetUtcNow().UtcDateTime;
                 if (RefreshStalled(session, nonConcurrentNowUtc))
@@ -1147,7 +1167,16 @@ public abstract partial class PrefillDaemonServiceBase
                 session.Runs.TryRemove(expired.run.PrefillRunId, out _);
             var (saved, restoredWithoutAddress) = await LoadRunsAsync(session, cancellationToken, check);
             await ReadRestoredAddressesAsync(session, restoredWithoutAddress, cancellationToken, check);
-            session.Capabilities = status;
+            bool startConcurrentSavedSignIn;
+            lock (session.PrefillLock)
+            {
+                startConcurrentSavedSignIn = ReplaceCapabilitiesLocked(session, status);
+            }
+            if (startConcurrentSavedSignIn)
+            {
+                LastHeadlessSelfAuthAttempt = InvokeSafeAsync(
+                    () => SignInWithSavedLoginAsync(session), nameof(AttemptHeadlessPersistentSelfAuthAsync));
+            }
             var inventory = status.ActiveOperations!.Concat(status.RecentOperations!).ToArray();
             foreach (var snapshot in inventory)
             {
@@ -1267,6 +1296,26 @@ public abstract partial class PrefillDaemonServiceBase
             // pass skips a session while it recovers, so the shares are sent again once recovery ends.
             FireAndForgetAsync(() => RebalanceAutoRunsAsync(), nameof(RebalanceAutoRunsAsync));
         }
+    }
+
+    private bool ReplaceCapabilitiesLocked(DaemonSession session, DaemonStatus status)
+    {
+        bool instanceChanged = session.Capabilities?.DaemonInstanceId is { } previousInstance
+            && status.DaemonInstanceId is { } currentInstance
+            && previousInstance != currentInstance;
+        bool startSavedSignIn = false;
+        if (instanceChanged && status.Status != "logged-in")
+        {
+            session.DaemonRestarted = true;
+            startSavedSignIn = session.IsPersistent
+                && Platform is PrefillPlatform.Epic or PrefillPlatform.Xbox
+                && session.LoginOperationId is null
+                && !session.SignedOut
+                && !session.LoginCanceledByPerson
+                && session.StartupSignIn is not { IsCompleted: false };
+        }
+        session.Capabilities = status;
+        return startSavedSignIn;
     }
 
     /// <summary>
@@ -1638,12 +1687,12 @@ public abstract partial class PrefillDaemonServiceBase
             await RaisePrefillProgressAsync(session, run.LastProgress!, run.Snapshot.Sequence);
             await BroadcastToSubscribersAsync(session, EventPrefillProgress, progressEvent);
         }
-        var ownedByMainAdmin = await IsOwnedByMainAdminAsync(session);
+        SessionAudience audience = await GetAudienceAsync(session);
         // The admin Prefill Sessions list re-reads this session's games only when a save changed one of them. The
         // history and account-holder sends go to every allowed page, so they also reach a run that ends after its session
         // left the live list.
         if (terminal || changed.Count > 0)
-            await BroadcastHistoryUpdatedAsync(session.Id, ownedByMainAdmin);
+            await BroadcastHistoryUpdatedAsync(session.Id, audience, session.IsPersistent);
         if (terminal)
         {
             var terminalEvent = new
@@ -1660,7 +1709,7 @@ public abstract partial class PrefillDaemonServiceBase
             // The run is already saved, so a notice that outlasts its bound is logged and does not fail the run.
             try
             {
-                await _notifications.NotifyAdminAsync(EventPrefillStateChanged, terminalEvent, ownedByMainAdmin).WaitAsync(TimeSpan.FromSeconds(5), CacheStatusClock);
+                await NotifySessionAdminsAsync(audience, session.IsPersistent, EventPrefillStateChanged, terminalEvent).WaitAsync(TimeSpan.FromSeconds(5), CacheStatusClock);
             }
             catch (TimeoutException ex)
             {

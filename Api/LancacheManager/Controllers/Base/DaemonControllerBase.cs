@@ -489,7 +489,7 @@ public abstract class DaemonControllerBase<TService> : ControllerBase
 
         if (session.IsPersistent || session.UserId != currentSessionId)
         {
-            return Forbid();
+            return NotFound(ApiResponse.NotFound("Session"));
         }
 
         return null;

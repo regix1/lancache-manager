@@ -49,7 +49,10 @@ public sealed class OperationRoutesMainAdminVisibilityTests
             "Steam Prefill Sign-In",
             running,
             metadata: PrefillPlatform.Steam,
-            notice: new RunNotice(NotificationMode.All, RunTrigger.Manual) { MainAdminOnly = true },
+            notice: new RunNotice(NotificationMode.All, RunTrigger.Manual)
+            {
+                Audience = new SessionAudience(ownerSessionId, MainAdminOnly: true, OwnGroup: false)
+            },
             ownerSessionId: ownerSessionId);
 
         using (var ownerRead = await ownerClient.GetAsync($"/api/operations/{runId}"))

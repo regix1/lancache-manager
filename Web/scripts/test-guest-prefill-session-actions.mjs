@@ -3,7 +3,7 @@ import test from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
-import { heldReads, hookStore, turns } from './component-hooks.mjs';
+import { heldReads, hookStore, turn, turns } from './component-hooks.mjs';
 import { elementsIn, withStubs } from './component-tree.mjs';
 import { changeFailure, failedWith, isUnansweredError } from './failure-attempt.mjs';
 import {
@@ -514,6 +514,7 @@ test('an older bans read that fails after a newer one succeeded shows no error',
   const { reads, start: request } = heldReads();
   const loadBans = bindLifted(liftHookCallback(path, 'useCallback', 'getPrefillBans'), {
     mockMode: false,
+    sessionType: 'admin',
     bansRequestRef: { current: 0 },
     ApiService: { getPrefillBans: request },
     setLoadingBans: (value) => state.loading.push(value),
@@ -746,6 +747,7 @@ test('the bans list keeps its error until the next read answers', async () => {
   const { reads, start: request } = heldReads();
   const loadBans = bindLifted(liftHookCallback(path, 'useCallback', 'getPrefillBans'), {
     mockMode: false,
+    sessionType: 'admin',
     bansRequestRef: { current: 0 },
     ApiService: { getPrefillBans: request },
     setLoadingBans: () => undefined,
@@ -862,6 +864,7 @@ const openBanDialog = async () => {
       ...hooks,
       ...pushOrder,
       useTranslation: () => ({ t: (key) => key }),
+      useAuth: () => ({ sessionType: 'admin' }),
       useSignalR: () => ({ on: () => undefined, off: () => undefined, isConnected: true }),
       useRefreshRate: () => ({ getRefreshInterval: () => 0 }),
       useRefreshThrottle: () => () => undefined,
@@ -1089,4 +1092,76 @@ test('while Live Sessions shows the failure, History keeps its room and shows th
     '<div class="held"><div role="alert"></div></div>',
     'connected, the box stands in the room of the rows'
   );
+});
+
+test('the role user sees no Banned Users section, sends no bans request and Refresh re-enables', async () => {
+  const { hooks, draw, unmount } = hookStore();
+  let bansCalls = 0;
+  const Section = make(
+    path,
+    'PrefillSessionsSection',
+    withStubs(path, {
+      React: { ...React, ...hooks },
+      ...hooks,
+      ...pushOrder,
+      useTranslation: () => ({ t: (key) => key }),
+      useAuth: () => ({ sessionType: 'user' }),
+      useSignalR: () => ({ on: () => undefined, off: () => undefined, isConnected: true }),
+      useRefreshRate: () => ({ getRefreshInterval: () => 0 }),
+      useRefreshThrottle: () => () => undefined,
+      noAutofill: {},
+      GAME_SERVICES: [],
+      isUnansweredError,
+      getErrorMessage: (error) => error.message,
+      changeFailure,
+      failedWith,
+      ApiService: {
+        getPrefillSessions: async () => ({ sessions: [], totalCount: 0 }),
+        getActivePrefillSessions: async () => [],
+        getPrefillSessionHistory: async () => [],
+        getPrefillBans: async () => {
+          bansCalls += 1;
+          return [];
+        },
+        getPersistentPrefillContainers: async () => [],
+        getScheduledPrefillConfig: async () => ({})
+      }
+    })
+  );
+  const drawTree = () =>
+    elementsIn(
+      draw(() =>
+        Section({
+          isAdmin: true,
+          onError: () => undefined,
+          onSuccess: () => undefined
+        })
+      )
+    );
+  try {
+    drawTree();
+    for (let pass = 0; pass < 6; pass += 1) {
+      await turn();
+      drawTree();
+    }
+    const tree = drawTree();
+    const bannedSection = tree.find(
+      (element) =>
+        element.type?.name === 'AccordionSection' &&
+        element.props.title === 'management.prefillSessions.bannedUsers.title'
+    );
+    assert.equal(bannedSection, undefined, 'the role user still sees the Banned Users section');
+    assert.equal(bansCalls, 0, 'the role user still requested the bans list');
+
+    const menu = tree.find((element) => element.type?.name === 'SectionActionsMenu');
+    assert.ok(menu, 'Live Sessions actions menu is missing');
+    const menuItems = elementsIn(menu.props.children(() => undefined)).filter(
+      (element) => element.type?.name === 'ActionMenuItem'
+    );
+    const refresh = menuItems.find((element) => element.props.children === 'common.refresh');
+    assert.ok(refresh, 'Refresh item is missing');
+    assert.equal(refresh.props.disabled, false, 'Refresh stayed disabled without reading bans');
+  } finally {
+    unmount();
+  }
 });

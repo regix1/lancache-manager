@@ -59,8 +59,8 @@ Not every `/metrics` setting has an environment variable. The update interval, t
 
 | Level | What you can do | Examples |
 |-------|----------------|----------|
-| **Primary admin** | Owns the installation. The only account that can wipe every account or regenerate the API key. Hidden from every other account, including its sessions. | Wipe accounts, regenerate the key |
-| **User** | Signed-in access to the app. Sees the other ordinary accounts and changes only its own settings. Cannot see the primary admin account or its sessions. Install-wide settings are admin-only. | Browse downloads, change own settings |
+| **Primary admin** | Owns the installation. The only account that can wipe every account or regenerate the API key. Changes their own password on the **Users** page. Hidden from every other account, including its sessions. | Wipe accounts, regenerate the key, change own password |
+| **User** | Signed-in access to the app. Sees only their own account, sessions, and prefill sessions, plus persistent prefill containers without the game account name. Changes only their own settings. Install-wide settings are admin-only. | Browse downloads, change own settings |
 | **Guest** | View access through a guest session. Prefill is separate: the primary admin account grants it per platform, for every new guest or for one session. | Browse downloads, stats, events, client data |
 
 To give a user access without sharing an account:

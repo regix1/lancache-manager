@@ -64,8 +64,8 @@ public sealed class DaemonSessionStopRoutesTests
 
             (string SessionId, HttpStatusCode Expected)[] cases =
             [
-                (foreignSession.Id, HttpStatusCode.Forbidden),
-                (persistentSession.Id, HttpStatusCode.Forbidden),
+                (foreignSession.Id, HttpStatusCode.NotFound),
+                (persistentSession.Id, HttpStatusCode.NotFound),
                 (unknownId, HttpStatusCode.NotFound)
             ];
 

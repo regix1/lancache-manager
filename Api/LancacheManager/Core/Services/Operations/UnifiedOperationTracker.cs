@@ -7,6 +7,7 @@ using LancacheManager.Infrastructure.Services.ScheduledPrefill;
 using LancacheManager.Infrastructure.Services.Scheduling;
 using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Models;
+using LancacheManager.Security;
 
 namespace LancacheManager.Core.Services;
 
@@ -51,7 +52,7 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
     /// 5 minutes, which also covers that read failing while the network is out. An older entry is no longer answered and is
     /// pruned at a later drop.
     /// </summary>
-    private readonly ConcurrentDictionary<Guid, (OperationStatus Status, DateTime ReapedAtUtc)> _reapedStatuses = new();
+    private readonly ConcurrentDictionary<Guid, (OperationStatus Status, SessionAudience? Audience, DateTime ReapedAtUtc)> _reapedStatuses = new();
 
     private static readonly TimeSpan _reapedStatusRetention = TimeSpan.FromMinutes(5);
 
@@ -81,7 +82,7 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
     // registry's kept-endings lock -> an operation lock -> _pendingRunsLock, and an operation
     // lock -> a notice lock (through token callbacks). Nothing takes an operation lock while
     // holding _pendingRunsLock or a notice lock, and no new path holds two operation locks.
-    private readonly Queue<(OperationRun Run, bool MainAdminOnly)> _pendingRuns = new();
+    private readonly Queue<(OperationRun Run, SessionAudience? Audience)> _pendingRuns = new();
     private readonly object _pendingRunsLock = new();
     // Serializes the async sends so rows leave in the order their revisions were stamped.
     private readonly SemaphoreSlim _publishGate = new(1, 1);
@@ -162,7 +163,7 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
             Notice = notice,
             LiveIngest = liveIngest,
             OwnerSessionId = ownerSessionId,
-            MainAdminOnly = notice?.MainAdminOnly == true,
+            Audience = notice?.Audience,
             OwnerCompletes = ownerCompletes,
             WorkerStarted = initialStatus != OperationStatus.Queued
         };
@@ -688,8 +689,13 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
     }
 
     public OperationStatus? GetReapedStatus(Guid operationId)
-        => _reapedStatuses.TryGetValue(operationId, out var reaped) && DateTime.UtcNow - reaped.ReapedAtUtc <= _reapedStatusRetention
+        => _reapedStatuses.TryGetValue(operationId, out (OperationStatus Status, SessionAudience? Audience, DateTime ReapedAtUtc) reaped) && DateTime.UtcNow - reaped.ReapedAtUtc <= _reapedStatusRetention
             ? reaped.Status
+            : null;
+
+    public SessionAudience? GetReapedAudience(Guid operationId)
+        => _reapedStatuses.TryGetValue(operationId, out (OperationStatus Status, SessionAudience? Audience, DateTime ReapedAtUtc) reaped) && DateTime.UtcNow - reaped.ReapedAtUtc <= _reapedStatusRetention
+            ? reaped.Audience
             : null;
 
     public IEnumerable<OperationInfo> GetActiveOperations(OperationType? filterType = null)
@@ -711,15 +717,15 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
         return _operations.Values.Where(IsParked).ToList();
     }
 
-    public OperationRunsSnapshot GetRuns(bool includeMainAdminOnly = true)
+    public OperationRunsSnapshot GetRuns(VisibleAccounts visible = default)
     {
         // Read before listing: a run that is missing from the list is dropped by the browser only
         // when its own last revision is not newer than this one.
-        var revision = Volatile.Read(ref _revision);
+        long revision = Volatile.Read(ref _revision);
         var runs = new List<OperationRun>();
-        foreach (var operation in _operations.Values)
+        foreach (OperationInfo operation in _operations.Values)
         {
-            if (!includeMainAdminOnly && operation.MainAdminOnly) continue;
+            if (operation.Audience is { } audience && !visible.Includes(audience)) continue;
             lock (operation)
             {
                 if (ToRun(operation) is { } run) runs.Add(run);
@@ -1202,14 +1208,20 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
             // Written before the row leaves, so a status read never finds neither the row nor its ending. Every id handed
             // off to this run answers its ending too, because the links that led there are removed below.
             // A run that handed off answers its successor's ending; a successor reaped first already wrote it here.
-            if (operation.NextOperationId is null) _reapedStatuses[operationId] = (status, reapedAt);
-            else _reapedStatuses.TryAdd(operationId, (status, reapedAt));
+            if (operation.NextOperationId is null) _reapedStatuses[operationId] = (status, operation.Audience, reapedAt);
+            else _reapedStatuses.TryAdd(operationId, (status, operation.Audience, reapedAt));
             foreach (var link in followed)
             {
                 // A joined card's ending was fixed when it joined, and its own reap records it; this run's
                 // ending is never written for it, even when this run is reaped first. A link whose cancel
                 // walk stops at a join before reaching this run belongs to that joined card.
-                _reapedStatuses[link.Key] = (status, reapedAt);
+                // Keep the linked run's own audience when it was reaped earlier or still lives.
+                SessionAudience? linkAudience = _reapedStatuses.TryGetValue(link.Key, out (OperationStatus Status, SessionAudience? Audience, DateTime ReapedAtUtc) previous)
+                    ? previous.Audience
+                    : _operations.TryGetValue(link.Key, out OperationInfo? linked)
+                        ? linked.Audience
+                        : operation.Audience;
+                _reapedStatuses[link.Key] = (status, linkAudience, reapedAt);
             }
             ((ICollection<KeyValuePair<Guid, OperationInfo>>)_operations).Remove(new(operationId, operation));
         }
@@ -1242,7 +1254,7 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
                 operation.CompletedRevision = operation.Revision;
             }
 
-            if (_notifications != null) _pendingRuns.Enqueue((ToRun(operation)!, operation.MainAdminOnly));
+            if (_notifications != null) _pendingRuns.Enqueue((ToRun(operation)!, operation.Audience));
         }
     }
 
@@ -1256,7 +1268,7 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
         {
             while (true)
             {
-                (OperationRun Run, bool MainAdminOnly)? next;
+                (OperationRun Run, SessionAudience? Audience)? next;
                 lock (_pendingRunsLock)
                 {
                     next = _pendingRuns.Count > 0 ? _pendingRuns.Dequeue() : null;
@@ -1266,14 +1278,23 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
                     break;
                 }
 
-                // NotifyAdminAsync already swallows its own failures, so this only guards a future
-                // change that lets one through: it must not strand every row waiting behind this one.
+                // NotifySessionAsync and NotifyAdminAsync already swallow their own failures, so this only
+                // guards a future change that lets one through: it must not strand every row waiting behind this one.
                 try
                 {
-                    await _notifications.NotifyAdminAsync(
-                        SignalREvents.OperationUpdated,
-                        next.Value.Run,
-                        next.Value.MainAdminOnly);
+                    if (next.Value.Audience is { } audience)
+                    {
+                        await _notifications.NotifySessionAsync(
+                            SignalREvents.OperationUpdated,
+                            next.Value.Run,
+                            audience with { OwnGroup = false });
+                    }
+                    else
+                    {
+                        await _notifications.NotifyAdminAsync(
+                            SignalREvents.OperationUpdated,
+                            next.Value.Run);
+                    }
                 }
                 catch
                 {

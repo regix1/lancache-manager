@@ -154,6 +154,18 @@ public class DaemonSessionDto
         };
     }
 
+    /// <summary>
+    /// Returns a shallow copy with both account name fields cleared, leaving this instance untouched
+    /// so later serializers still see the full names.
+    /// </summary>
+    public DaemonSessionDto WithoutAccount()
+    {
+        DaemonSessionDto copy = (DaemonSessionDto)MemberwiseClone();
+        copy.Username = null;
+        copy.AccountUsername = null;
+        return copy;
+    }
+
     public static DaemonRunStatus FromRun(DaemonRun run) => new()
     {
         RunId = run.PrefillRunId,

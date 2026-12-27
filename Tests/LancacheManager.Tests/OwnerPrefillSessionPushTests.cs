@@ -96,6 +96,151 @@ public sealed class OwnerPrefillSessionPushTests
             "are hidden from their session list: " + string.Join("; ", toEveryHolder));
     }
 
+    [Fact]
+    public async Task AUserRolePrefillSessionPushesToAdminRoleAndOwnAccountOnlyAsync()
+    {
+        DbContextOptions<AppDbContext> options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseInMemoryDatabase($"user_session_push_{Guid.NewGuid():N}")
+            .Options;
+        var user = new UserAccount
+        {
+            Id = Guid.NewGuid(), Username = "member", PasswordHash = "unused", Role = SessionType.User,
+            IsMainAdmin = false, CreatedAtUtc = DateTime.UtcNow
+        };
+        UserSession userSignIn = AccountSession(user);
+        string daemonSessionId = Guid.NewGuid().ToString("N")[..16];
+        await using (var seed = new AppDbContext(options))
+        {
+            seed.UserAccounts.Add(user);
+            seed.UserSessions.Add(userSignIn);
+            seed.PrefillSessions.Add(new PrefillSession
+            {
+                SessionId = daemonSessionId,
+                CreatedBySessionId = userSignIn.Id,
+                CreatedByAccountId = user.Id,
+                CreatedAtUtc = DateTime.UtcNow,
+                ExpiresAtUtc = DateTime.UtcNow.AddHours(1)
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        var sends = new List<((string Member, IReadOnlyList<string> Names) Target, string EventName, object? Body)>();
+        Microsoft.AspNetCore.SignalR.IHubContext<DownloadHub> hub = CacheDashboardRefreshTests.HubSending((target, eventName, body) =>
+        {
+            lock (sends)
+            {
+                sends.Add((target, eventName, body));
+            }
+
+            return Task.CompletedTask;
+        });
+        var notifications = new SignalRNotificationService(
+            hub, null!, null!, null!, null!, null!,
+            NullLogger<SignalRNotificationService>.Instance,
+            new ServiceCollection().BuildServiceProvider());
+        (TestableSteamDaemonService daemon, _, _) = PrefillCacheChangeTests.NewDaemon(options, notifications: notifications);
+        var session = new DaemonSession
+        {
+            Id = daemonSessionId,
+            UserId = userSignIn.Id,
+            Status = DaemonSessionStatus.Active,
+            CreatedAt = DateTime.UtcNow,
+            ExpiresAt = DateTime.UtcNow.AddHours(1)
+        };
+        daemon.InjectSession(session);
+
+        session.AuthState = DaemonAuthState.Authenticated;
+        await daemon.InvokeNotifyAuthStateChangeAsync(session);
+
+        string accountGroup = DownloadHub.AccountGroup(user.Id);
+        foreach (string eventName in new[] { SignalREvents.AuthStateChanged, SignalREvents.DaemonSessionUpdated })
+        {
+            List<((string Member, IReadOnlyList<string> Names) Target, string EventName, object? Body)> eventSends =
+                sends.Where(send => send.EventName == eventName).ToList();
+            Assert.NotEmpty(eventSends);
+            Assert.Contains(eventSends, send => send.Target.Names.Contains(DownloadHub.AdminRoleGroup));
+            Assert.Contains(eventSends, send => send.Target.Names.Contains(accountGroup));
+            Assert.DoesNotContain(eventSends, send => send.Target.Names.Contains(DownloadHub.AdminGroup));
+            Assert.DoesNotContain(eventSends, send => send.Target.Names.Contains(DownloadHub.UserRoleGroup));
+        }
+    }
+
+    [Fact]
+    public async Task AnAlwaysOnContainerPushHidesAccountNameFromUserRoleGroupAsync()
+    {
+        DbContextOptions<AppDbContext> options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseInMemoryDatabase($"persistent_session_push_{Guid.NewGuid():N}")
+            .Options;
+        var admin = new UserAccount
+        {
+            Id = Guid.NewGuid(), Username = "admin", PasswordHash = "unused", Role = SessionType.Admin,
+            IsMainAdmin = false, CreatedAtUtc = DateTime.UtcNow
+        };
+        UserSession adminSignIn = AccountSession(admin);
+        string daemonSessionId = Guid.NewGuid().ToString("N")[..16];
+        await using (var seed = new AppDbContext(options))
+        {
+            seed.UserAccounts.Add(admin);
+            seed.UserSessions.Add(adminSignIn);
+            seed.PrefillSessions.Add(new PrefillSession
+            {
+                SessionId = daemonSessionId,
+                CreatedBySessionId = adminSignIn.Id,
+                CreatedByAccountId = admin.Id,
+                IsPersistent = true,
+                CreatedAtUtc = DateTime.UtcNow,
+                ExpiresAtUtc = DateTime.UtcNow.AddHours(1)
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        var sends = new List<((string Member, IReadOnlyList<string> Names) Target, string EventName, object? Body)>();
+        Microsoft.AspNetCore.SignalR.IHubContext<DownloadHub> hub = CacheDashboardRefreshTests.HubSending((target, eventName, body) =>
+        {
+            lock (sends)
+            {
+                sends.Add((target, eventName, body));
+            }
+
+            return Task.CompletedTask;
+        });
+        var notifications = new SignalRNotificationService(
+            hub, null!, null!, null!, null!, null!,
+            NullLogger<SignalRNotificationService>.Instance,
+            new ServiceCollection().BuildServiceProvider());
+        (TestableSteamDaemonService daemon, _, _) = PrefillCacheChangeTests.NewDaemon(options, notifications: notifications);
+        var session = new DaemonSession
+        {
+            Id = daemonSessionId,
+            UserId = adminSignIn.Id,
+            IsPersistent = true,
+            Username = "steam-display",
+            AccountUsername = "steam-login",
+            Status = DaemonSessionStatus.Active,
+            CreatedAt = DateTime.UtcNow,
+            ExpiresAt = DateTime.UtcNow.AddHours(1)
+        };
+        daemon.InjectSession(session);
+
+        await DaemonTestMethods.InvokePrivateHandlerAsync(
+            daemon, "NotifyHubAsync", session, SignalREvents.DaemonSessionUpdated, DaemonSessionDto.FromSession(session));
+
+        ((string Member, IReadOnlyList<string> Names) Target, string EventName, object? Body) userSend = Assert.Single(sends, send =>
+            send.EventName == SignalREvents.DaemonSessionUpdated && send.Target.Names.Contains(DownloadHub.UserRoleGroup));
+        DaemonSessionDto userBody = Assert.IsType<DaemonSessionDto>(userSend.Body);
+        Assert.Null(userBody.Username);
+        Assert.Null(userBody.AccountUsername);
+
+        ((string Member, IReadOnlyList<string> Names) Target, string EventName, object? Body) adminSend = Assert.Single(sends, send =>
+            send.EventName == SignalREvents.DaemonSessionUpdated && send.Target.Names.Contains(DownloadHub.AdminRoleGroup));
+        DaemonSessionDto adminBody = Assert.IsType<DaemonSessionDto>(adminSend.Body);
+        Assert.Equal("steam-display", adminBody.Username);
+        Assert.Equal("steam-login", adminBody.AccountUsername);
+
+        Assert.Equal("steam-display", session.Username);
+        Assert.Equal("steam-login", session.AccountUsername);
+    }
+
     private static UserSession AccountSession(UserAccount account) => new()
     {
         Id = Guid.NewGuid(),

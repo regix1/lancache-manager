@@ -167,7 +167,7 @@ public sealed class PrefillCacheStatusTests
 
     // Pins the ownership check on the run-cancel route a guest's browser can call.
     [Fact]
-    public async Task CancelingAnotherSessionsRunIsForbidden()
+    public async Task CancelingAnotherSessionsRunIsNotFound()
     {
         var (daemon, session, _) = PrefillCacheChangeTests.NewDaemon(NewOptions());
         session.Client = DispatchProxy.Create<IDaemonClient, NullReturningProxy>();
@@ -179,7 +179,7 @@ public sealed class PrefillCacheStatusTests
         };
 
         var runId = Guid.NewGuid();
-        Assert.IsType<ForbidResult>(
+        Assert.IsType<NotFoundObjectResult>(
             await stranger.CancelPrefillRunAsync(session.Id, runId));
 
         // The owner passes the ownership check, so the cancel reaches the service, which has no such run.

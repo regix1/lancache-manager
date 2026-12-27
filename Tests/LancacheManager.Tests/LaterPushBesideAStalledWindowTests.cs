@@ -422,7 +422,7 @@ public sealed class LaterPushBesideAStalledWindowTests : IDisposable
         using var host = new InstallSettingPushOrderTests();
         (_, SessionService sessions, HeldNotifications held) = host.GuestAuthController(database, $"last-seen-{overlapped}");
         return await SecondPushProblemAsync(held, overlapped,
-            nameof(ISignalRNotificationService.NotifyAdminAsync),
+            nameof(ISignalRNotificationService.NotifySessionAsync),
             () => sessions.UpdateLastSeenAsync(first),
             () => sessions.UpdateLastSeenAsync(second),
             sent => sent.EventName == SignalREvents.SessionLastSeenUpdated

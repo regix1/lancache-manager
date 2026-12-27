@@ -1891,7 +1891,7 @@ public abstract partial class PrefillDaemonServiceBase
             };
         }
 
-        await IsOwnedByMainAdminAsync(session);
+        await GetAudienceAsync(session);
         if (guestStart != null)
         {
             GuestGate.Check(guestStart);
@@ -2381,14 +2381,16 @@ public abstract partial class PrefillDaemonServiceBase
             return;
         }
 
-        var ownedByMainAdmin = await IsOwnedByMainAdminAsync(session);
+        SessionAudience sessionAudience = await GetAudienceAsync(session);
+        // An always-on container that is not the main administrator's is visible to every account holder.
+        SessionAudience? audience = session.IsPersistent && !sessionAudience.MainAdminOnly ? null : sessionAudience;
         await _activityRegistry.ReportAsync(
             ActivityDomains.PrefillSession, session.Id, ActivityAspects.Present, present,
-            mainAdminOnly: ownedByMainAdmin);
+            audience: audience);
         await _activityRegistry.ReportAsync(
             ActivityDomains.PrefillSession, session.Id, ActivityAspects.Downloading,
             present && session.Runs.Values.Any(run => run.TerminalCompletedFlag == 0),
-            mainAdminOnly: ownedByMainAdmin);
+            audience: audience);
 
         await ReportPlatformActivityAsync();
     }

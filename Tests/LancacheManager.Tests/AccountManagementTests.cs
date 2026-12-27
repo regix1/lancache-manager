@@ -45,14 +45,14 @@ public sealed class AccountManagementTests : IDisposable
     }
 
     /// <summary>
-    /// A user sees every ordinary account while the owner remains hidden.
+    /// A user sees only its own account; the owner, an administrator and another user are excluded.
     /// </summary>
     [Fact]
     public async Task AUserIsAnsweredTheAccountListWithoutTheAdministrators()
     {
         await using var database = await TestDatabase.CreateAsync();
         await SeedAccountAsync(database.Factory, "owner", SessionType.Admin, mainAdmin: true);
-        await SeedAccountAsync(database.Factory, "second-admin", SessionType.User);
+        await SeedAccountAsync(database.Factory, "second-admin", SessionType.Admin);
         var caller = await SeedAccountAsync(database.Factory, "reader", SessionType.User);
         await SeedAccountAsync(database.Factory, "other-reader", SessionType.User);
 
@@ -60,20 +60,19 @@ public sealed class AccountManagementTests : IDisposable
         var listed = AccountsOf(await controller.GetAccountsAsync());
 
         Assert.Equal(
-            new[] { "other-reader", "reader", "second-admin" },
+            new[] { "reader" },
             listed.Select(a => a.Username).OrderBy(name => name, StringComparer.Ordinal).ToArray());
     }
 
     /// <summary>
-    /// An ordinary account is answered every account except the owner. Seeing that
-    /// row is what used to let them name it on edit, disable, delete and the session list.
+    /// An administrator is answered every account but the owner's.
     /// </summary>
     [Fact]
     public async Task AnAdministratorIsAnsweredEveryAccountExceptTheOwner()
     {
         await using var database = await TestDatabase.CreateAsync();
         await SeedAccountAsync(database.Factory, "owner", SessionType.Admin, mainAdmin: true);
-        var caller = await SeedAccountAsync(database.Factory, "second-admin", SessionType.User);
+        var caller = await SeedAccountAsync(database.Factory, "second-admin", SessionType.Admin);
         await SeedAccountAsync(database.Factory, "reader", SessionType.User);
 
         var controller = await NewControllerAsync(database.Factory, caller);
@@ -165,9 +164,9 @@ public sealed class AccountManagementTests : IDisposable
     }
 
     /// <summary>
-    /// A user account reads another ordinary account but cannot edit, disable or delete it: each
-    /// change answers 403 with the own-account key and leaves the row as it was. Separate targets
-    /// keep one refusal from hiding another.
+    /// A user account cannot read, edit, disable or delete another ordinary account: each request
+    /// answers 404 with the not-found key and leaves the row as it was. Separate targets keep one
+    /// refusal from hiding another.
     /// </summary>
     [Fact]
     public async Task AUserCannotReachAnAdministratorAccountByItsId()
@@ -180,7 +179,9 @@ public sealed class AccountManagementTests : IDisposable
         var disabled = await SeedAccountAsync(database.Factory, "disable-admin", SessionType.User);
         var deleted = await SeedAccountAsync(database.Factory, "delete-admin", SessionType.User);
 
-        Assert.Equal(StatusCodes.Status200OK, StatusOf(await controller.GetAccountAsync(read.Id)));
+        ActionResult? readResult = (await controller.GetAccountAsync(read.Id)).Result;
+        Assert.Equal(StatusCodes.Status404NotFound, StatusOf(readResult));
+        Assert.Equal(AccountRefusalResponse.AccountNotFound, StageKeyOf(readResult));
 
         var refusals = new (string Verb, ActionResult? Result)[]
         {
@@ -195,9 +196,9 @@ public sealed class AccountManagementTests : IDisposable
         {
             var status = StatusOf(result);
             Assert.True(
-                status == StatusCodes.Status403Forbidden,
-                $"{verb} answered a user {status} for another account, not 403.");
-            Assert.Equal(AccountRefusalResponse.OwnAccountOnly, StageKeyOf(result));
+                status == StatusCodes.Status404NotFound,
+                $"{verb} answered a user {status} for another account, not 404.");
+            Assert.Equal(AccountRefusalResponse.AccountNotFound, StageKeyOf(result));
         }
 
         Assert.Equal("edit-admin", (await ReadAccountAsync(database, edited.Id)).Username);

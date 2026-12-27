@@ -53,6 +53,7 @@ import { useHeldValue } from '@hooks/useHeldValue';
 import { usePaginatedList } from '@hooks/usePaginatedList';
 import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
 import { useSignalR } from '@contexts/SignalRContext/useSignalR';
+import { useAuth } from '@contexts/useAuth';
 import {
   overlayPushedSessions,
   pushedSessionsSince,
@@ -819,9 +820,11 @@ const PrefillSessionsSection: React.FC<PrefillSessionsSectionProps> = ({
   onSuccess
 }) => {
   const { t } = useTranslation();
+  const { sessionType } = useAuth();
   const { mockMode } = useMockMode();
   const { on, off, isConnected } = useSignalR();
   const connectionLost = useConnectionLost();
+  const bansVisible = sessionType !== 'user';
 
   // Accordion states
   const [liveSessionsExpanded, setLiveSessionsExpanded] = useState(true);
@@ -837,7 +840,9 @@ const PrefillSessionsSection: React.FC<PrefillSessionsSectionProps> = ({
     setHistoryExpanded(!historyExpanded)
   );
   const [bansExpanded, setBansExpanded] = useState(true);
-  useAccordionGroupItem('prefill-banned-users', bansExpanded, () => setBansExpanded(!bansExpanded));
+  useAccordionGroupItem('prefill-banned-users', bansVisible && bansExpanded, () => {
+    if (bansVisible) setBansExpanded(!bansExpanded);
+  });
 
   // Persistent containers state (system-owned, read-only monitoring)
   const [persistentContainers, setPersistentContainers] = useState<PersistentPrefillContainerDto[]>(
@@ -1051,7 +1056,7 @@ const PrefillSessionsSection: React.FC<PrefillSessionsSectionProps> = ({
   // Load bans
   const loadBans = useCallback(async () => {
     const request = ++bansRequestRef.current;
-    if (mockMode) {
+    if (mockMode || sessionType === 'user') {
       setBans([]);
       setLoadingBans(false);
       return;
@@ -1070,7 +1075,7 @@ const PrefillSessionsSection: React.FC<PrefillSessionsSectionProps> = ({
     } finally {
       if (request === bansRequestRef.current) setLoadingBans(false);
     }
-  }, [mockMode]);
+  }, [mockMode, sessionType]);
 
   // Load persistent containers (system-owned; separate list from guest live sessions) together
   // with the schedules they run, so a row and its schedule count land in the same render.
@@ -1804,68 +1809,70 @@ const PrefillSessionsSection: React.FC<PrefillSessionsSectionProps> = ({
             )}
           </AccordionSection>
 
-          <AccordionSection
-            title={t('management.prefillSessions.bannedUsers.title')}
-            titleAccessory={bannedUsersHelpAccessory}
-            count={hasLoadedBans && activeBansCount > 0 ? activeBansCount : undefined}
-            icon={Ban}
-            isExpanded={bansExpanded}
-            onToggle={() => setBansExpanded(!bansExpanded)}
-            badge={
-              <SectionHeaderActions>
-                {bansError !== null && !bansExpanded && <SectionErrorChip />}
-                {/* h-10 matches the accordion's own chevron/badge-slot height (see Session
-                    History's EnhancedDropdown pair above) - Checkbox has no explicit height of
-                    its own, so without this it renders far shorter than the 40px chevron next
-                    to it in the same header row. */}
-                <div className="flex items-center h-10">
-                  <Checkbox
-                    label={t('management.prefillSessions.bannedUsers.showLifted')}
-                    checked={includeLifted}
-                    onChange={(e) => setIncludeLifted(e.target.checked)}
-                  />
-                </div>
-              </SectionHeaderActions>
-            }
-          >
-            {loadingBans && !hasVisibleBans && !bansError ? (
-              bansLoading
-            ) : !hasVisibleBans ? (
-              <HeldHeight loading={bansLoading}>
-                {bansErrorBlock || (
-                  <EmptyState
-                    icon={Shield}
-                    title={t('management.prefillSessions.bannedUsers.noBannedUsers')}
-                    subtitle={
-                      isAdmin && !mockMode
-                        ? t('management.prefillSessions.bannedUsers.noBannedUsersDesc')
-                        : undefined
-                    }
-                  />
-                )}
-              </HeldHeight>
-            ) : (
-              <>
-                {bansErrorBlock}
-                <div
-                  className={`mgmt-list divided-list ${loadingBans ? 'opacity-60 pointer-events-none' : ''}`}
-                >
-                  {visibleBans.map((ban) => (
-                    <BannedUserCard
-                      key={ban.id}
-                      ban={ban}
-                      isAdmin={isAdmin}
-                      onLiftBan={() => {
-                        setLiftBanError(null);
-                        setLiftBanConfirm(ban);
-                      }}
-                      isLifting={liftingBan === ban.id}
+          {bansVisible && (
+            <AccordionSection
+              title={t('management.prefillSessions.bannedUsers.title')}
+              titleAccessory={bannedUsersHelpAccessory}
+              count={hasLoadedBans && activeBansCount > 0 ? activeBansCount : undefined}
+              icon={Ban}
+              isExpanded={bansExpanded}
+              onToggle={() => setBansExpanded(!bansExpanded)}
+              badge={
+                <SectionHeaderActions>
+                  {bansError !== null && !bansExpanded && <SectionErrorChip />}
+                  {/* h-10 matches the accordion's own chevron/badge-slot height (see Session
+                      History's EnhancedDropdown pair above) - Checkbox has no explicit height of
+                      its own, so without this it renders far shorter than the 40px chevron next
+                      to it in the same header row. */}
+                  <div className="flex items-center h-10">
+                    <Checkbox
+                      label={t('management.prefillSessions.bannedUsers.showLifted')}
+                      checked={includeLifted}
+                      onChange={(e) => setIncludeLifted(e.target.checked)}
                     />
-                  ))}
-                </div>
-              </>
-            )}
-          </AccordionSection>
+                  </div>
+                </SectionHeaderActions>
+              }
+            >
+              {loadingBans && !hasVisibleBans && !bansError ? (
+                bansLoading
+              ) : !hasVisibleBans ? (
+                <HeldHeight loading={bansLoading}>
+                  {bansErrorBlock || (
+                    <EmptyState
+                      icon={Shield}
+                      title={t('management.prefillSessions.bannedUsers.noBannedUsers')}
+                      subtitle={
+                        isAdmin && !mockMode
+                          ? t('management.prefillSessions.bannedUsers.noBannedUsersDesc')
+                          : undefined
+                      }
+                    />
+                  )}
+                </HeldHeight>
+              ) : (
+                <>
+                  {bansErrorBlock}
+                  <div
+                    className={`mgmt-list divided-list ${loadingBans ? 'opacity-60 pointer-events-none' : ''}`}
+                  >
+                    {visibleBans.map((ban) => (
+                      <BannedUserCard
+                        key={ban.id}
+                        ban={ban}
+                        isAdmin={isAdmin}
+                        onLiftBan={() => {
+                          setLiftBanError(null);
+                          setLiftBanConfirm(ban);
+                        }}
+                        isLifting={liftingBan === ban.id}
+                      />
+                    ))}
+                  </div>
+                </>
+              )}
+            </AccordionSection>
+          )}
         </div>
       </div>
 

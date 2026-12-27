@@ -43,7 +43,7 @@ public sealed class XboxSavedLoginTests
         Assert.NotNull(persisted);
         Assert.Equal("CapturedPlayer", persisted!.AccountUsername);
         Assert.Contains(harness.Notifications.Invocations, invocation =>
-            invocation.Method == nameof(ISignalRNotificationService.NotifyAdminAsync)
+            invocation.Method == nameof(ISignalRNotificationService.NotifySessionAsync)
             && invocation.Args.Length > 0
             && (invocation.Args[0] as string) == SignalREvents.XboxDaemonSessionUpdated);
     }

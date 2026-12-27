@@ -103,9 +103,9 @@ public class OperationInfo
     [System.Text.Json.Serialization.JsonIgnore]
     public Guid? OwnerSessionId { get; init; }
 
-    /// <summary>True when only callers allowed to see the main admin's sessions may receive this run's pushes.</summary>
+    /// <summary>Whose browsers may see and hear about this run; null means every account holder may see it.</summary>
     [System.Text.Json.Serialization.JsonIgnore]
-    public bool MainAdminOnly { get; init; }
+    public SessionAudience? Audience { get; init; }
 
     /// <summary>True when the worker publishes its terminal after required reconciliation.</summary>
     [System.Text.Json.Serialization.JsonIgnore]

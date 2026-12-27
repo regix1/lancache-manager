@@ -27,7 +27,7 @@ public sealed class MainAdminSessionProtectionTests
     {
         await using var database = await TestDatabase.CreateAsync();
         var owner = await SeedAccountAsync(database.Factory, mainAdmin: true);
-        var administrator = await SeedAccountAsync(database.Factory, role: SessionType.User);
+        var administrator = await SeedAccountAsync(database.Factory, role: SessionType.Admin);
         var reader = await SeedAccountAsync(database.Factory, role: SessionType.User);
 
         var ownerSession = await SeedSessionAsync(database.Factory, owner);
@@ -36,22 +36,26 @@ public sealed class MainAdminSessionProtectionTests
         var guestSession = await SeedSessionAsync(database.Factory, account: null, sessionType: SessionType.Guest);
         var revokedOwnerSession = await SeedSessionAsync(database.Factory, owner, revoked: true);
 
-        foreach (var caller in new[] { readerSession, adminSession })
-        {
-            var listed = await ListSessionsAsync(database, caller);
-            var ids = listed.Sessions.Select(s => s.Id).ToArray();
-            var historyIds = listed.HistorySessions.Select(s => s.Id).ToArray();
+        var adminListed = await ListSessionsAsync(database, adminSession);
+        var adminIds = adminListed.Sessions.Select(s => s.Id).ToArray();
+        var adminHistoryIds = adminListed.HistorySessions.Select(s => s.Id).ToArray();
 
-            Assert.DoesNotContain(ownerSession.Id, ids);
-            Assert.DoesNotContain(revokedOwnerSession.Id, historyIds);
-            Assert.Contains(adminSession.Id, ids);
-            Assert.Contains(readerSession.Id, ids);
-            Assert.Contains(guestSession.Id, ids);
-            Assert.Equal(administrator.Username, listed.Sessions.Single(s => s.Id == adminSession.Id).Username);
-            Assert.Equal(reader.Username, listed.Sessions.Single(s => s.Id == readerSession.Id).Username);
-            Assert.DoesNotContain(listed.Sessions, session => session.Username == owner.Username);
-            Assert.DoesNotContain(listed.HistorySessions, session => session.Username == owner.Username);
-        }
+        Assert.DoesNotContain(ownerSession.Id, adminIds);
+        Assert.DoesNotContain(revokedOwnerSession.Id, adminHistoryIds);
+        Assert.Contains(adminSession.Id, adminIds);
+        Assert.Contains(readerSession.Id, adminIds);
+        Assert.Contains(guestSession.Id, adminIds);
+        Assert.Equal(administrator.Username, adminListed.Sessions.Single(s => s.Id == adminSession.Id).Username);
+        Assert.Equal(reader.Username, adminListed.Sessions.Single(s => s.Id == readerSession.Id).Username);
+        Assert.DoesNotContain(adminListed.Sessions, session => session.Username == owner.Username);
+        Assert.DoesNotContain(adminListed.HistorySessions, session => session.Username == owner.Username);
+
+        var readerListed = await ListSessionsAsync(database, readerSession);
+        var readerIds = readerListed.Sessions.Select(s => s.Id).ToArray();
+
+        Assert.Equal([readerSession.Id], readerIds);
+        Assert.Empty(readerListed.HistorySessions);
+        Assert.Equal(reader.Username, readerListed.Sessions.Single().Username);
     }
 
     [Fact]
@@ -141,7 +145,7 @@ public sealed class MainAdminSessionProtectionTests
     {
         await using var database = await TestDatabase.CreateAsync();
         var owner = await SeedAccountAsync(database.Factory, mainAdmin: true);
-        var administrator = await SeedAccountAsync(database.Factory, role: SessionType.User);
+        var administrator = await SeedAccountAsync(database.Factory, role: SessionType.Admin);
         var reader = await SeedAccountAsync(database.Factory, role: SessionType.User);
 
         var ownerSession = await SeedSessionAsync(database.Factory, owner);
@@ -156,16 +160,21 @@ public sealed class MainAdminSessionProtectionTests
         var prefillSessions = new PrefillSessionService(
             database.Factory, NullLogger<PrefillSessionService>.Instance);
 
+        var (adminListed, adminTotalCount) = await prefillSessions.GetSessionsAsync(adminSession);
+        var adminIds = adminListed.Select(s => s.SessionId).ToArray();
+
+        Assert.DoesNotContain("ownerdaemon00001", adminIds);
+        Assert.Contains("admindaemon00001", adminIds);
+        Assert.Contains("guestdaemon00001", adminIds);
+        Assert.Equal(2, adminTotalCount);
+
+        var (readerListed, readerTotalCount) = await prefillSessions.GetSessionsAsync(readerSession);
+
+        Assert.Empty(readerListed);
+        Assert.Equal(0, readerTotalCount);
+
         foreach (var caller in new[] { readerSession, adminSession })
         {
-            var (listed, totalCount) = await prefillSessions.GetSessionsAsync(caller);
-            var ids = listed.Select(s => s.SessionId).ToArray();
-
-            Assert.DoesNotContain("ownerdaemon00001", ids);
-            Assert.Contains("admindaemon00001", ids);
-            Assert.Contains("guestdaemon00001", ids);
-            Assert.Equal(2, totalCount);
-
             var controller = NewPrefillAdminController(database, caller);
 
             Assert.Equal(
@@ -296,7 +305,7 @@ public sealed class MainAdminSessionProtectionTests
     {
         await using var database = await TestDatabase.CreateAsync();
         var owner = await SeedAccountAsync(database.Factory, mainAdmin: true);
-        var administrator = await SeedAccountAsync(database.Factory, role: SessionType.User);
+        var administrator = await SeedAccountAsync(database.Factory, role: SessionType.Admin);
 
         var ownerSession = await SeedSessionAsync(database.Factory, owner);
         var adminSession = await SeedSessionAsync(database.Factory, administrator);
@@ -543,22 +552,28 @@ public sealed class MainAdminSessionProtectionTests
         return session;
     }
 
-    private static async Task SeedPrefillSessionAsync(
-        TestDbContextFactory factory,
+    internal static async Task SeedPrefillSessionAsync(
+        IDbContextFactory<AppDbContext> factory,
         UserSession createdBy,
-        string sessionId)
+        string sessionId,
+        bool isPersistent = false,
+        PrefillSessionStatus status = PrefillSessionStatus.Active,
+        string? accountUsername = null)
     {
         var now = DateTime.UtcNow;
 
-        await using var context = factory.CreateDbContext();
+        await using var context = await factory.CreateDbContextAsync();
         context.PrefillSessions.Add(new PrefillSession
         {
             SessionId = sessionId,
             CreatedBySessionId = createdBy.Id,
-            CreatedByAccountId = createdBy.AccountId,
+            CreatedByAccountId = isPersistent ? null : createdBy.AccountId,
             Platform = PrefillPlatform.Steam,
-            Status = PrefillSessionStatus.Active,
+            Status = status,
+            IsPersistent = isPersistent,
+            AccountUsername = accountUsername,
             CreatedAtUtc = now,
+            EndedAtUtc = status == PrefillSessionStatus.Active ? null : now,
             ExpiresAtUtc = now.AddHours(1)
         });
         await context.SaveChangesAsync();

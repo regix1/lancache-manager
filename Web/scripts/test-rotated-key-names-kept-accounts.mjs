@@ -24,6 +24,9 @@ test('the regenerate handler keeps the kept-accounts key from the rotation answe
     setShowRegenerateConfirm: setter('showRegenerateConfirm'),
     setRotatedKey: setter('rotatedKey'),
     setRotatedStageKey: setter('rotatedStageKey'),
+    holdAuth: () => () => undefined,
+    releaseRotationHoldRef: { current: null },
+    releaseRotationHold: () => undefined,
     fetch: async () => ({}),
     ApiService: {
       getFetchOptions: (options) => options,

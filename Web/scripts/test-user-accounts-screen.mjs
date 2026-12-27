@@ -251,7 +251,7 @@ const accountsServer = () => {
   const holdsName = (row, username) => row.username.toLowerCase() === username.toLowerCase();
   const taken = () => reply(409, { stageKey: 'errors.account.usernameTaken', error: TAKEN });
 
-  server.add = (username, password) => {
+  server.add = (username, password, extra = {}) => {
     const row = {
       id: `account-${rows.length + 1}`,
       username,
@@ -260,7 +260,8 @@ const accountsServer = () => {
       isMainAdmin: false,
       isDisabled: false,
       createdAtUtc: time(),
-      fingerprint: `mark-${++clock}`
+      fingerprint: `mark-${++clock}`,
+      ...extra
     };
     rows.push(row);
     return row;
@@ -333,6 +334,8 @@ const accountsServer = () => {
 const openAccountDialogs = (server) => {
   globalThis.fetch = server.fetch;
   const { hooks, draw, unmount } = hookStore();
+  const hub = new Map();
+  let fireReload = null;
   const useUserAccounts = make(
     `${USER_FOLDER}useUserAccounts.ts`,
     'useUserAccounts',
@@ -340,8 +343,14 @@ const openAccountDialogs = (server) => {
       ...hooks,
       useTranslation: () => ({ t: (key) => key }),
       useErrorHandler: () => ({ notifyError: () => undefined }),
-      useSignalR: () => ({ on: () => undefined, off: () => undefined, isConnected: true }),
-      useTimeoutCallback: () => () => undefined,
+      useSignalR: () => ({
+        on: (event, handler) => hub.set(event, handler),
+        off: (event) => hub.delete(event),
+        isConnected: true
+      }),
+      useTimeoutCallback: () => (fn) => {
+        fireReload = fn;
+      },
       useManagerLoading: make('src/hooks/useManagerLoading.ts', 'useManagerLoading', hooks),
       ApiService: {
         getFetchOptions: (options = {}) => options,
@@ -381,7 +390,7 @@ const openAccountDialogs = (server) => {
   let tree;
   const render = () => {
     tree = draw(() => {
-      const { saveAccount, changeOwnPassword, deleteAccount } = useUserAccounts();
+      const { accounts, saveAccount, changeOwnPassword, deleteAccount } = useUserAccounts();
       return AccountDialogs({
         editor,
         onEditorChange: (next) => {
@@ -392,6 +401,7 @@ const openAccountDialogs = (server) => {
         },
         confirmation: null,
         onConfirmationClose: () => undefined,
+        accounts,
         saveAccount,
         changeOwnPassword,
         deleteAccount
@@ -454,7 +464,18 @@ const openAccountDialogs = (server) => {
       await settle();
     },
     error: () =>
-      elementsIn(render(), {}).find((el) => el.props.role === 'alert')?.props.children ?? null
+      elementsIn(render(), {}).find((el) => el.props.role === 'alert')?.props.children ?? null,
+    title: () => ofType(render(), 'Modal')[0]?.props.title ?? null,
+    hasNameBox: () => nameBox() !== undefined,
+    passwordHints: () => passwordBoxes().map((el) => el.props.hint),
+    warningAlerts: () =>
+      ofType(render(), 'Alert')
+        .filter((el) => el.props.color === 'warning')
+        .map((el) => el.props.children),
+    emit: (event) => {
+      hub.get(event)?.();
+      fireReload?.();
+    }
   };
 };
 
@@ -514,6 +535,10 @@ const OWN_PASSWORD = `/api${PASSWORD_ROUTE}`;
 test('a new name and password on your own account are saved with the current password', async () => {
   await onOwnAccount(async ({ server, page, sent }) => {
     assert.deepEqual(page.passwordLabels(), ['currentPassword', 'newPassword']);
+    assert.deepEqual(page.passwordHints(), [
+      'user.accounts.form.currentPasswordHint',
+      'user.accounts.form.passwordHint'
+    ]);
     page.typeName('anna');
     page.typeCurrentPassword('alice-password');
     page.typePassword('new-password');
@@ -843,4 +868,85 @@ test('an account form opened later does not take the account of an earlier lost 
       assert.deepEqual(heldAccounts(server), ['alice/alice-password', 'bob/bob-password'], reason);
     });
   }
+});
+
+test('the main administrator changes their own password with no username box, no blank hint and no PUT', async () => {
+  await onAccountsPage(async ({ server, page }) => {
+    const owner = server.add('owner', 'owner-password', { isMainAdmin: true });
+    server.signedInAs = owner.id;
+    await page.open(server.listed(owner));
+
+    assert.equal(page.title(), 'user.panes.menu.changePassword');
+    assert.equal(
+      page.hasNameBox(),
+      false,
+      'the main administrator password dialog drew a username box'
+    );
+    assert.deepEqual(page.passwordLabels(), ['currentPassword', 'newPassword']);
+    assert.deepEqual(
+      page.passwordHints(),
+      [undefined, undefined],
+      'the main administrator password dialog still shows a password hint'
+    );
+    assert.equal(page.saveButton().disabled, true, 'Save is enabled with both boxes empty');
+    page.typeCurrentPassword('wrong-password');
+    assert.equal(page.saveButton().disabled, true, 'Save is enabled without a new password');
+    page.typePassword('next-password');
+    assert.equal(page.saveButton().disabled, false);
+
+    await page.save();
+    assert.equal(page.isOpen(), true, 'a wrong current password closed the dialog');
+    assert.equal(page.error(), WRONG_PASSWORD);
+    assert.deepEqual(
+      server.writes.map(([method, path]) => [method, path]),
+      [['POST', OWN_PASSWORD]],
+      'saving the main administrator password sent a PUT or more than one POST'
+    );
+
+    page.typeCurrentPassword('owner-password');
+    await page.save();
+    assert.equal(page.isOpen(), false, `the dialog shows ${page.error()}`);
+    assert.equal(owner.password, 'next-password');
+    assert.deepEqual(
+      server.writes.map(([method, path]) => [method, path]),
+      [
+        ['POST', OWN_PASSWORD],
+        ['POST', OWN_PASSWORD]
+      ]
+    );
+  });
+});
+
+test('an open account editor shows a warning when the account is disabled in the live list, keeping typed text and expectedFingerprint', async () => {
+  await onAccountsPage(async ({ server, page, alice }) => {
+    server.signedInAs = server.add('owner', 'owner-password', { isMainAdmin: true }).id;
+    const originalFingerprint = alice.fingerprint;
+    await page.open(server.listed(alice));
+    assert.deepEqual(page.warningAlerts(), []);
+
+    page.typeName('alicia');
+    alice.isDisabled = true;
+    page.emit('AccountsChanged');
+    await page.settle();
+
+    assert.deepEqual(page.warningAlerts(), ['user.accounts.form.disabledNotice']);
+    assert.equal(page.form().username, 'alicia', 'the live update erased typed text');
+
+    await page.save();
+    assert.equal(page.isOpen(), false, `the dialog shows ${page.error()}`);
+    assert.equal(alice.username, 'alicia');
+    assert.equal(server.writes[0][2].expectedFingerprint, originalFingerprint);
+  });
+});
+
+test('an account editor opened on an already-disabled account shows the disabled warning immediately', async () => {
+  await onAccountsPage(async ({ server, page, alice }) => {
+    server.signedInAs = server.add('owner', 'owner-password', { isMainAdmin: true }).id;
+    alice.isDisabled = true;
+    page.emit('AccountsChanged');
+    await page.settle();
+    await page.open(server.listed(alice));
+
+    assert.deepEqual(page.warningAlerts(), ['user.accounts.form.disabledNotice']);
+  });
 });

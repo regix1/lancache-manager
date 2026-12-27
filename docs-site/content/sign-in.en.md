@@ -138,7 +138,7 @@ Switching to another mode ends the sessions that the new mode refuses:
 | Password session of the primary administrator | Stays, because that account can always sign in with its password. |
 | Single sign-on session of the primary administrator | Stays while an owner subject is set. |
 | The session that saves the change | Stays signed in. |
-| A session created before version 1.10.7 | Stays, unless its account has no password and may no longer sign in. To end it, select it in the **Users** list and choose **Revoke**. |
+| A session created before version 1.10.7 | Ends when single sign-on becomes the only way in, and also when the account has no password and may no longer sign in. The primary administrator's session stays. To end it otherwise, select it in the **Users** list and choose **Revoke**. |
 
 - When the change needs a test sign-in, the sessions end once that test succeeds.
 - The mode does not have to change: taking a person off **Allowed subjects**, or removing the provider they sign in with, ends their single sign-on sessions too.

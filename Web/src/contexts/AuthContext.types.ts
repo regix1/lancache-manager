@@ -54,6 +54,11 @@ interface AuthContextType {
   logout: () => Promise<boolean>;
   /** Reads the status and returns it; null when no answer came or it named a session that ended. */
   refreshAuth: () => Promise<AuthStatusResponse | null>;
+  /**
+   * Holds the current signed-in context values while a wipe or key rotation runs or displays its
+   * final dialog. Call the returned function to release the hold. Does not hold `logout`.
+   */
+  holdAuth: () => () => void;
   prefillEnabled: boolean;
   steamPrefillEnabled: boolean;
   epicPrefillEnabled: boolean;

@@ -594,6 +594,9 @@ public sealed class DownloadHubCookieConnectionTests
         /// <summary>True when <paramref name="marker"/> is in what the polls so far have returned.</summary>
         public bool HasReceived(string marker) => _received.ToString().Contains(marker, StringComparison.Ordinal);
 
+        /// <summary>The hub frames received so far, in arrival order.</summary>
+        public string Received => _received.ToString();
+
         public async Task<bool> ClosedAsync()
         {
             using CancellationTokenSource deadline = new();

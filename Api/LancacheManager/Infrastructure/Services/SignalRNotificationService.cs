@@ -315,16 +315,26 @@ public class SignalRNotificationService : ISignalRNotificationService
     public Task NotifyAdminAsync(string eventName, object? data = null)
         => NotifyGroupAsync(DownloadHub.AdminGroup, eventName, data);
 
-    public Task NotifyAdminAsync(string eventName, object? body, bool mainAdminOnly)
-        => NotifyGroupAsync(mainAdminOnly ? DownloadHub.MainAdminGroup : DownloadHub.AdminGroup, eventName, body);
-
-    // Both sends start before the first await, as in SendToAudienceAsync.
+    // Every send starts before the first await, as in SendToAudienceAsync.
     public Task NotifySessionAsync(string eventName, object? body, SessionAudience audience)
     {
-        Task accountHolders = NotifyAdminAsync(eventName, body, audience.MainAdminOnly);
-        return audience.OwnGroup
-            ? Task.WhenAll(accountHolders, NotifyGroupAsync(DownloadHub.SessionGroup(audience.SessionId), eventName, body))
-            : accountHolders;
+        string adminGroup = audience.MainAdminOnly ? DownloadHub.MainAdminGroup : DownloadHub.AdminRoleGroup;
+        Task admins = NotifyGroupAsync(adminGroup, eventName, body);
+        if (audience.UserAccountId is null && !audience.OwnGroup)
+        {
+            return admins;
+        }
+
+        var sends = new List<Task>(3) { admins };
+        if (audience.UserAccountId is Guid accountId)
+        {
+            sends.Add(NotifyGroupAsync(DownloadHub.AccountGroup(accountId), eventName, body));
+        }
+        if (audience.OwnGroup)
+        {
+            sends.Add(NotifyGroupAsync(DownloadHub.SessionGroup(audience.SessionId), eventName, body));
+        }
+        return Task.WhenAll(sends);
     }
 
     public Task NotifyGuestAsync(string eventName, object? data = null)

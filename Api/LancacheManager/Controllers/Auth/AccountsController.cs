@@ -1,5 +1,6 @@
 using FluentValidation;
 using LancacheManager.Core.Interfaces;
+using LancacheManager.Core.Services;
 using LancacheManager.Hubs;
 using LancacheManager.Infrastructure.Data;
 using LancacheManager.Infrastructure.Filters;
@@ -24,10 +25,10 @@ namespace LancacheManager.Controllers;
 /// account row rather than against the claims on their cookie. The row is the current answer; a claim
 /// is a copy taken when the session was minted.
 ///
-/// Every account holder that is not the owner sees every ordinary account but does not see or reach
-/// the owner. This is enforced by the query every action loads its target through, so an account a
-/// caller cannot see is also an account they cannot name by id. A user-role account changes only its
-/// own row; edit, disable and delete of anyone else's answer 403.
+/// Every account holder that is not the owner is restricted by <see cref="MainAdminVisibility"/>:
+/// administrators see every account but the owner's, and user-role accounts see only their own.
+/// This is enforced by the query every action loads its target through, so an account a caller
+/// cannot see is also an account they cannot name by id, and edit, disable or delete of it answers 404.
 ///
 /// The account that owns the installation cannot be deleted, disabled or edited, by anybody
 /// including itself. The wipe action is the exception: only that account can run it, and it
@@ -55,6 +56,10 @@ public class AccountsController : ControllerBase
     // and save. Pushes, session revocations, and game-login clears stay outside this lock.
     internal static readonly SemaphoreSlim _accountWriteLock = new(1, 1);
 
+    // Below the browser's LONG_CHANGE_TIMEOUT_MS (120 s); a container removal already started does
+    // not stop at the token.
+    private static readonly TimeSpan _persistentLoginClearLimit = TimeSpan.FromSeconds(60);
+
     public AccountsController(
         IDbContextFactory<AppDbContext> dbContextFactory,
         IPasswordHasher<UserAccount> passwordHasher,
@@ -76,8 +81,8 @@ public class AccountsController : ControllerBase
     }
 
     /// <summary>
-    /// Lists the accounts the caller may see: every account for the owner, and every account except
-    /// the owner for any other account holder.
+    /// Lists the accounts the caller may see. The owner gets every account, an administrator gets
+    /// every account but the owner's, and a user gets only their own.
     /// </summary>
     [HttpGet]
     [ProducesResponseType(typeof(List<AccountResponse>), StatusCodes.Status200OK)]
@@ -290,11 +295,6 @@ public class AccountsController : ControllerBase
                 return MainAdminRefused();
             }
 
-            if (caller is { Role: SessionType.User } && account.Id != caller.Id)
-            {
-                return OtherAccountRefused();
-            }
-
             // Before anything reads the password, so the answer tells nothing about a guessed one.
             if (request.Password != null && account.Id == caller?.Id)
             {
@@ -430,11 +430,6 @@ public class AccountsController : ControllerBase
                 return SelfRefused();
             }
 
-            if (caller is { Role: SessionType.User })
-            {
-                return OtherAccountRefused();
-            }
-
             account.IsDisabled = request.Disabled;
             await context.SaveChangesAsync();
         }
@@ -493,11 +488,6 @@ public class AccountsController : ControllerBase
         if (account.Id == caller?.Id)
         {
             return SelfRefused();
-        }
-
-        if (caller is { Role: SessionType.User })
-        {
-            return OtherAccountRefused();
         }
 
         if (_accessService.IsAllowedByEnvironment(account.Id))
@@ -577,7 +567,9 @@ public class AccountsController : ControllerBase
     /// unauthenticated access runs: each removed row is recorded as
     /// <see cref="IdentityAuditEvent.AccountDeleted"/> in the delete's own save, the saved game logins
     /// go with the accounts, and every session is deleted rather than revoked one account at a time;
-    /// when that delete fails, the answer says the sessions were kept.
+    /// when that delete fails, the answer says the sessions were kept. After the accounts are deleted,
+    /// always-on prefill containers are signed out within <see cref="_persistentLoginClearLimit"/>; any
+    /// service not cleared in time is named in <see cref="AccountWipeResponse.FailedLoginServices"/>.
     /// The claim window is opened again so first-admin creation does not wait for a restart on a
     /// process that has already been up longer than the hour.
     /// </remarks>
@@ -607,7 +599,36 @@ public class AccountsController : ControllerBase
             return EnvironmentRefused();
         }
 
-        var wiped = await _accessService.DeleteEveryAccountAsync(caller.Id, session?.Id, HttpContext.RequestServices);
+        AccountWipeResult wiped = await _accessService.DeleteEveryAccountAsync(caller.Id, session?.Id, HttpContext.RequestServices);
+
+        var clearResults = new List<ClearPersistentLoginServiceResultDto>();
+        using var clearLimit = new CancellationTokenSource(_persistentLoginClearLimit);
+        try
+        {
+            await PrefillDaemonServiceBase.ClearAllPersistentLoginsAsync(
+                HttpContext.RequestServices, signedOut: null, clearResults, clearLimit.Token);
+        }
+        catch (OperationCanceledException) when (clearLimit.IsCancellationRequested)
+        {
+            _logger.LogWarning(
+                "Clearing always-on prefill logins did not finish within {Seconds} seconds after every account was deleted",
+                _persistentLoginClearLimit.TotalSeconds);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not clear always-on prefill logins after every account was deleted");
+        }
+
+        List<PrefillPlatform> failedLoginServices = Enum.GetValues<PrefillPlatform>()
+            .Where(platform => platform.RequiresLogin()
+                && !clearResults.Any(result => result.Service == platform && result.Success))
+            .ToList();
+        if (failedLoginServices.Count > 0)
+        {
+            _logger.LogWarning(
+                "Always-on prefill logins were not cleared for: {Services}",
+                string.Join(", ", failedLoginServices));
+        }
 
         _logger.LogWarning("Every account was deleted, including the one that owns the installation");
 
@@ -616,11 +637,16 @@ public class AccountsController : ControllerBase
             return Ok(new AccountWipeResponse
             {
                 Message = "Every account was deleted, but the signed-in sessions could not all be ended. Restart LANCache Manager to end them.",
-                StageKey = "management.auth.wipe.sessionsKept"
+                StageKey = "management.auth.wipe.sessionsKept",
+                FailedLoginServices = failedLoginServices
             });
         }
 
-        return Ok(new AccountWipeResponse { Message = "Accounts deleted" });
+        return Ok(new AccountWipeResponse
+        {
+            Message = "Accounts deleted",
+            FailedLoginServices = failedLoginServices
+        });
     }
 
     private static async Task<UserAccount?> LoadCallerAccountAsync(
@@ -727,20 +753,6 @@ public class AccountsController : ControllerBase
             {
                 StageKey = AccountRefusalResponse.OwnPassword,
                 Error = "Change your own password through POST /api/auth/password, which asks for the current one"
-            });
-    }
-
-    /// <summary>
-    /// Refuses a user-role account's edit, disable or delete of an account that is not its own.
-    /// </summary>
-    private ObjectResult OtherAccountRefused()
-    {
-        return StatusCode(
-            StatusCodes.Status403Forbidden,
-            new AccountRefusalResponse
-            {
-                StageKey = AccountRefusalResponse.OwnAccountOnly,
-                Error = "You can change only your own account"
             });
     }
 

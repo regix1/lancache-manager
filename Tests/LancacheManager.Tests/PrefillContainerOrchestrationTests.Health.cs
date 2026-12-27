@@ -16,7 +16,7 @@ public sealed partial class PrefillContainerOrchestrationTests
 
     private static List<DaemonSessionDto> UpdatedSessions(RecordingNotificationProxy recorder, string? sessionId = null)
         => recorder.Invocations.ToArray()
-            .Where(call => call.Method == nameof(ISignalRNotificationService.NotifyAdminAsync)
+            .Where(call => call.Method == nameof(ISignalRNotificationService.NotifySessionAsync)
                 && call.Args.Length >= 2
                 && Equals(call.Args[0], SignalREvents.DaemonSessionUpdated)
                 && call.Args[1] is DaemonSessionDto update
@@ -45,7 +45,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
         {
             if (targetMethod is null) return null;
-            if (targetMethod.Name == nameof(ISignalRNotificationService.NotifyAdminAsync)
+            if (targetMethod.Name == nameof(ISignalRNotificationService.NotifySessionAsync)
                 && args is { Length: >= 2 }
                 && Equals(args[0], SignalREvents.DaemonSessionUpdated)
                 && args[1] is DaemonSessionDto update)

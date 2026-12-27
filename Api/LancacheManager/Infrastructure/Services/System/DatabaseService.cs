@@ -566,13 +566,13 @@ public class DatabaseService
                     .Where(platform => platform.RequiresLogin())];
                 string[] prefillSignIns = [.. prefillPlatforms.Select(platform => platform.ToString())];
                 var signedOutPrefill = new List<PrefillPlatform>();
+                var persistentLoginResults = new List<ClearPersistentLoginServiceResultDto>();
                 try
                 {
-                    List<ClearPersistentLoginServiceResultDto> persistentLoginResults;
                     try
                     {
-                        persistentLoginResults = await PrefillDaemonServiceBase.ClearAllPersistentLoginsAsync(
-                            scope.ServiceProvider, signedOutPrefill, cancellationToken);
+                        await PrefillDaemonServiceBase.ClearAllPersistentLoginsAsync(
+                            scope.ServiceProvider, signedOutPrefill, persistentLoginResults, cancellationToken);
                     }
                     finally
                     {
@@ -842,7 +842,8 @@ public class DatabaseService
                                     clearedSessions.TryAdd(cleared.Id, new SessionAudience(
                                         cleared.Id,
                                         MainAdminOnly: cleared.AccountId is not null && cleared.AccountId == mainAdminId,
-                                        OwnGroup: cleared.SessionType == SessionType.Guest));
+                                        OwnGroup: cleared.SessionType == SessionType.Guest,
+                                        UserAccountId: cleared.SessionType == SessionType.User ? cleared.AccountId : null));
                                 }
                                 var userSessionsCount = deletedSessions.Count;
                                 _logger.LogInformation($"Cleared {userSessionsCount:N0} user sessions");
@@ -1573,12 +1574,18 @@ public class DatabaseService
             // deleted session's open windows lose their connection and their presence, as when every session is
             // cleared for a new API key. After the terminal report, because the window that started the reset
             // holds one of these sessions and would otherwise miss its ending. Each window hears only of the sessions
-            // it may see: a guest of its own, an account holder of all but the main administrator's.
+            // it may see: a guest of its own, each user-role account of its own, an account holder of all but the main administrator's.
             if (endedSessions is not null)
             {
                 _logger.LogInformation("Telling the open windows which sessions the reset ended");
                 await SendEndedAsync(DownloadHub.MainAdminGroup, endedSessions);
                 await SendEndedAsync(DownloadHub.OtherAdminGroup, endedSessions.Where(session => !session.MainAdminOnly));
+                foreach (IGrouping<Guid, SessionAudience> account in endedSessions
+                    .Where(session => session.UserAccountId is not null)
+                    .GroupBy(session => session.UserAccountId!.Value))
+                {
+                    await SendEndedAsync(DownloadHub.AccountGroup(account.Key), account);
+                }
                 foreach (SessionAudience guest in endedSessions.Where(session => session.OwnGroup))
                 {
                     await SendEndedAsync(DownloadHub.SessionGroup(guest.SessionId), [guest]);

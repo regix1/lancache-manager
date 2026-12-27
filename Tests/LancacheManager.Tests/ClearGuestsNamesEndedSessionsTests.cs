@@ -99,10 +99,11 @@ public sealed class ClearGuestsNamesEndedSessionsTests : IDisposable
                 .Select(call => (string)call.Args[0]!)
                 .Order());
         List<JsonElement> events = recorded.Invocations
-            .Where(call => call.Method == nameof(ISignalRNotificationService.NotifyAdminAsync)
-                && call.Args.Length > 1
-                && Equals(call.Args[0], SignalREvents.UserSessionsCleared))
-            .Select(call => JsonSerializer.SerializeToElement(call.Args[1], JsonSerializerOptions.Web))
+            .Where(call => call.Method == nameof(ISignalRNotificationService.NotifyGroupAsync)
+                && call.Args.Length > 2
+                && Equals(call.Args[0], DownloadHub.AdminRoleGroup)
+                && Equals(call.Args[1], SignalREvents.UserSessionsCleared))
+            .Select(call => JsonSerializer.SerializeToElement(call.Args[2], JsonSerializerOptions.Web))
             .ToList();
         var sent = Assert.Single(events);
         Assert.True(

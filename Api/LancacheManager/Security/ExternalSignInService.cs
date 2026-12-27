@@ -307,7 +307,8 @@ public sealed class ExternalSignInService
         {
             sessionId = session.Session.Id.ToString(),
             sessionType = session.Session.SessionType
-        }, new SessionAudience(session.Session.Id, account.IsMainAdmin, OwnGroup: false));
+        }, new SessionAudience(session.Session.Id, account.IsMainAdmin, OwnGroup: false,
+            UserAccountId: session.Session.SessionType == SessionType.User ? account.Id : null));
 
         return new ExternalSignInResult(
             account.Id,

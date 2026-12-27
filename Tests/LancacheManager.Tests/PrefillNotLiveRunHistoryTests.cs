@@ -32,7 +32,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         await StopEarlyAsync(daemon, session, run, gateway, removalFails);
 
         Assert.Contains(recorder.Invocations, invocation =>
-            invocation.Method == nameof(ISignalRNotificationService.NotifyAdminAsync)
+            invocation.Method == nameof(ISignalRNotificationService.NotifySessionAsync)
             && (string?)invocation.Args[0] == SignalREvents.PrefillHistoryUpdated
             && (string?)invocation.Args[1]?.GetType().GetProperty("sessionId")?.GetValue(invocation.Args[1]) == session.Id);
     }
@@ -52,7 +52,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         await StopEarlyAsync(daemon, session, run, gateway, removalFails);
 
         Assert.Contains(recorder.Invocations, invocation =>
-            invocation.Method == nameof(ISignalRNotificationService.NotifyAdminAsync)
+            invocation.Method == nameof(ISignalRNotificationService.NotifySessionAsync)
             && (string?)invocation.Args[0] == SignalREvents.PrefillStateChanged
             && (Guid?)invocation.Args[1]?.GetType().GetProperty("operationId")?.GetValue(invocation.Args[1]) == run.PrefillRunId
             && (string?)invocation.Args[1]?.GetType().GetProperty("state")?.GetValue(invocation.Args[1]) == "canceled");

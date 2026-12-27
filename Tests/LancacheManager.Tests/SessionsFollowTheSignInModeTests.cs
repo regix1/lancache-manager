@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using LancacheManager.Controllers;
 using LancacheManager.Core.Interfaces;
+using LancacheManager.Infrastructure.Data;
 using LancacheManager.Models;
 using LancacheManager.Security;
 using Microsoft.AspNetCore.Authentication;
@@ -20,8 +21,9 @@ namespace LancacheManager.Tests;
 /// save in the app, a start with a new <c>Security__SignInMode</c>, and the test sign-in that finishes a
 /// switch. Other accounts' password sessions end when single sign-on becomes the only way in, and single
 /// sign-on sessions end when it is turned off. The primary administrator keeps the sessions that account
-/// may always use, the session that saves the change stays signed in, and a session created before the
-/// sign-in method was recorded is kept when its account has a password.
+/// may always use, the session that saves the change stays signed in, and a session with no recorded
+/// sign-in method ends for an ordinary account on a switch to single sign-on only (or in a password
+/// mode when its account has no password that single sign-on still allows).
 /// </summary>
 // Ending sessions touches the process-wide shared session (SessionService._authDisabledAdminSession).
 [Collection(nameof(EndpointAuthorizationCollection))]
@@ -76,26 +78,64 @@ public sealed class SessionsFollowTheSignInModeTests
     }
 
     [Fact]
-    public async Task ASessionWithNoRecordedSignInMethod_IsKeptByEveryModeChangeAsync()
+    public async Task ASessionWithNoRecordedSignInMethod_EndsOnSingleSignOnOnlyAndKeepsTheOwnerAndSavingSessionAsync()
     {
-        var (installation, owner, member) = await InstallationAsync(AccountMode.ApiKeyPassword, OwnerSubject);
-        await using var _ = installation;
-        var saving = await PasswordSessionAsync(installation, owner);
-        var oldPassword = await PasswordSessionAsync(installation, member);
-        var oldExternal = await ExternalSessionAsync(installation, member);
-        await using (var context = await installation.Database.Factory.CreateDbContextAsync())
+        (SignInModeScene installation, UserAccount owner, UserAccount member) = await InstallationAsync(AccountMode.ApiKeyPassword, OwnerSubject);
+        await using SignInModeScene _ = installation;
+        Guid saving = await PasswordSessionAsync(installation, owner);
+        Guid ownerElsewhere = await PasswordSessionAsync(installation, owner);
+        Guid memberOldPassword = await PasswordSessionAsync(installation, member);
+        Guid memberOldExternal = await ExternalSessionAsync(installation, member);
+        await using (AppDbContext context = await installation.Database.Factory.CreateDbContextAsync())
         {
             await context.UserSessions
-                .Where(session => session.Id == oldPassword || session.Id == oldExternal)
+                .Where(session => session.Id == ownerElsewhere || session.Id == memberOldPassword || session.Id == memberOldExternal)
                 .ExecuteUpdateAsync(setters => setters.SetProperty(session => session.SignInMethod, (SignInMethod?)null));
         }
 
         await SaveAsync(installation, saving, AccountMode.Oidc);
-        await SaveAsync(installation, saving, AccountMode.ApiKeyPassword);
+
+        Assert.True(await RevokedAsync(installation, memberOldPassword), "a member's unrecorded password session outlived the switch to single sign-on only");
+        Assert.True(await RevokedAsync(installation, memberOldExternal), "a member's unrecorded single sign-on session outlived the switch to single sign-on only");
+        Assert.False(await RevokedAsync(installation, ownerElsewhere), "the owner's unrecorded session ended on the switch to single sign-on only");
+        Assert.False(await RevokedAsync(installation, saving), "the session that saved the change ended");
+
+        // Verify the same rule at startup.
+        Guid memberAtStart = await PasswordSessionAsync(installation, member);
+        Guid ownerAtStart = await PasswordSessionAsync(installation, owner);
+        await using (AppDbContext context = await installation.Database.Factory.CreateDbContextAsync())
+        {
+            await context.UserSessions
+                .Where(session => session.Id == memberAtStart || session.Id == ownerAtStart)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(session => session.SignInMethod, (SignInMethod?)null));
+        }
+
         await installation.StartAsync();
 
-        Assert.False(await RevokedAsync(installation, oldPassword), "a password session created before the sign-in method was recorded was ended");
-        Assert.False(await RevokedAsync(installation, oldExternal), "a single sign-on session created before the sign-in method was recorded was ended");
+        Assert.True(await RevokedAsync(installation, memberAtStart), "a member's unrecorded session outlived a start in single sign-on only");
+        Assert.False(await RevokedAsync(installation, ownerAtStart), "the owner's unrecorded session ended at a start in single sign-on only");
+    }
+
+    [Fact]
+    public async Task ASessionWithNoRecordedSignInMethod_ForAnAccountWithoutAPassword_EndsInAPasswordModeAsync()
+    {
+        (SignInModeScene installation, UserAccount owner, UserAccount member) = await InstallationAsync(AccountMode.ApiKeyPassword, OwnerSubject);
+        await using SignInModeScene _ = installation;
+        Guid saving = await PasswordSessionAsync(installation, owner);
+        Guid memberNoPassword = await PasswordSessionAsync(installation, member);
+        await using (AppDbContext context = await installation.Database.Factory.CreateDbContextAsync())
+        {
+            await context.UserAccounts
+                .Where(account => account.Id == member.Id)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(account => account.PasswordHash, string.Empty));
+            await context.UserSessions
+                .Where(session => session.Id == memberNoPassword)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(session => session.SignInMethod, (SignInMethod?)null));
+        }
+
+        await SaveAsync(installation, saving, AccountMode.Password);
+
+        Assert.True(await RevokedAsync(installation, memberNoPassword), "an unrecorded session of an account without a password that single sign-on no longer allows survived a password mode");
     }
 
     [Fact]

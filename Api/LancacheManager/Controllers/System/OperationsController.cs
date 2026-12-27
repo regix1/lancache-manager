@@ -1,9 +1,13 @@
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
-using LancacheManager.Models;
+using LancacheManager.Infrastructure.Data;
 using LancacheManager.Infrastructure.Services;
+using LancacheManager.Middleware;
+using LancacheManager.Models;
+using LancacheManager.Security;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
 
 namespace LancacheManager.Controllers;
 
@@ -45,10 +49,10 @@ public class OperationsController : ControllerBase
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Style", "IDE1006", Justification = "The existing public method name is retained for API compatibility.")]
     public async Task<ActionResult<OperationStatusResponse>> GetOperationStatus(Guid id, CancellationToken cancellationToken = default)
     {
-        var maySeeMainAdmin = MaySeeMainAdmin(await IntegrationLease.ResolveCallerAsync(HttpContext));
-        var active = _operationTracker.GetActiveOperations().Any(o => o.Id == id);
-        var op = _operationTracker.GetOperation(id);
-        if (op is { MainAdminOnly: true } && !maySeeMainAdmin)
+        (_, VisibleAccounts visible) = await ResolveVisibilityAsync(cancellationToken);
+        bool active = _operationTracker.GetActiveOperations().Any(o => o.Id == id);
+        OperationInfo? op = _operationTracker.GetOperation(id);
+        if (op is { Audience: { } audience } && !visible.Includes(audience))
         {
             return NotFound(ApiResponse.NotFound("Operation", id));
         }
@@ -77,9 +81,13 @@ public class OperationsController : ControllerBase
         }
         else
         {
+            if (_operationTracker.GetReapedAudience(id) is { } reapedAudience && !visible.Includes(reapedAudience))
+            {
+                return NotFound(ApiResponse.NotFound("Operation", id));
+            }
             response.Status = _operationTracker.GetReapedStatus(id);
         }
-        if (next != null && next.Id != id && (maySeeMainAdmin || !next.MainAdminOnly))
+        if (next != null && next.Id != id && (next.Audience is not { } nextAudience || visible.Includes(nextAudience)))
         {
             lock (next)
             {
@@ -103,9 +111,9 @@ public class OperationsController : ControllerBase
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Style", "IDE1006", Justification = "The existing public method name is retained for API compatibility.")]
     public async Task<ActionResult<List<WaitingOperationResponse>>> GetWaitingOperations(CancellationToken cancellationToken = default)
     {
-        var maySeeMainAdmin = MaySeeMainAdmin(await IntegrationLease.ResolveCallerAsync(HttpContext));
-        var waiting = _operationTracker.GetWaitingOperations()
-            .Where(op => maySeeMainAdmin || !op.MainAdminOnly)
+        (_, VisibleAccounts visible) = await ResolveVisibilityAsync(cancellationToken);
+        List<WaitingOperationResponse> waiting = _operationTracker.GetWaitingOperations()
+            .Where(op => op.Audience is not { } audience || visible.Includes(audience))
             .OrderBy(op => op.StartedAt)
             .Select(op => new WaitingOperationResponse
             {
@@ -138,7 +146,7 @@ public class OperationsController : ControllerBase
     [ProducesResponseType(typeof(OperationRunsSnapshot), StatusCodes.Status200OK)]
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Style", "IDE1006", Justification = "The existing public method name is retained for API compatibility.")]
     public async Task<ActionResult<OperationRunsSnapshot>> GetRuns(CancellationToken cancellationToken = default) =>
-        Ok(_operationTracker.GetRuns(includeMainAdminOnly: MaySeeMainAdmin(await IntegrationLease.ResolveCallerAsync(HttpContext))));
+        Ok(_operationTracker.GetRuns((await ResolveVisibilityAsync(cancellationToken)).Visible));
 
     /// <summary>
     /// Cancels a running operation.
@@ -160,9 +168,9 @@ public class OperationsController : ControllerBase
         // The caller is resolved before the lookup: a handoff recorded during that await would
         // otherwise leave this request holding the waiting record, already completed as promoted,
         // and answer "already finished" for a run the cancel actually reached.
-        var caller = await IntegrationLease.ResolveCallerAsync(HttpContext);
-        var operation = _operationTracker.GetOperation(id, followHandoff: true);
-        if (operation == null || (operation.MainAdminOnly && !MaySeeMainAdmin(caller)))
+        (IntegrationCaller caller, VisibleAccounts visible) = await ResolveVisibilityAsync();
+        OperationInfo? operation = _operationTracker.GetOperation(id, followHandoff: true);
+        if (operation == null || (operation.Audience is { } audience && !visible.Includes(audience)))
         {
             return NotFound(ApiResponse.NotFound("Operation", id));
         }
@@ -278,8 +286,8 @@ public class OperationsController : ControllerBase
     {
         try
         {
-            var caller = await IntegrationLease.ResolveCallerAsync(HttpContext);
-            var hidden = _operationTracker.GetOperation(id, followHandoff: true) is { MainAdminOnly: true } && !MaySeeMainAdmin(caller);
+            (IntegrationCaller caller, VisibleAccounts visible) = await ResolveVisibilityAsync();
+            bool hidden = _operationTracker.GetOperation(id, followHandoff: true) is { Audience: { } audience } && !visible.Includes(audience);
             if (hidden || !await _cancellationService.ForceKillAsync(id, caller))
             {
                 return NotFound(ApiResponse.Error("Operation not found or already completed"));
@@ -297,12 +305,22 @@ public class OperationsController : ControllerBase
         }
     }
 
-    // A run only the installation's owner may see (the owner's prefill sign-in carries the owner's session) is
-    // withheld from every other account holder, as its live updates are: to them it reads as not found. API-key and
-    // authentication-off callers have no account and see every run.
-    private static bool MaySeeMainAdmin(IntegrationCaller caller) => caller.AccountId is null || caller.OwnsInstallation;
+    // Runs carrying a session audience are filtered through VisibleAccounts so hidden runs read as not found.
+    // Callers with no account (API key or sign-in off) receive default visibility and see every run.
+    private async Task<(IntegrationCaller Caller, VisibleAccounts Visible)> ResolveVisibilityAsync(CancellationToken cancellationToken = default)
+    {
+        IntegrationCaller caller = await IntegrationLease.ResolveCallerAsync(HttpContext);
+        if (caller.AccountId is null)
+        {
+            return (caller, default);
+        }
+
+        IDbContextFactory<AppDbContext> dbContexts = HttpContext.RequestServices.GetRequiredService<IDbContextFactory<AppDbContext>>();
+        await using AppDbContext context = await dbContexts.CreateDbContextAsync(cancellationToken);
+        return (caller, await MainAdminVisibility.VisibleAccountsAsync(context, HttpContext.GetUserSession(), cancellationToken));
+    }
 
     private async Task<bool> HiddenFromCallerAsync(Guid id) =>
-        _operationTracker.GetOperation(id) is { MainAdminOnly: true }
-        && !MaySeeMainAdmin(await IntegrationLease.ResolveCallerAsync(HttpContext));
+        _operationTracker.GetOperation(id) is { Audience: { } audience }
+        && !(await ResolveVisibilityAsync()).Visible.Includes(audience);
 }

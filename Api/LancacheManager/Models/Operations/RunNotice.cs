@@ -34,10 +34,9 @@ public sealed class RunNotice(
     public ScheduleActor? Actor { get; internal set; } = actor;
     public bool RestoredOrigin { get; } = restoredOrigin;
     /// <summary>
-    /// True when the operation belongs to the installation owner and its live updates should only be
-    /// broadcast to the main-admin group instead of every account holder.
+    /// Whose browsers may see and hear about this run; null means every account holder may see it.
     /// </summary>
-    public bool MainAdminOnly { get; init; }
+    public SessionAudience? Audience { get; init; }
     /// <summary>
     /// The detection scan type a person asked for on the Games page. A detection run on this notice's behalf,
     /// including one the schedule holds for a download, runs exactly this type; null means the schedule's own.

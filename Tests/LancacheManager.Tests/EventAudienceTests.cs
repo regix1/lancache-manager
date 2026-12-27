@@ -64,24 +64,70 @@ public sealed class EventAudienceTests
         Assert.Equal(DownloadHub.AdminGroup, group);
     }
 
+    [Fact]
+    public async Task ASessionEventReachesOnlyTheGroupsItsAudienceNamesAsync()
+    {
+        Guid userAccountId = Guid.NewGuid();
+        Guid guestSessionId = Guid.NewGuid();
+
+        IReadOnlyList<(string Group, object? Body)> adminSends =
+            await SessionSendsOfAsync(new SessionAudience(Guid.NewGuid(), MainAdminOnly: false, OwnGroup: false));
+        Assert.Equal([DownloadHub.AdminRoleGroup], adminSends.Select(send => send.Group));
+
+        IReadOnlyList<(string Group, object? Body)> mainAdminSends =
+            await SessionSendsOfAsync(new SessionAudience(Guid.NewGuid(), MainAdminOnly: true, OwnGroup: false));
+        Assert.Equal([DownloadHub.MainAdminGroup], mainAdminSends.Select(send => send.Group));
+
+        IReadOnlyList<(string Group, object? Body)> userSends =
+            await SessionSendsOfAsync(new SessionAudience(Guid.NewGuid(), MainAdminOnly: false, OwnGroup: false, userAccountId));
+        Assert.Equal([DownloadHub.AdminRoleGroup, DownloadHub.AccountGroup(userAccountId)], userSends.Select(send => send.Group));
+
+        IReadOnlyList<(string Group, object? Body)> guestSends =
+            await SessionSendsOfAsync(new SessionAudience(guestSessionId, MainAdminOnly: false, OwnGroup: true));
+        Assert.Equal([DownloadHub.AdminRoleGroup, DownloadHub.SessionGroup(guestSessionId)], guestSends.Select(send => send.Group));
+    }
+
     // The group and the body of each send. A send to every connection counts as the group "get_All".
     private static async Task<IReadOnlyList<(string Group, object? Body)>> SendsOfAsync(string eventName, object body)
     {
         var sends = new List<(string Group, object? Body)>();
+        using ServiceProvider services = CreateServices();
+        SignalRNotificationService notifications = CreateNotifications(eventName, sends, services);
+
+        await notifications.NotifyAllAsync(eventName, body);
+        return sends;
+    }
+
+    private static async Task<IReadOnlyList<(string Group, object? Body)>> SessionSendsOfAsync(SessionAudience audience)
+    {
+        var sends = new List<(string Group, object? Body)>();
+        var body = new { sessionId = audience.SessionId.ToString() };
+        using ServiceProvider services = CreateServices();
+        SignalRNotificationService notifications = CreateNotifications(SignalREvents.UserPreferencesUpdated, sends, services);
+
+        await notifications.NotifySessionAsync(SignalREvents.UserPreferencesUpdated, body, audience);
+        Assert.All(sends, send => Assert.Same(body, send.Body));
+        return sends;
+    }
+
+    // The end of a reset empties the dashboard's cache before it is sent.
+    private static ServiceProvider CreateServices()
+        => new ServiceCollection()
+            .AddSingleton(DashboardBatchCacheContractTests.CreateProxy<IDashboardBatchService>((_, _) => null))
+            .BuildServiceProvider();
+
+    private static SignalRNotificationService CreateNotifications(
+        string eventName,
+        List<(string Group, object? Body)> sends,
+        ServiceProvider services)
+    {
         IHubContext<DownloadHub> hub = CacheDashboardRefreshTests.HubSending((target, sentName, sentBody) =>
         {
             Assert.Equal(eventName, sentName);
             sends.Add((target.Names.Count == 0 ? target.Member : string.Join(",", target.Names), sentBody));
             return Task.CompletedTask;
         });
-        // The end of a reset empties the dashboard's cache before it is sent.
-        using ServiceProvider services = new ServiceCollection()
-            .AddSingleton(DashboardBatchCacheContractTests.CreateProxy<IDashboardBatchService>((_, _) => null))
-            .BuildServiceProvider();
-        var notifications = new SignalRNotificationService(
+        return new SignalRNotificationService(
             hub, null!, null!, null!, null!, null!, NullLogger<SignalRNotificationService>.Instance, services);
-
-        await notifications.NotifyAllAsync(eventName, body);
-        return sends;
     }
 }

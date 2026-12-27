@@ -52,6 +52,41 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
     height: auto;
   }
+
+  /* With three filters (role "user"), use three equal columns on phones >= 390 px and tighten
+     side padding so three-digit counts still fit inside 105 px cells. */
+  .split-view .split-view-tools .segmented-control-container:has(> :nth-child(3):last-child) {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .split-view
+    .split-view-tools
+    .segmented-control-container:has(> :nth-child(3):last-child)
+    > .segmented-control-button {
+    padding-inline: 0.125rem;
+  }
+}
+
+/* Below 20rem container (~386 px viewport), three equal thirds drop below the 97 px width needed
+   for English three-digit labels, so "Signed in" spans the top row above the other two. */
+@container (max-width: 19.99rem) {
+  .split-view .split-view-tools .segmented-control-container:has(> :nth-child(3):last-child) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .split-view
+    .split-view-tools
+    .segmented-control-container:has(> :nth-child(3):last-child)
+    > :first-child {
+    grid-column: 1 / -1;
+  }
+
+  .split-view
+    .split-view-tools
+    .segmented-control-container:has(> :nth-child(3):last-child)
+    > .segmented-control-button {
+    padding-inline: 0.75rem;
+  }
 }
 
 /* Painted above the pane below it, which is a positioned scroll root, so the back button's 44px

@@ -30,8 +30,8 @@ Sign in, sessions, API keys, and per-user settings.
 
 Access: requires a signed-in session
 
-Lists the accounts the caller may see: every account for the owner, and every account except
-the owner for any other account holder.
+Lists the accounts the caller may see: every account for the owner, and only their own account
+for any other account holder.
 
 Response 200 (inline object): (no fields)
 
@@ -161,8 +161,8 @@ Response 200 (`AuthStatusResponse`): `isAuthenticated?: boolean`, `authenticatio
 
 Access: requires a signed-in session
 
-Lists sessions the caller may see. The owner's sessions are withheld from every other
-account holder.
+Lists sessions the caller may see: every session for the owner, and only their own sessions
+for any other account holder.
 
 Parameters: `page`? (query): integer, `pageSize`? (query): integer
 Response 200 (`SessionListResponse`): `sessions?: SessionRecord[]`, `count?: integer`, `adminCount?: integer`, `userCount?: integer`, `guestCount?: integer`, `pagination: SessionListPage`, `historySessions?: SessionRecord[]`
@@ -276,7 +276,8 @@ Body (`CreateAccountRequest`): `username?: string`, `password?: string`
 
 Access: requires a signed-in session
 
-Deletes every account, including the one that owns the installation, and ends every session.
+Deletes every account, including the one that owns the installation, ends every session, and
+clears the game logins in the persistent prefill containers.
 
 Response 200 (`MessageResponse`): `success?: boolean`, `message?: string`
 
@@ -1875,8 +1876,7 @@ Response 200 (inline object): (no fields)
 
 Access: requires a signed-in session
 
-Gets all active bans, less the acting session id on any ban an account the caller may not see
-placed.
+Gets all active bans for the owner. Returns an empty list for the role "user".
 
 Parameters: `includeLifted`? (query): boolean
 Response 200 (inline object): (no fields)

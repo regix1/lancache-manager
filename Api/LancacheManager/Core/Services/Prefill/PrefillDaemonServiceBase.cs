@@ -3,6 +3,7 @@ using System.Text.Json;
 using LancacheManager.Models;
 using LancacheManager.Core.Services.SteamPrefill;
 using LancacheManager.Core.Interfaces;
+using LancacheManager.Hubs;
 using LancacheManager.Middleware;
 using Microsoft.Extensions.Options;
 
@@ -433,33 +434,45 @@ public abstract partial class PrefillDaemonServiceBase : IHostedService, IDispos
         return new DaemonCommandException();
     }
 
-    protected async Task<bool> IsOwnedByMainAdminAsync(DaemonSession session)
+    protected async Task<SessionAudience> GetAudienceAsync(DaemonSession session)
     {
-        if (session.OwnedByMainAdmin is { } cached)
+        if (session.Audience is { } cached)
         {
             return cached;
         }
 
         try
         {
-            var owned = await _sessionService.IsAuthSessionOwnedByMainAdminAsync(session.UserId);
-            session.OwnedByMainAdmin = owned;
-            return owned;
+            SessionAudience audience = await _sessionService.GetAudienceAsync(session.UserId);
+            session.Audience = audience;
+            return audience;
         }
         catch (Exception ex)
         {
             // Fail closed on a database read failure so teardown never aborts and an owner session
-            // is never broadcast to other account holders; leave OwnedByMainAdmin unset so a later
-            // healthy lookup can still cache the real owner.
-            _logger.LogWarning(ex, "Could not resolve main-admin ownership for prefill session {SessionId}; restricting update to main admin", session.Id);
-            return true;
+            // is never broadcast to other account holders; leave Audience unset so a later
+            // healthy lookup can still cache the real audience.
+            _logger.LogWarning(ex, "Could not resolve audience for prefill session {SessionId}; restricting update to main admin", session.Id);
+            return new SessionAudience(session.UserId, MainAdminOnly: true, OwnGroup: false);
         }
     }
 
     protected async Task NotifySessionAdminsAsync(DaemonSession session, string eventName, object? body = null)
     {
-        var ownedByMainAdmin = await IsOwnedByMainAdminAsync(session);
-        await _notifications.NotifyAdminAsync(eventName, body, ownedByMainAdmin);
+        SessionAudience audience = await GetAudienceAsync(session);
+        await NotifySessionAdminsAsync(audience, session.IsPersistent, eventName, body);
+    }
+
+    protected Task NotifySessionAdminsAsync(SessionAudience audience, bool isPersistent, string eventName, object? body = null)
+    {
+        Task viewers = _notifications.NotifySessionAsync(eventName, body, audience with { OwnGroup = false });
+        if (!isPersistent || audience.MainAdminOnly)
+        {
+            return viewers;
+        }
+
+        object? userBody = body is DaemonSessionDto dto ? dto.WithoutAccount() : body;
+        return Task.WhenAll(viewers, _notifications.NotifyGroupAsync(DownloadHub.UserRoleGroup, eventName, userBody));
     }
 
     /// <summary>
@@ -470,11 +483,11 @@ public abstract partial class PrefillDaemonServiceBase : IHostedService, IDispos
     /// </summary>
     protected async Task NotifyHubAsync(DaemonSession session, string eventName, object body)
     {
-        var ownedByMainAdmin = await IsOwnedByMainAdminAsync(session);
+        SessionAudience audience = await GetAudienceAsync(session);
         if (eventName != EventSessionUpdated)
         {
             await BroadcastToSubscribersAsync(session, eventName, body);
-            await _notifications.NotifyAdminAsync(eventName, body, ownedByMainAdmin);
+            await NotifySessionAdminsAsync(audience, session.IsPersistent, eventName, body);
             return;
         }
         await session.SessionUpdateSend.WaitAsync();
@@ -487,7 +500,7 @@ public abstract partial class PrefillDaemonServiceBase : IHostedService, IDispos
                 recoveringChanges = session.RecoveringChanges;
             }
             await BroadcastToSubscribersAsync(session, eventName, body);
-            await _notifications.NotifyAdminAsync(eventName, body, ownedByMainAdmin);
+            await NotifySessionAdminsAsync(audience, session.IsPersistent, eventName, body);
             // The recovery pass sends only what differs from the last session update the pages received, from
             // whichever path sent it. A change written while this update was on its way, even one changed back,
             // may be what a page that opened meanwhile read, so the update is not recorded and the next pass sends.

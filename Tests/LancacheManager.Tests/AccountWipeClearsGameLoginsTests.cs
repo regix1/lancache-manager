@@ -1,7 +1,15 @@
+using System.Net;
+using Docker.DotNet;
 using LancacheManager.Controllers;
+using LancacheManager.Core.Interfaces;
+using LancacheManager.Core.Services;
+using LancacheManager.Core.Services.SteamPrefill;
+using LancacheManager.Infrastructure.Data;
+using LancacheManager.Infrastructure.Services.ScheduledPrefill;
 using LancacheManager.Models;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
 
 namespace LancacheManager.Tests;
 
@@ -91,5 +99,264 @@ public sealed class AccountWipeClearsGameLoginsTests
         if (xbox.OwnerAccountId is { } xboxOwner && deleted.Contains(xboxOwner) && xbox.RefreshToken is not null)
             wrong.Add("the active Xbox login still signs prefill in as the deleted owner");
         Assert.True(wrong.Count == 0, $"after {deletion} deleted every account: " + string.Join("; ", wrong));
+    }
+
+    [Fact]
+    public async Task WipingAccounts_ClearsSignedInAlwaysOnContainersAfterDeletingAccountsAsync()
+    {
+        await using SignInModeScene installation = await SignInModeScene.SignedInInstallationAsync();
+        UserAccount owner = SignInModeScene.Account(Guid.NewGuid(), "owner", SessionType.Admin, mainAdmin: true);
+        UserAccount member = SignInModeScene.Account(Guid.NewGuid(), "member", SessionType.User, mainAdmin: false);
+        await installation.SeedAsync(owner, member);
+        UserSession ownerSession = (await installation.Sessions.CreateAccountSessionAsync(new DefaultHttpContext(), owner)).Session;
+
+        using PrefillContainerOrchestrationTests orchestration = new();
+        using DaemonSet daemons = CreateSignedInDaemons(installation.Database.Factory, orchestration);
+
+        AccountsController controller = installation.Controller<AccountsController>(ownerSession);
+        controller.ControllerContext.HttpContext.RequestServices = daemons.WrapServices(installation.App);
+
+        ActionResult<MessageResponse> result = await controller.WipeAccountsAsync();
+        AccountWipeResponse response = Assert.IsType<AccountWipeResponse>(Assert.IsType<OkObjectResult>(result.Result).Value);
+
+        Assert.Empty(response.FailedLoginServices);
+        Assert.Empty((await installation.LeftoverAccountsAsync()).Usernames);
+        Assert.Equal(1, daemons.LogoutCount(PrefillPlatform.Steam));
+        Assert.Equal(1, daemons.LogoutCount(PrefillPlatform.Epic));
+        Assert.Equal(1, daemons.LogoutCount(PrefillPlatform.Xbox));
+    }
+
+    [Fact]
+    public async Task WipingAccounts_WhenAccountDeleteThrows_ClearsNoContainerAsync()
+    {
+        await using SignInModeScene installation = await SignInModeScene.SignedInInstallationAsync();
+        UserAccount owner = SignInModeScene.Account(Guid.NewGuid(), "owner", SessionType.Admin, mainAdmin: true);
+        UserAccount member = SignInModeScene.Account(Guid.NewGuid(), "member", SessionType.User, mainAdmin: false);
+        await installation.SeedAsync(owner, member);
+        UserSession ownerSession = (await installation.Sessions.CreateAccountSessionAsync(new DefaultHttpContext(), owner)).Session;
+
+        using PrefillContainerOrchestrationTests orchestration = new();
+        using DaemonSet daemons = CreateSignedInDaemons(installation.Database.Factory, orchestration);
+
+        AccountsController controller = installation.Controller<AccountsController>(ownerSession);
+        controller.ControllerContext.HttpContext.RequestServices = daemons.WrapServices(installation.App);
+
+        await TestDatabase.RefuseDeletesAsync(installation.Database.Factory, "UserAccounts");
+        try
+        {
+            await Assert.ThrowsAnyAsync<Exception>(() => controller.WipeAccountsAsync());
+        }
+        finally
+        {
+            await using AppDbContext context = await installation.Database.Factory.CreateDbContextAsync();
+            await context.Database.ExecuteSqlRawAsync("""
+                DROP TRIGGER IF EXISTS refuse_row_delete ON "UserAccounts";
+                DROP FUNCTION IF EXISTS refuse_row_delete();
+                """);
+        }
+
+        Assert.Equal(2, (await installation.LeftoverAccountsAsync()).Usernames.Count);
+        Assert.Equal(0, daemons.LogoutCount(PrefillPlatform.Steam));
+        Assert.Equal(0, daemons.LogoutCount(PrefillPlatform.Epic));
+        Assert.Equal(0, daemons.LogoutCount(PrefillPlatform.Xbox));
+        Assert.Equal(0, daemons.DestructiveCallCount);
+    }
+
+    [Fact]
+    public async Task WipingAccounts_WhenOneServiceClearFails_DeletesAccountsAndNamesOnlyThatServiceAsync()
+    {
+        await using SignInModeScene installation = await SignInModeScene.SignedInInstallationAsync();
+        UserAccount owner = SignInModeScene.Account(Guid.NewGuid(), "owner", SessionType.Admin, mainAdmin: true);
+        await installation.SeedAsync(owner);
+        UserSession ownerSession = (await installation.Sessions.CreateAccountSessionAsync(new DefaultHttpContext(), owner)).Session;
+
+        using PrefillContainerOrchestrationTests orchestration = new();
+        using DaemonSet daemons = CreateSignedInDaemons(
+            installation.Database.Factory,
+            orchestration,
+            epicLogout: _ => Task.FromResult(false));
+        daemons.Gateway(PrefillPlatform.Epic).FailNextRemoveContainer(new IOException("simulated remove failure"));
+        daemons.Gateway(PrefillPlatform.Epic).FailNextRemoveVolume(new DockerApiException(HttpStatusCode.Conflict, "volume in use"));
+
+        AccountsController controller = installation.Controller<AccountsController>(ownerSession);
+        controller.ControllerContext.HttpContext.RequestServices = daemons.WrapServices(installation.App);
+
+        ActionResult<MessageResponse> result = await controller.WipeAccountsAsync();
+        AccountWipeResponse response = Assert.IsType<AccountWipeResponse>(Assert.IsType<OkObjectResult>(result.Result).Value);
+
+        Assert.Empty((await installation.LeftoverAccountsAsync()).Usernames);
+        Assert.Equal([PrefillPlatform.Epic], response.FailedLoginServices);
+        Assert.Equal(1, daemons.LogoutCount(PrefillPlatform.Steam));
+        Assert.Equal(1, daemons.LogoutCount(PrefillPlatform.Xbox));
+    }
+
+    [Fact]
+    public async Task WipingAccounts_WhenClearThrows_DeletesAccountsAndNamesAllServicesAsync()
+    {
+        await using SignInModeScene installation = await SignInModeScene.SignedInInstallationAsync();
+        UserAccount owner = SignInModeScene.Account(Guid.NewGuid(), "owner", SessionType.Admin, mainAdmin: true);
+        await installation.SeedAsync(owner);
+        UserSession ownerSession = (await installation.Sessions.CreateAccountSessionAsync(new DefaultHttpContext(), owner)).Session;
+
+        AccountsController controller = installation.Controller<AccountsController>(ownerSession);
+        controller.ControllerContext.HttpContext.RequestServices = new WipeServices(
+            installation.App,
+            serviceType => serviceType == typeof(SteamDaemonService)
+                ? throw new InvalidOperationException("simulated service resolution failure")
+                : null);
+
+        ActionResult<MessageResponse> result = await controller.WipeAccountsAsync();
+        AccountWipeResponse response = Assert.IsType<AccountWipeResponse>(Assert.IsType<OkObjectResult>(result.Result).Value);
+
+        Assert.Empty((await installation.LeftoverAccountsAsync()).Usernames);
+        Assert.Equal([PrefillPlatform.Steam, PrefillPlatform.Epic, PrefillPlatform.Xbox], response.FailedLoginServices);
+    }
+
+    [Fact]
+    public async Task WipingAccounts_WhenClearNeverEndsAfterOneService_DeletesAccountsAndNamesRemainingServicesAsync()
+    {
+        await using SignInModeScene installation = await SignInModeScene.SignedInInstallationAsync();
+        UserAccount owner = SignInModeScene.Account(Guid.NewGuid(), "owner", SessionType.Admin, mainAdmin: true);
+        await installation.SeedAsync(owner);
+        UserSession ownerSession = (await installation.Sessions.CreateAccountSessionAsync(new DefaultHttpContext(), owner)).Session;
+
+        using PrefillContainerOrchestrationTests orchestration = new();
+        using DaemonSet daemons = CreateSignedInDaemons(
+            installation.Database.Factory,
+            orchestration,
+            epicLogout: async cancellationToken =>
+            {
+                await Task.Delay(Timeout.Infinite, cancellationToken);
+                return true;
+            });
+
+        AccountsController controller = installation.Controller<AccountsController>(ownerSession);
+        controller.ControllerContext.HttpContext.RequestServices = daemons.WrapServices(installation.App);
+
+        ActionResult<MessageResponse> result = await controller.WipeAccountsAsync();
+        AccountWipeResponse response = Assert.IsType<AccountWipeResponse>(Assert.IsType<OkObjectResult>(result.Result).Value);
+
+        Assert.Empty((await installation.LeftoverAccountsAsync()).Usernames);
+        Assert.Equal([PrefillPlatform.Epic, PrefillPlatform.Xbox], response.FailedLoginServices);
+        Assert.Equal(1, daemons.LogoutCount(PrefillPlatform.Steam));
+        Assert.Equal(0, daemons.LogoutCount(PrefillPlatform.Xbox));
+    }
+
+    [Fact]
+    public async Task DeletingOneAccountAndSwitchingSignInOff_ClearNoAlwaysOnContainerAsync()
+    {
+        await using SignInModeScene installation = await SignInModeScene.SignedInInstallationAsync();
+        UserAccount owner = SignInModeScene.Account(Guid.NewGuid(), "owner", SessionType.Admin, mainAdmin: true);
+        UserAccount member = SignInModeScene.Account(Guid.NewGuid(), "member", SessionType.User, mainAdmin: false);
+        await installation.SeedAsync(owner, member);
+        UserSession ownerSession = (await installation.Sessions.CreateAccountSessionAsync(new DefaultHttpContext(), owner)).Session;
+
+        using PrefillContainerOrchestrationTests orchestration = new();
+        using DaemonSet daemons = CreateSignedInDaemons(installation.Database.Factory, orchestration);
+        IServiceProvider services = daemons.WrapServices(installation.App);
+
+        AccountsController accountsController = installation.Controller<AccountsController>(ownerSession);
+        accountsController.ControllerContext.HttpContext.RequestServices = services;
+        ActionResult<MessageResponse> deleted = await accountsController.DeleteAccountAsync(member.Id);
+        Assert.IsType<OkObjectResult>(deleted.Result);
+
+        AccessController accessController = installation.Controller<AccessController>(ownerSession);
+        accessController.ControllerContext.HttpContext.RequestServices = services;
+        ActionResult<AccessSetupResponse> switched = await accessController.SetUpAsync(installation.UnauthenticatedSwitchRequest(1));
+        Assert.IsType<OkObjectResult>(switched.Result);
+
+        Assert.Equal(0, daemons.LogoutCount(PrefillPlatform.Steam));
+        Assert.Equal(0, daemons.LogoutCount(PrefillPlatform.Epic));
+        Assert.Equal(0, daemons.LogoutCount(PrefillPlatform.Xbox));
+        Assert.Equal(0, daemons.DestructiveCallCount);
+    }
+
+    private static DaemonSet CreateSignedInDaemons(
+        IDbContextFactory<AppDbContext> database,
+        PrefillContainerOrchestrationTests orchestration,
+        Func<CancellationToken, Task<bool>>? epicLogout = null)
+    {
+        var sessionService = new PrefillSessionService(database, Microsoft.Extensions.Logging.Abstractions.NullLogger<PrefillSessionService>.Instance);
+        ScheduledPrefillConfigDto config = PrefillContainerOrchestrationTests.Config(PersistenceMode.FullPersistence, steamEnabled: true);
+        var entries = new Dictionary<PrefillPlatform, (PrefillDaemonServiceBase Daemon, RecordingContainerGateway Gateway, FakeReconnectDaemonClient Client)>();
+
+        foreach (PrefillPlatform platform in new[] { PrefillPlatform.Steam, PrefillPlatform.Epic, PrefillPlatform.Xbox })
+        {
+            var gateway = new RecordingContainerGateway();
+            var client = new FakeReconnectDaemonClient
+            {
+                StatusHandler = _ => Task.FromResult<DaemonStatus?>(new DaemonStatus { Status = "not-logged-in" }),
+                LogoutHandler = platform == PrefillPlatform.Epic && epicLogout is not null
+                    ? epicLogout
+                    : _ => Task.FromResult(true)
+            };
+            PrefillDaemonServiceBase daemon = PrefillContainerOrchestrationTests.BuildDaemon(
+                platform,
+                orchestration.MakeDeps(database, sessionService, config),
+                gateway,
+                client);
+            string containerId = $"{platform.ToString().ToLowerInvariant()}-container";
+            gateway.AddContainer(new FakeContainer { Id = containerId, Name = containerId, Running = true });
+            var session = new DaemonSession
+            {
+                Id = $"{platform.ToString().ToLowerInvariant()}-{Guid.NewGuid():N}"[..16],
+                UserId = ScheduledPrefillConstants.DeriveSystemUserId(),
+                Status = DaemonSessionStatus.Active,
+                IsPersistent = true,
+                AuthState = DaemonAuthState.Authenticated,
+                ContainerId = containerId,
+                ContainerName = containerId,
+                CreatedAt = DateTime.UtcNow,
+                ExpiresAt = DateTime.UtcNow.AddDays(30),
+                Client = client
+            };
+            PrefillContainerOrchestrationTests.SessionsOf(daemon)[session.Id] = session;
+            entries[platform] = (daemon, gateway, client);
+        }
+
+        return new DaemonSet(entries);
+    }
+
+    private sealed class DaemonSet : IDisposable
+    {
+        private readonly Dictionary<PrefillPlatform, (PrefillDaemonServiceBase Daemon, RecordingContainerGateway Gateway, FakeReconnectDaemonClient Client)> _entries;
+
+        public DaemonSet(Dictionary<PrefillPlatform, (PrefillDaemonServiceBase Daemon, RecordingContainerGateway Gateway, FakeReconnectDaemonClient Client)> entries)
+            => _entries = entries;
+
+        public int LogoutCount(PrefillPlatform platform) => _entries[platform].Client.LogoutCount;
+        public RecordingContainerGateway Gateway(PrefillPlatform platform) => _entries[platform].Gateway;
+        public int DestructiveCallCount => _entries.Values.Sum(entry => entry.Gateway.DestructiveCallCount);
+
+        public WipeServices WrapServices(IServiceProvider inner) => new WipeServices(inner, serviceType =>
+        {
+            if (serviceType == typeof(SteamDaemonService)) return _entries[PrefillPlatform.Steam].Daemon;
+            if (serviceType == typeof(EpicPrefillDaemonService)) return _entries[PrefillPlatform.Epic].Daemon;
+            if (serviceType == typeof(XboxPrefillDaemonService)) return _entries[PrefillPlatform.Xbox].Daemon;
+            return null;
+        });
+
+        public void Dispose()
+        {
+            foreach ((PrefillDaemonServiceBase daemon, _, _) in _entries.Values)
+            {
+                daemon.Dispose();
+            }
+        }
+    }
+
+    private sealed class WipeServices : IServiceProvider
+    {
+        private readonly IServiceProvider _inner;
+        private readonly Func<Type, object?> _override;
+
+        public WipeServices(IServiceProvider inner, Func<Type, object?> serviceOverride)
+        {
+            _inner = inner;
+            _override = serviceOverride;
+        }
+
+        public object? GetService(Type serviceType)
+            => _override(serviceType) ?? _inner.GetService(serviceType);
     }
 }

@@ -1082,7 +1082,7 @@ public abstract partial class PrefillDaemonServiceBase
     /// A resumed login (the modal closed and reopened, so the core answers with the cached challenge)
     /// keeps the card it already has instead of raising a second one for the same attempt.
     /// </summary>
-    private void RegisterLoginOperation(DaemonSession session, Guid ownerSessionId, bool mainAdminOnly = false)
+    private void RegisterLoginOperation(DaemonSession session, Guid ownerSessionId, SessionAudience? audience = null)
     {
         if (_operationTracker is null ||
             session.LoginOperationId is not null ||
@@ -1107,7 +1107,7 @@ public abstract partial class PrefillDaemonServiceBase
             $"{ServiceName} Prefill Sign-In",
             loginCancellation,
             metadata: Platform,
-            notice: new RunNotice(NotificationMode.All, RunTrigger.Manual) { MainAdminOnly = mainAdminOnly },
+            notice: new RunNotice(NotificationMode.All, RunTrigger.Manual) { Audience = audience },
             ownerSessionId: ownerSessionId);
         session.LoginExpiresAtUtc = DateTime.UtcNow.AddSeconds(GetAbandonedLoginTimeoutSeconds());
         // A new sign-in starts with no stop reason and no failure, so one an ended sign-in left never colors this one.
@@ -1517,7 +1517,7 @@ public abstract partial class PrefillDaemonServiceBase
                 session.LoginLeftRunning = false;
             }
             // Read before the marks below are cleared and stored: a failed read ends this Log in and leaves them.
-            bool mainAdminLogin = await _sessionService.IsAuthSessionOwnedByMainAdminAsync(ownerSessionId);
+            SessionAudience loginAudience = await _sessionService.GetAudienceAsync(ownerSessionId);
             // This sign-in is the person's new attempt: an earlier cancel no longer speaks for it.
             bool marksCleared;
             lock (session.PrefillLock)
@@ -1552,7 +1552,7 @@ public abstract partial class PrefillDaemonServiceBase
             int signOutCountBeforeLogin = session.SignOutCount;
             long attemptBeforeLogin = session.LoginAttempt;
             session.LoginSettled = false;
-            RegisterLoginOperation(session, ownerSessionId, mainAdminOnly: mainAdminLogin);
+            RegisterLoginOperation(session, ownerSessionId, audience: loginAudience);
             loginRegistered = true;
 
             CredentialChallenge? challenge;
@@ -3977,17 +3977,21 @@ public abstract partial class PrefillDaemonServiceBase
     /// per-service outcome rides in <see cref="ClearPersistentLoginServiceResultDto.Success"/> and
     /// <see cref="ClearPersistentLoginServiceResultDto.Detail"/> so a caller can report what survived.
     /// </summary>
-    public static Task<List<ClearPersistentLoginServiceResultDto>> ClearAllPersistentLoginsAsync(
+    public static async Task<List<ClearPersistentLoginServiceResultDto>> ClearAllPersistentLoginsAsync(
         IServiceProvider provider,
-        CancellationToken cancellationToken)
-        => ClearAllPersistentLoginsAsync(provider, signedOut: null, cancellationToken);
-
-    internal static async Task<List<ClearPersistentLoginServiceResultDto>> ClearAllPersistentLoginsAsync(
-        IServiceProvider services,
-        ICollection<PrefillPlatform>? signedOut,
         CancellationToken cancellationToken)
     {
         var results = new List<ClearPersistentLoginServiceResultDto>();
+        await ClearAllPersistentLoginsAsync(provider, signedOut: null, results, cancellationToken);
+        return results;
+    }
+
+    internal static async Task ClearAllPersistentLoginsAsync(
+        IServiceProvider services,
+        ICollection<PrefillPlatform>? signedOut,
+        List<ClearPersistentLoginServiceResultDto> results,
+        CancellationToken cancellationToken)
+    {
         // Every service's gateway talks to the same Docker, so after one connect times out the later services
         // report it instead of waiting for the same timeout again.
         var dockerUnavailable = false;
@@ -4119,7 +4123,5 @@ public abstract partial class PrefillDaemonServiceBase
                 });
             }
         }
-
-        return results;
     }
 }

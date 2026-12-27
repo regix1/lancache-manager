@@ -276,7 +276,7 @@ public sealed class PrefillSessionServiceTests
         await DaemonTestMethods.InvokePrivateHandlerAsync(fixture.Daemon, "NotifyHubAsync",
             fixture.Session, SignalREvents.DaemonSessionUpdated, earlier);
 
-        var holders = recorder.Invocations.Last(call => call.Method == nameof(ISignalRNotificationService.NotifyAdminAsync)
+        var holders = recorder.Invocations.Last(call => call.Method == nameof(ISignalRNotificationService.NotifySessionAsync)
             && Equals(call.Args[0], SignalREvents.DaemonSessionUpdated));
         Assert.True(Assert.IsType<DaemonSessionDto>(holders.Args[1]).Recovering);
         var page = recorder.Invocations.Last(call => call.Method == nameof(ISignalRNotificationService.SendToPrefillClientRawAsync)
@@ -694,7 +694,7 @@ public sealed class PrefillSessionServiceTests
         protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
         {
             var result = base.Invoke(targetMethod, args);
-            if (targetMethod?.Name != nameof(ISignalRNotificationService.NotifyAdminAsync)
+            if (targetMethod?.Name != nameof(ISignalRNotificationService.NotifySessionAsync)
                 || Hold is not { } hold
                 || (HoldEvent is { } holdEvent && args?.FirstOrDefault() as string != holdEvent))
                 return result;

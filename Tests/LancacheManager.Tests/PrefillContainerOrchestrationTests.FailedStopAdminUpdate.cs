@@ -28,7 +28,7 @@ public sealed partial class PrefillContainerOrchestrationTests
             using var daemon = new TestSteamDaemon(
                 MakeDeps(contexts, history, Config(PersistenceMode.FullPersistence, true), notifications: notifications), gateway);
             var guest = AddGuest(daemon, gateway, Guid.NewGuid());
-            guest.OwnedByMainAdmin = false;
+            guest.Audience = new SessionAudience(guest.UserId, MainAdminOnly: false, OwnGroup: false);
             await history.CreateSessionAsync(guest.Id, guest.UserId, guest.ContainerId, guest.ContainerName, guest.ExpiresAt, DateTime.UtcNow);
             daemon.AddSubscriber(guest.Id, "subscriber-connection");
             var sendEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -127,7 +127,7 @@ public sealed partial class PrefillContainerOrchestrationTests
 
     private static List<DaemonSessionDto> AdminSessionUpdates(EventRecordingNotificationsProxy recorder)
         => recorder.Arguments
-            .Where(args => args is [string eventName, DaemonSessionDto, bool] && eventName == SignalREvents.DaemonSessionUpdated)
+            .Where(args => args is [string eventName, DaemonSessionDto, SessionAudience] && eventName == SignalREvents.DaemonSessionUpdated)
             .Select(args => (DaemonSessionDto)args[1]!)
             .ToList();
 }

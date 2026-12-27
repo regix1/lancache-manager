@@ -178,7 +178,7 @@ public class PersistentPrefillController : ControllerBase
     /// <remarks>
     /// Also returns up-to-date cached app ids. This is the AccountHolder analog of the user-scoped
     /// <c>GET {service}/sessions/{id}/games</c> route: that route enforces
-    /// <c>ValidateSessionOwnership</c> (session.UserId == caller), which always 403s for persistent
+    /// <c>ValidateSessionOwnership</c> (session.UserId == caller), which answers 404 for persistent
     /// system-owned sessions whose owner is the derived system user, not the admin's session id.
     /// Bypassing ownership is safe here because the endpoint is <c>[Authorize(Roles = "admin")]</c>
     /// and is hard-restricted to sessions whose <see cref="DaemonSession.IsPersistent"/> is true.
@@ -464,7 +464,7 @@ public class PersistentPrefillController : ControllerBase
     /// </summary>
     /// <remarks>
     /// Returns the initial credential challenge. AccountHolder analog of the user route
-    /// <c>POST {service}/sessions/{id}/login</c>, which refuses persistent sessions with 403 via
+    /// <c>POST {service}/sessions/{id}/login</c>, which answers 404 for persistent sessions via
     /// <c>ValidateSessionOwnership</c>. Safe to bypass ownership here because this controller is
     /// <c>[Authorize(Policy = "AccountHolder")]</c> and hard-restricted to persistent sessions.
     /// Delegates to <see cref="PrefillDaemonServiceBase.StartPersistentLoginAsync"/>.

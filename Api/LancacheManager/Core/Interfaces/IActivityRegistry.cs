@@ -1,4 +1,5 @@
 using LancacheManager.Models;
+using LancacheManager.Security;
 
 namespace LancacheManager.Core.Interfaces;
 
@@ -22,7 +23,7 @@ public interface IActivityRegistry
     /// active or inactive. Broadcasts a fresh snapshot only when the effective state actually changed,
     /// so a redundant report is a no-op.
     /// </summary>
-    Task ReportAsync(string domain, string key, string aspect, bool isActive, int activeCount = 1, bool mainAdminOnly = false);
+    Task ReportAsync(string domain, string key, string aspect, bool isActive, int activeCount = 1, SessionAudience? audience = null);
 
     /// <summary>
     /// Replaces the entire active set for one (<paramref name="domain"/>, <paramref name="aspect"/>)
@@ -32,7 +33,7 @@ public interface IActivityRegistry
     /// With <paramref name="ifUnchangedSince"/>, the set is left as it is when any report or replace of this
     /// domain/aspect landed after that <see cref="GetScopeVersion"/> read, since the caller's set is older than it.
     /// </summary>
-    Task ReplaceAsync(string domain, string aspect, IReadOnlyDictionary<string, int> activeKeys, IReadOnlySet<string>? mainAdminOnlyKeys = null, long? ifUnchangedSince = null);
+    Task ReplaceAsync(string domain, string aspect, IReadOnlyDictionary<string, int> activeKeys, IReadOnlyDictionary<string, SessionAudience>? audiences = null, long? ifUnchangedSince = null);
 
     /// <summary>
     /// How many reports and replaces of one (<paramref name="domain"/>, <paramref name="aspect"/>) have landed so
@@ -49,5 +50,5 @@ public interface IActivityRegistry
     /// The current snapshot, used to seed a newly-connected client (SignalR cannot replay events the
     /// client missed before it connected).
     /// </summary>
-    Task<ActivitySnapshot> GetSnapshotAsync(bool includeMainAdminOnly = true);
+    Task<ActivitySnapshot> GetSnapshotAsync(VisibleAccounts visible = default);
 }

@@ -147,7 +147,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         Assert.Equal(OperationStatus.Completed, tracker.GetOperation(operationId)!.Status);
         Assert.Empty(fixture.Daemon.GetRuns(fixture.Session.Id));
         var update = Assert.Single(daemonNotifications.Invocations, call =>
-            call.Method == nameof(ISignalRNotificationService.NotifyAdminAsync)
+            call.Method == nameof(ISignalRNotificationService.NotifySessionAsync)
             && Equals(call.Args[0], SignalREvents.DaemonSessionUpdated));
         Assert.Empty(Assert.IsType<DaemonSessionDto>(update.Args[1]).Runs);
     }

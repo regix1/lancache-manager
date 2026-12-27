@@ -44,7 +44,7 @@
       }
     },
     "keyOwnership": "Every mode retains the installation API key for ownership and recovery; it belongs to the primary administrator, or to whoever runs the installation while sign-in is off.",
-    "sessions": "Switching between sign-in modes keeps account sessions signed in. To end one, pick it in the Users list and choose Revoke. Switching to a sign-in mode ends shared unauthenticated access.",
+    "sessions": "Switching between sign-in modes ends the sessions the new mode does not allow. Yours stays signed in. Switching to a sign-in mode ends shared unauthenticated access.",
     "ownerHeading": "Verify installation ownership",
     "ownerDescription": "Enter the installation key to authorize this change. This one-time setup check is separate from the credentials required at sign-in.",
     "keyLocation": "Find the key on the server at",
@@ -1241,13 +1241,15 @@
         "currentPassword": "Current password",
         "currentPasswordHint": "Needed only to set a new password.",
         "newPassword": "New password",
-        "passwordHint": "Leave this blank to keep the current password."
+        "passwordHint": "Leave this blank to keep the current password.",
+        "disabledNotice": "This account is disabled, so nobody can sign in with it."
       },
       "confirm": {
         "deleteTitle": "Delete account",
         "deleteBody": "Delete {{username}}? Their sessions end straight away and this cannot be undone.",
         "wipeTitle": "Wipe all accounts",
-        "wipeBody": "This deletes every account, including yours, and signs everyone out. The next screen is create the first administrator. This cannot be undone."
+        "wipeBody": "This deletes every account, including yours, signs everyone out, and clears the game logins in the persistent prefill containers. The next screen is create the first administrator. This cannot be undone.",
+        "wipeLoginsKept": "Every account was deleted, but these game logins could not be cleared: {{services}}. Clear them at Management → Schedules."
       },
       "errors": {
         "load": "Failed to load accounts",
@@ -1429,6 +1431,7 @@
         "minutesLeft": "{{minutes}} min left"
       },
       "menu": {
+        "changePassword": "Change password",
         "editAccount": "Edit account",
         "disableAccount": "Disable account",
         "enableAccount": "Enable account",
@@ -8096,7 +8099,6 @@
       "mainAdminProtected": "The account that owns this installation cannot be changed here.",
       "wipeRequiresMainAdmin": "Only the account that owns this installation can delete every account.",
       "selfProtected": "You cannot delete or disable the account you are signed in as.",
-      "ownAccountOnly": "You can change only your own account.",
       "ownPassword": "Your own password can only be changed together with your current one.",
       "usernameTaken": "That username is already taken.",
       "credentialsRejected": "The username or password does not meet the requirements.",

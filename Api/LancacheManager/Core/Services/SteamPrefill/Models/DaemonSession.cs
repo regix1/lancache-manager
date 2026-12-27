@@ -93,8 +93,8 @@ public class DaemonSession
     public SemaphoreSlim SessionUpdateSend { get; } = new(1, 1);
     public string Id { get; init; } = string.Empty;
     public Guid UserId { get; init; }
-    /// <summary>Cached result of whether <see cref="UserId"/> belongs to the installation's main admin account.</summary>
-    internal bool? OwnedByMainAdmin { get; set; }
+    /// <summary>Cached audience for events about this session.</summary>
+    internal SessionAudience? Audience { get; set; }
     public string ContainerId { get; set; } = string.Empty;
     public string ContainerName { get; set; } = string.Empty;
     public string ConfiguredImage { get; set; } = string.Empty;
@@ -257,6 +257,13 @@ public class DaemonSession
     /// replaces this one after an image update or an error.
     /// </summary>
     internal bool SignedOut { get; set; }
+
+    /// <summary>
+    /// True after a recovery pass replaced <see cref="Capabilities"/> with a signed-out daemon process whose
+    /// instance id changed, until a status from the new process is applied. Read and written under
+    /// <see cref="PrefillLock"/>; transient, not persisted.
+    /// </summary>
+    internal bool DaemonRestarted { get; set; }
 
     /// <summary>
     /// Lets one write of the session's login state (<see cref="LoginCanceledByPerson"/>,

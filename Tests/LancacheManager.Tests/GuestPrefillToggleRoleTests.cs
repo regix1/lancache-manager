@@ -71,7 +71,7 @@ public sealed class GuestPrefillToggleRoleTests
         }
 
         Assert.Equal(
-            (HttpStatusCode.Forbidden, false, HttpStatusCode.OK, true),
+            (HttpStatusCode.NotFound, false, HttpStatusCode.OK, true),
             (refused.StatusCode, afterUser != null, granted.StatusCode, afterAdmin != null));
     }
 }

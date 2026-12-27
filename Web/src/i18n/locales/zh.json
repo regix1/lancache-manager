@@ -44,7 +44,7 @@
       }
     },
     "keyOwnership": "所有模式都会保留实例 API 密钥，用于验证所有权和恢复；密钥归主管理员所有，登录关闭时则归运行此实例的人所有。",
-    "sessions": "在需要登录的模式之间切换时，账户会话仍保持登录。要结束某个会话，请在用户列表中选中它并选择“撤销”。切换到需要登录的模式后，共享的无身份验证访问将结束。",
+    "sessions": "切换登录方式会结束新方式不允许的会话，您当前的会话保持登录。切换到需要登录的方式会结束共享的无身份验证访问。",
     "ownerHeading": "验证实例所有权",
     "ownerDescription": "输入实例密钥以授权此次更改。这项一次性的设置验证与登录凭据要求相互独立。",
     "keyLocation": "在服务器上的以下位置查找密钥：",
@@ -1241,13 +1241,15 @@
         "currentPassword": "当前密码",
         "currentPasswordHint": "仅在设置新密码时需要。",
         "newPassword": "新密码",
-        "passwordHint": "留空则保留当前密码。"
+        "passwordHint": "留空则保留当前密码。",
+        "disabledNotice": "此账户已停用，无法用它登录。"
       },
       "confirm": {
         "deleteTitle": "删除账户",
         "deleteBody": "确定要删除 {{username}} 吗？其会话将立即结束，且此操作无法撤销。",
         "wipeTitle": "清除全部账户",
-        "wipeBody": "这将删除包括您在内的所有账户，并让所有人退出登录。下一屏是创建首位管理员。此操作无法撤销。"
+        "wipeBody": "这将删除包括您在内的所有账户，让所有人退出登录，并清除持久预填充容器中的游戏登录。下一屏是创建首位管理员。此操作无法撤销。",
+        "wipeLoginsKept": "所有账户均已删除，但无法清除以下游戏登录：{{services}}。请在“管理 → 计划任务”中清除。"
       },
       "errors": {
         "load": "加载账户失败",
@@ -1429,6 +1431,7 @@
         "minutesLeft": "剩余 {{minutes}} 分钟"
       },
       "menu": {
+        "changePassword": "修改密码",
         "editAccount": "编辑账户",
         "disableAccount": "停用账户",
         "enableAccount": "启用账户",
@@ -8053,7 +8056,6 @@
       "mainAdminProtected": "无法在此更改拥有此安装的账户。",
       "wipeRequiresMainAdmin": "只有拥有此安装的账户才能删除所有账户。",
       "selfProtected": "您无法删除或禁用当前登录的账户。",
-      "ownAccountOnly": "您只能更改自己的账户。",
       "ownPassword": "更改您自己的密码时，必须同时提供当前密码。",
       "usernameTaken": "该用户名已被占用。",
       "credentialsRejected": "用户名或密码不符合要求。",

@@ -18,7 +18,7 @@ interface AccountDetailProps {
 /** The detail pane of an account with no signed-in session: its facts and account actions. */
 const AccountDetail: React.FC<AccountDetailProps> = ({ account, accountActions }) => {
   const { t } = useTranslation();
-  const { accountId, sessionType } = useAuth();
+  const { accountId } = useAuth();
   const [menuOpen, setMenuOpen] = useState(false);
   const clock = useReaderClock();
   const created = useMemo(
@@ -29,8 +29,6 @@ const AccountDetail: React.FC<AccountDetailProps> = ({ account, accountActions }
   // your own account, so those actions are left out rather than shown disabled.
   const primaryAdmin = account.isMainAdmin;
   const yourself = account.id === accountId;
-  // A user-role account changes only its own account, so another account offers it no actions.
-  const mayChange = sessionType !== 'user' || yourself;
 
   const summary = [
     primaryAdmin ? t('user.accounts.mainAdmin') : t('user.accounts.roles.user'),
@@ -49,7 +47,7 @@ const AccountDetail: React.FC<AccountDetailProps> = ({ account, accountActions }
       title={account.username}
       lines={lines}
       actions={
-        primaryAdmin || !mayChange ? undefined : (
+        primaryAdmin ? undefined : (
           <>
             {!yourself && (
               <Button

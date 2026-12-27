@@ -341,6 +341,9 @@ const UserTab: React.FC = () => {
   const signInVisible = isMainAdmin || !authenticationEnabled;
   // Guest settings change every guest, which a user-role account may not do.
   const guestAccessVisible = sessionType !== 'user';
+  const visibleFilters = guestAccessVisible
+    ? LIST_FILTERS
+    : LIST_FILTERS.filter((key: ListFilter) => key !== 'guests');
   // A list is judged only once it has loaded and no first load or Retry is under way: before that its
   // rows are missing because they have not arrived, not because the pick's target is gone.
   const sessionsReady = sessionsState.loaded && !sessionsState.loading;
@@ -906,7 +909,7 @@ const UserTab: React.FC = () => {
                   size="md"
                   value={filter}
                   onChange={(value: string) => setFilter(value as ListFilter)}
-                  options={LIST_FILTERS.map((key: ListFilter) => {
+                  options={visibleFilters.map((key: ListFilter) => {
                     const owner = key === 'accounts' ? accountsState : sessionsState;
                     return {
                       value: key,
@@ -1023,6 +1026,7 @@ const UserTab: React.FC = () => {
         onEditorClose={() => setEditor(null)}
         confirmation={confirmation}
         onConfirmationClose={() => setConfirmation(null)}
+        accounts={accounts}
         saveAccount={accountsState.saveAccount}
         changeOwnPassword={accountsState.changeOwnPassword}
         deleteAccount={accountsState.deleteAccount}

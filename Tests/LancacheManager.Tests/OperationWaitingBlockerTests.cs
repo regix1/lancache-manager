@@ -261,9 +261,9 @@ public sealed class OperationWaitingBlockerTests : IDisposable
         var a = tracker.RegisterOperation(OperationType.EvictionScan, "Scan", new CancellationTokenSource());
         tracker.CompleteOperation(a, true);
         Reap(tracker, a);
-        var reaped = Assert.IsType<System.Collections.Concurrent.ConcurrentDictionary<Guid, (OperationStatus Status, DateTime ReapedAtUtc)>>(
+        var reaped = Assert.IsType<System.Collections.Concurrent.ConcurrentDictionary<Guid, (OperationStatus Status, SessionAudience? Audience, DateTime ReapedAtUtc)>>(
             typeof(UnifiedOperationTracker).GetField("_reapedStatuses", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(tracker));
-        reaped[a] = (OperationStatus.Completed, DateTime.UtcNow.AddMinutes(-6));
+        reaped[a] = (OperationStatus.Completed, null, DateTime.UtcNow.AddMinutes(-6));
         var b = tracker.RegisterOperation(OperationType.EvictionScan, "Scan", new CancellationTokenSource());
         tracker.CompleteOperation(b, true);
         Reap(tracker, b);
@@ -279,9 +279,9 @@ public sealed class OperationWaitingBlockerTests : IDisposable
         tracker.CompleteOperation(id, success: false, canceled: true);
         Reap(tracker, id);
         Assert.Equal(OperationStatus.Canceled, tracker.GetReapedStatus(id));
-        var reaped = Assert.IsType<System.Collections.Concurrent.ConcurrentDictionary<Guid, (OperationStatus Status, DateTime ReapedAtUtc)>>(
+        var reaped = Assert.IsType<System.Collections.Concurrent.ConcurrentDictionary<Guid, (OperationStatus Status, SessionAudience? Audience, DateTime ReapedAtUtc)>>(
             typeof(UnifiedOperationTracker).GetField("_reapedStatuses", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(tracker));
-        reaped[id] = (OperationStatus.Canceled, DateTime.UtcNow.AddMinutes(-6));
+        reaped[id] = (OperationStatus.Canceled, null, DateTime.UtcNow.AddMinutes(-6));
         Assert.Null(tracker.GetReapedStatus(id));
     }
 

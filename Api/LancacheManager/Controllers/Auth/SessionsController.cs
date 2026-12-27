@@ -39,8 +39,8 @@ public class SessionsController : ControllerBase
     }
 
     /// <summary>
-    /// Lists sessions the caller may see. The owner's sessions are withheld from every other
-    /// account holder.
+    /// Lists sessions the caller may see. The owner gets every session, an administrator gets every
+    /// session but the owner's, and a user gets only their own.
     /// </summary>
     /// <remarks>
     /// Active sessions (paginated), plus the full revoked/expired history unpaginated since it is
@@ -183,8 +183,8 @@ public class SessionsController : ControllerBase
     }
 
     /// <summary>
-    /// Revokes a session. A session belonging to the owner answers as one that does not exist, and a
-    /// user-role account is refused any session its account does not hold.
+    /// Revokes a session. A session excluded by <see cref="MainAdminVisibility"/> answers as one
+    /// that does not exist.
     /// </summary>
     /// <remarks>
     /// It can no longer authenticate, but its row (and history) is kept, unlike
@@ -199,8 +199,6 @@ public class SessionsController : ControllerBase
         var currentSession = HttpContext.GetUserSession();
         if (!await _sessionService.CallerMaySeeSessionAsync(currentSession, id))
             return NotFound(ApiResponse.NotFound("Session"));
-        if (!await _sessionService.CallerMayChangeSessionAsync(currentSession, id))
-            return Forbid();
         var target = await _sessionService.GetSessionByIdAsync(id);
         if (target == null)
             return NotFound(ApiResponse.NotFound("Session"));
@@ -251,8 +249,8 @@ public class SessionsController : ControllerBase
     }
 
     /// <summary>
-    /// Permanently deletes a session's row and history. A session belonging to the owner answers
-    /// as one that does not exist, and a user-role account is refused any session its account does not hold.
+    /// Permanently deletes a session's row and history. A session excluded by
+    /// <see cref="MainAdminVisibility"/> answers as one that does not exist.
     /// </summary>
     /// <remarks>
     /// Unlike <see cref="RevokeAsync"/> which only blocks it from authenticating again.
@@ -266,8 +264,6 @@ public class SessionsController : ControllerBase
         var currentSession = HttpContext.GetUserSession();
         if (!await _sessionService.CallerMaySeeSessionAsync(currentSession, id))
             return NotFound(ApiResponse.NotFound("Session"));
-        if (!await _sessionService.CallerMayChangeSessionAsync(currentSession, id))
-            return Forbid();
         var target = await _sessionService.GetSessionByIdAsync(id);
         if (target == null)
             return NotFound(ApiResponse.NotFound("Session"));
@@ -327,7 +323,7 @@ public class SessionsController : ControllerBase
     /// </summary>
     /// <remarks>
     /// The owning session may always change its own rate; an admin may change anyone's, and a user-role
-    /// account only the sessions its own account holds.
+    /// account only the sessions its own account holds (any other session answers 404).
     /// A caller that is not an admin is blocked while the session is locked: by its own lock, else for a
     /// guest by the lock for every guest. A user-role account's unset lock leaves its rate free.
     /// </remarks>
@@ -344,9 +340,6 @@ public class SessionsController : ControllerBase
 
         if (callerSession?.Id != id && !await _sessionService.CallerMaySeeSessionAsync(callerSession, id))
             return NotFound(ApiResponse.NotFound("Session"));
-
-        if (callerSession?.Id != id && !await _sessionService.CallerMayChangeSessionAsync(callerSession, id))
-            return Forbid();
 
         using var scope = _scopeFactory.CreateScope();
         var prefsService = scope.ServiceProvider.GetRequiredService<UserPreferencesService>();
@@ -484,9 +477,9 @@ public class SessionsController : ControllerBase
                 }
                 catch (Exception ex) { failures.Add(ex); }
             }
-            // Each revoke told its guest. An open Users page reloads its list on this event.
+            // Each revoke told its guest. An open administrator Users page reloads its list on this event.
             if (ended.Count != 0)
-                await _signalR.NotifyAdminAsync(SignalREvents.UserSessionsCleared, new { clearedCount = ended.Count, sessionType = "guest", sessionIds = ended });
+                await _signalR.NotifyGroupAsync(DownloadHub.AdminRoleGroup, SignalREvents.UserSessionsCleared, new { clearedCount = ended.Count, sessionType = "guest", sessionIds = ended });
         }
         finally
         {

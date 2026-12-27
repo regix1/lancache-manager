@@ -285,8 +285,8 @@ public class UserPreferencesController : ControllerBase
     }
 
     /// <summary>
-    /// Gets a session's preferences by ID. A session belonging to the owner answers as one that
-    /// does not exist.
+    /// Gets a session's preferences by ID. A session excluded by <see cref="MainAdminVisibility"/>
+    /// answers as one that does not exist.
     /// </summary>
     [Authorize(Policy = "AccountHolder")]
     [HttpGet("session/{sessionId}")]
@@ -308,8 +308,8 @@ public class UserPreferencesController : ControllerBase
     }
 
     /// <summary>
-    /// Replaces a session's preferences by ID. A session belonging to the owner answers as one
-    /// that does not exist, and a user-role account is refused any session its account does not hold.
+    /// Replaces a session's preferences by ID. A session excluded by
+    /// <see cref="MainAdminVisibility"/> answers as one that does not exist.
     /// </summary>
     /// <remarks>
     /// An admin's save writes the admin-only columns; a user-role account's save of its own account's
@@ -325,11 +325,6 @@ public class UserPreferencesController : ControllerBase
         if (!await _sessionService.CallerMaySeeSessionAsync(GetSession(), sessionId))
         {
             return NotFound(ApiResponse.NotFound("Session"));
-        }
-
-        if (!await _sessionService.CallerMayChangeSessionAsync(GetSession(), sessionId))
-        {
-            return Forbid();
         }
 
         // A user-role caller reaches only its own account's sessions, whose unset lock leaves the rate free.
@@ -364,9 +359,9 @@ public class UserPreferencesController : ControllerBase
     }
 
     /// <summary>
-    /// Updates a single preference by key for a session by ID. A session belonging to the owner
-    /// answers as one that does not exist, and a user-role account is refused any session its account
-    /// does not hold or any admin-only key.
+    /// Updates a single preference by key for a session by ID. A session excluded by
+    /// <see cref="MainAdminVisibility"/> answers as one that does not exist, and a user-role account
+    /// is refused any admin-only key on its own session.
     /// </summary>
     [Authorize(Policy = "AccountHolder")]
     [HttpPatch("session/{sessionId}/{key}")]
@@ -380,11 +375,6 @@ public class UserPreferencesController : ControllerBase
         if (!await _sessionService.CallerMaySeeSessionAsync(GetSession(), sessionId))
         {
             return NotFound(ApiResponse.NotFound("Session"));
-        }
-
-        if (!await _sessionService.CallerMayChangeSessionAsync(GetSession(), sessionId))
-        {
-            return Forbid();
         }
 
         var preferenceKey = PreferenceKeyJsonConverter.ParseFromString(key);

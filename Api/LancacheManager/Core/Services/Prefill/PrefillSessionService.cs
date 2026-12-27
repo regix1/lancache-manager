@@ -607,13 +607,8 @@ public class PrefillSessionService
 
         var query = context.PrefillSessions.AsNoTracking().AsQueryable();
 
-        var hiddenAccountId = await MainAdminVisibility.HiddenAccountIdAsync(context, caller, cancellationToken);
-        if (hiddenAccountId is { } accountId)
-        {
-            // CreatedByAccountId is null on API-key and authentication-off sessions, and SQL treats
-            // NULL != id as unknown, so those rows are named rather than left to the inequality.
-            query = query.Where(s => s.CreatedByAccountId == null || s.CreatedByAccountId != accountId);
-        }
+        VisibleAccounts visible = await MainAdminVisibility.VisibleAccountsAsync(context, caller, cancellationToken);
+        query = MainAdminVisibility.PrefillSessionsVisibleTo(query, visible);
 
         if (!string.IsNullOrEmpty(statusFilter)
             && EnumNames.TryParse<PrefillSessionStatus>(statusFilter, out var parsedStatus))
@@ -639,6 +634,15 @@ public class PrefillSessionService
     }
 
     /// <summary>
+    /// Which account ids the caller may see, resolved through <see cref="MainAdminVisibility"/>.
+    /// </summary>
+    public async Task<VisibleAccounts> VisibleAccountsAsync(UserSession? caller, CancellationToken cancellationToken = default)
+    {
+        await using AppDbContext context = await _contextFactory.CreateDbContextAsync(cancellationToken);
+        return await MainAdminVisibility.VisibleAccountsAsync(context, caller, cancellationToken);
+    }
+
+    /// <summary>
     /// The auth session ids of an account the caller may not see, empty when nothing is hidden from
     /// this caller.
     /// </summary>
@@ -650,8 +654,8 @@ public class PrefillSessionService
     {
         await using var context = await _contextFactory.CreateDbContextAsync(cancellationToken);
 
-        var hiddenAccountId = await MainAdminVisibility.HiddenAccountIdAsync(context, caller, cancellationToken);
-        if (hiddenAccountId is not { } accountId)
+        VisibleAccounts visible = await MainAdminVisibility.VisibleAccountsAsync(context, caller, cancellationToken);
+        if (visible.HiddenAccountId is not { } accountId)
         {
             return [];
         }
@@ -665,19 +669,22 @@ public class PrefillSessionService
     }
 
     /// <summary>
-    /// Whether the auth session id belongs to the installation owner account. Used to restrict
-    /// SignalR pushes for the owner's prefill sessions and sign-in runs to callers allowed to see them.
+    /// Whose browsers an event about the prefill session started by <paramref name="userSessionId"/> reaches.
+    /// Matches <see cref="SessionService.StoredAudiences"/>; an empty or missing id is not the main
+    /// administrator's and carries no user account.
     /// </summary>
-    public async Task<bool> IsAuthSessionOwnedByMainAdminAsync(Guid userSessionId)
+    public async Task<SessionAudience> GetAudienceAsync(Guid userSessionId)
     {
         if (userSessionId == Guid.Empty)
         {
-            return false;
+            return new SessionAudience(userSessionId, MainAdminOnly: false, OwnGroup: false);
         }
 
-        await using var context = await _contextFactory.CreateDbContextAsync();
-        var accountId = await CreatedByAccountIdAsync(context, userSessionId);
-        return accountId is { } id && await MainAdminVisibility.OwnsInstallationAsync(context, id);
+        await using AppDbContext context = await _contextFactory.CreateDbContextAsync();
+        List<SessionAudience> stored = await SessionService.StoredAudiences(context, [userSessionId]).ToListAsync();
+        return stored.Count == 1
+            ? stored[0]
+            : new SessionAudience(userSessionId, MainAdminOnly: false, OwnGroup: false);
     }
 
     /// <summary>
@@ -685,22 +692,31 @@ public class PrefillSessionService
     /// session list cannot be reached by naming its id.
     /// </summary>
     /// <remarks>
-    /// A daemon session id with no stored row stays visible, which is what a live session whose
-    /// row has not been written yet hits, and keeps the answer the endpoint already gives.
+    /// A daemon session id with no stored row stays visible to the owner, non-owner administrators,
+    /// and accountless callers (a live session whose row has not been written yet). For a user-role
+    /// caller, an id with no stored row answers false.
     /// </remarks>
     public async Task<bool> CallerMaySeeSessionAsync(UserSession? caller, string sessionId, CancellationToken cancellationToken = default)
     {
-        await using var context = await _contextFactory.CreateDbContextAsync(cancellationToken);
+        await using AppDbContext context = await _contextFactory.CreateDbContextAsync(cancellationToken);
 
-        var hiddenAccountId = await MainAdminVisibility.HiddenAccountIdAsync(context, caller, cancellationToken);
-        if (hiddenAccountId is null)
+        VisibleAccounts visible = await MainAdminVisibility.VisibleAccountsAsync(context, caller, cancellationToken);
+        if (visible is { OwnAccountId: null, HiddenAccountId: null })
         {
             return true;
         }
 
-        return !await context.PrefillSessions
+        IQueryable<PrefillSession> matching = context.PrefillSessions
             .AsNoTracking()
-            .AnyAsync(s => s.SessionId == sessionId && s.CreatedByAccountId == hiddenAccountId, cancellationToken);
+            .Where(s => s.SessionId == sessionId);
+
+        if (visible.OwnAccountId is not null)
+        {
+            return await MainAdminVisibility.PrefillSessionsVisibleTo(matching, visible)
+                .AnyAsync(cancellationToken);
+        }
+
+        return !await matching.AnyAsync(s => s.CreatedByAccountId == visible.HiddenAccountId, cancellationToken);
     }
 
     /// <summary>

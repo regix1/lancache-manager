@@ -38,12 +38,6 @@ public class AccountRefusalResponse
     public const string OwnPassword = "errors.accounts.ownPassword";
 
     /// <summary>
-    /// A user-role account changes only its own account: editing, disabling or deleting another
-    /// account is left to an administrator.
-    /// </summary>
-    public const string OwnAccountOnly = "errors.accounts.ownAccountOnly";
-
-    /// <summary>
     /// A <c>Security__*</c> environment variable allows this account (its owner subject or subject
     /// allow list), so deleting it would only let its next sign-in create it again. It is removed
     /// from the variable first.

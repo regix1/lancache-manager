@@ -802,6 +802,9 @@ test('every request behind a locking ConfirmationModal uses a 30 s or 120 s dead
     setRotatedStageKey: () => undefined,
     setRotatedKey: () => undefined,
     setRegenerateError: (update) => regenerateErrors.push(shownText(update)),
+    holdAuth: () => () => undefined,
+    releaseRotationHoldRef: { current: null },
+    releaseRotationHold: () => undefined,
     refreshAuth: async () => undefined,
     failedAttempt,
     ...shippedErrors,
@@ -815,6 +818,7 @@ test('every request behind a locking ConfirmationModal uses a 30 s or 120 s dead
       accountMode: 'apiKeyPassword',
       signInModeFromEnvironment: false,
       loginServices: [],
+      holdAuth: () => () => undefined,
       refreshAuth: async () => undefined
     }),
     {
@@ -1012,7 +1016,7 @@ test('every request behind a locking ConfirmationModal uses a 30 s or 120 s dead
       },
       {
         name: 'SignInPane.wipeAccounts',
-        expectedMs: STANDARD_LIMIT_MS,
+        expectedMs: LONG_LIMIT_MS,
         run: () => findWipeModal().props.onConfirm(),
         isReleased: () => findWipeModal()?.props.loading === false
       }
@@ -1165,6 +1169,7 @@ test('post-change list reads do not hold confirmation dialogs locked without a d
     });
     const loadBans = bindLifted(loadBansSource, {
       mockMode: false,
+      sessionType: 'admin',
       bansRequestRef: { current: 0 },
       setLoadingBans: () => undefined,
       ApiService: api,

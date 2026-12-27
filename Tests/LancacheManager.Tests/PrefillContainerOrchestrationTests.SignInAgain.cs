@@ -220,6 +220,243 @@ public sealed partial class PrefillContainerOrchestrationTests
         recreated.Dispose();
     }
 
+    [Theory]
+    [InlineData(PrefillPlatform.Steam)]
+    [InlineData(PrefillPlatform.Epic)]
+    [InlineData(PrefillPlatform.Xbox)]
+    public async Task ARestartSignsAnAlwaysOnContainerInAgainAndKeepsSignedOutClearAsync(PrefillPlatform platform)
+    {
+        var clock = new CacheStatusClock(DateTimeOffset.UtcNow);
+        AdoptedContainer c = await AdoptSignedInAsync(platform, PersistenceMode.FullPersistence, DateTime.UtcNow, [], clock: clock);
+        using PrefillDaemonServiceBase owned = c.Daemon;
+        Assert.Equal(c.Instance, c.Session.Capabilities?.DaemonInstanceId);
+        int starts = c.Client.StartLoginCallCount;
+        string newInstance = Guid.NewGuid().ToString();
+        int timers = clock.ActiveTimerCount;
+        c.Client.StatusHandler = _ => Task.FromResult<DaemonStatus?>(
+            c.Client.StartLoginCallCount > starts ? SteamStatus(newInstance, signedIn: true) : LogOffStatus(newInstance, platform));
+
+        await c.Daemon.GetSessionStatusAsync(c.Session.Id);
+
+        if (platform == PrefillPlatform.Steam)
+        {
+            Task? retry = c.Session.SignInAgainAfterDrop;
+            Assert.NotNull(retry);
+            await clock.WaitForActiveTimersAsync(timers + 1);
+            clock.Advance(SignInAgainFirstWait);
+            await retry!.WaitAsync(TestTimeout);
+        }
+        else
+        {
+            Task? attempt = c.Daemon.LastHeadlessSelfAuthAttempt;
+            Assert.NotNull(attempt);
+            await attempt!.WaitAsync(TestTimeout);
+        }
+
+        Assert.Equal(starts + 1, c.Client.StartLoginCallCount);
+        Assert.Equal(DaemonAuthState.Authenticated, c.Session.AuthState);
+        Assert.False(c.Session.SignedOut);
+        Assert.False((await GetRowAsync(c.Options, c.Session.Id))!.SignedOut);
+    }
+
+    [Theory]
+    [InlineData(PrefillPlatform.Steam)]
+    [InlineData(PrefillPlatform.Epic)]
+    [InlineData(PrefillPlatform.Xbox)]
+    public async Task APageReadWhileARestartSignInIsHeldStartsNoSecondLoginOrLogOffAsync(PrefillPlatform platform)
+    {
+        var clock = new CacheStatusClock(DateTimeOffset.UtcNow);
+        AdoptedContainer c = await AdoptSignedInAsync(platform, PersistenceMode.FullPersistence, DateTime.UtcNow, [], clock: clock);
+        using PrefillDaemonServiceBase owned = c.Daemon;
+        Assert.Equal(c.Instance, c.Session.Capabilities?.DaemonInstanceId);
+        int starts = c.Client.StartLoginCallCount;
+        string newInstance = Guid.NewGuid().ToString();
+        int timers = clock.ActiveTimerCount;
+        c.Client.HoldStartLogin = true;
+        c.Client.StatusHandler = _ => Task.FromResult<DaemonStatus?>(
+            c.Client.StartLoginCallCount > starts ? SteamStatus(newInstance, signedIn: true) : LogOffStatus(newInstance, platform));
+
+        await c.Daemon.GetSessionStatusAsync(c.Session.Id);
+        Task? pending;
+        if (platform == PrefillPlatform.Steam)
+        {
+            pending = c.Session.SignInAgainAfterDrop;
+            Assert.NotNull(pending);
+            await clock.WaitForActiveTimersAsync(timers + 1);
+            clock.Advance(SignInAgainFirstWait);
+        }
+        else
+        {
+            pending = c.Daemon.LastHeadlessSelfAuthAttempt;
+            Assert.NotNull(pending);
+        }
+
+        await c.Client.StartLoginEntered.Task.WaitAsync(TestTimeout);
+        await c.Daemon.GetSessionStatusAsync(c.Session.Id);
+
+        Assert.Equal(starts + 1, c.Client.StartLoginCallCount);
+        Assert.False(c.Session.SignedOut);
+        Assert.False((await GetRowAsync(c.Options, c.Session.Id))!.SignedOut);
+
+        c.Client.ReleaseStartLogin.SetResult();
+        await pending!.WaitAsync(TestTimeout);
+
+        Assert.Equal(starts + 1, c.Client.StartLoginCallCount);
+        Assert.False(c.Session.SignedOut);
+        Assert.False((await GetRowAsync(c.Options, c.Session.Id))!.SignedOut);
+    }
+
+    [Theory]
+    [InlineData(PrefillPlatform.Steam)]
+    [InlineData(PrefillPlatform.Epic)]
+    [InlineData(PrefillPlatform.Xbox)]
+    public async Task APageReadAfterARestartSignInEndedWithoutSendingKeepsSignedOutClearAsync(PrefillPlatform platform)
+    {
+        var clock = new CacheStatusClock(DateTimeOffset.UtcNow);
+        AdoptedContainer c = await AdoptSignedInAsync(platform, PersistenceMode.FullPersistence, DateTime.UtcNow, [], clock: clock);
+        using PrefillDaemonServiceBase owned = c.Daemon;
+        Assert.Equal(c.Instance, c.Session.Capabilities?.DaemonInstanceId);
+        int starts = c.Client.StartLoginCallCount;
+        string newInstance = Guid.NewGuid().ToString();
+        c.Client.StatusHandler = _ => Task.FromResult<DaemonStatus?>(LogOffStatus(newInstance, platform));
+
+        await c.Session.LoginLock.WaitAsync();
+        try
+        {
+            await c.Daemon.RecoverRunsAsync(c.Session, LogOffStatus(newInstance, platform), CancellationToken.None);
+            if (c.Daemon.LastHeadlessSelfAuthAttempt is { } attempt)
+            {
+                await attempt.WaitAsync(TestTimeout);
+            }
+            Assert.Equal(starts, c.Client.StartLoginCallCount);
+
+            await c.Daemon.GetSessionStatusAsync(c.Session.Id);
+        }
+        finally
+        {
+            c.Session.LoginLock.Release();
+        }
+
+        Assert.Equal(starts, c.Client.StartLoginCallCount);
+        Assert.False(c.Session.SignedOut);
+        Assert.False((await GetRowAsync(c.Options, c.Session.Id))!.SignedOut);
+    }
+
+    [Theory]
+    [InlineData(PrefillPlatform.Steam)]
+    [InlineData(PrefillPlatform.Epic)]
+    [InlineData(PrefillPlatform.Xbox)]
+    public async Task ARestartAfterALogOffStartsNoLoginAndKeepsSignedOutAsync(PrefillPlatform platform)
+    {
+        var clock = new CacheStatusClock(DateTimeOffset.UtcNow);
+        AdoptedContainer c = await AdoptSignedInAsync(platform, PersistenceMode.FullPersistence, DateTime.UtcNow, [], clock: clock);
+        using PrefillDaemonServiceBase owned = c.Daemon;
+        Assert.Equal(c.Instance, c.Session.Capabilities?.DaemonInstanceId);
+        await LogOffAsync(c);
+        int starts = c.Client.StartLoginCallCount;
+        string newInstance = Guid.NewGuid().ToString();
+        c.Client.StatusHandler = _ => Task.FromResult<DaemonStatus?>(LogOffStatus(newInstance, platform));
+
+        await c.Daemon.GetSessionStatusAsync(c.Session.Id);
+        clock.Advance(TimeSpan.FromMinutes(30));
+
+        Assert.Null(c.Daemon.LastHeadlessSelfAuthAttempt);
+        Assert.Null(c.Session.SignInAgainAfterDrop);
+        Assert.Equal(starts, c.Client.StartLoginCallCount);
+        Assert.True(c.Session.SignedOut);
+        Assert.True((await GetRowAsync(c.Options, c.Session.Id))!.SignedOut);
+    }
+
+    [Theory]
+    [InlineData(PrefillPlatform.Steam)]
+    [InlineData(PrefillPlatform.Epic)]
+    [InlineData(PrefillPlatform.Xbox)]
+    public async Task ARestartAfterAPersonsCancelStartsNoLoginAsync(PrefillPlatform platform)
+    {
+        var clock = new CacheStatusClock(DateTimeOffset.UtcNow);
+        AdoptedContainer c = await AdoptSignedInAsync(platform, PersistenceMode.FullPersistence, DateTime.UtcNow, [], clock: clock);
+        using PrefillDaemonServiceBase owned = c.Daemon;
+        Assert.Equal(c.Instance, c.Session.Capabilities?.DaemonInstanceId);
+        lock (c.Session.PrefillLock)
+        {
+            c.Session.LoginCanceledByPerson = true;
+            c.Session.AuthState = DaemonAuthState.NotAuthenticated;
+        }
+        int starts = c.Client.StartLoginCallCount;
+        string newInstance = Guid.NewGuid().ToString();
+        c.Client.StatusHandler = _ => Task.FromResult<DaemonStatus?>(LogOffStatus(newInstance, platform));
+
+        await c.Daemon.GetSessionStatusAsync(c.Session.Id);
+        clock.Advance(TimeSpan.FromMinutes(30));
+
+        Assert.Null(c.Daemon.LastHeadlessSelfAuthAttempt);
+        Assert.Null(c.Session.SignInAgainAfterDrop);
+        Assert.Equal(starts, c.Client.StartLoginCallCount);
+    }
+
+    [Theory]
+    [InlineData(PrefillPlatform.Steam)]
+    [InlineData(PrefillPlatform.Epic)]
+    [InlineData(PrefillPlatform.Xbox)]
+    public async Task ASameProcessSignOutWithoutDropCodeSetsSignedOutAndStartsNoLoginAsync(PrefillPlatform platform)
+    {
+        var clock = new CacheStatusClock(DateTimeOffset.UtcNow);
+        AdoptedContainer c = await AdoptSignedInAsync(platform, PersistenceMode.FullPersistence, DateTime.UtcNow, [], clock: clock);
+        using PrefillDaemonServiceBase owned = c.Daemon;
+        Assert.Equal(c.Instance, c.Session.Capabilities?.DaemonInstanceId);
+        int starts = c.Client.StartLoginCallCount;
+        c.Client.StatusHandler = _ => Task.FromResult<DaemonStatus?>(LogOffStatus(c.Instance, platform));
+
+        await c.Daemon.GetSessionStatusAsync(c.Session.Id);
+        clock.Advance(TimeSpan.FromMinutes(30));
+
+        Assert.Null(c.Daemon.LastHeadlessSelfAuthAttempt);
+        Assert.Null(c.Session.SignInAgainAfterDrop);
+        Assert.Equal(starts, c.Client.StartLoginCallCount);
+        Assert.True(c.Session.SignedOut);
+        Assert.True((await GetRowAsync(c.Options, c.Session.Id))!.SignedOut);
+    }
+
+    [Theory]
+    [InlineData(PrefillPlatform.Steam)]
+    [InlineData(PrefillPlatform.Epic)]
+    [InlineData(PrefillPlatform.Xbox)]
+    public async Task ARefusalPushAfterSigningInFollowingARestartSetsSignedOutAsync(PrefillPlatform platform)
+    {
+        var clock = new CacheStatusClock(DateTimeOffset.UtcNow);
+        AdoptedContainer c = await AdoptSignedInAsync(platform, PersistenceMode.FullPersistence, DateTime.UtcNow, [], clock: clock);
+        using PrefillDaemonServiceBase owned = c.Daemon;
+        Assert.Equal(c.Instance, c.Session.Capabilities?.DaemonInstanceId);
+        string newInstance = Guid.NewGuid().ToString();
+
+        await c.Session.LoginLock.WaitAsync();
+        try
+        {
+            await c.Daemon.RecoverRunsAsync(c.Session, LogOffStatus(newInstance, platform), CancellationToken.None);
+            if (c.Daemon.LastHeadlessSelfAuthAttempt is { } attempt)
+            {
+                await attempt.WaitAsync(TestTimeout);
+            }
+        }
+        finally
+        {
+            c.Session.LoginLock.Release();
+        }
+
+        await c.Client.RaiseStatusAsync(new DaemonStatus { Status = "logged-in" });
+        Assert.Equal(DaemonAuthState.Authenticated, c.Session.AuthState);
+        Assert.False(c.Session.SignedOut);
+
+        await c.Client.RaiseStatusAsync(new DaemonStatus
+        {
+            Status = platform == PrefillPlatform.Steam ? "awaiting-login" : "auth-required"
+        });
+
+        Assert.Equal(DaemonAuthState.NotAuthenticated, c.Session.AuthState);
+        Assert.True(c.Session.SignedOut);
+        Assert.True((await GetRowAsync(c.Options, c.Session.Id))!.SignedOut);
+    }
+
     // A scheduled run that comes due while the startup sign-in still waits on Steam waits for that sign-in
     // and then sends its prefill signed in, with and without concurrent runs. KillOnRestart starts no sign-in.
     [Theory]

@@ -2,6 +2,7 @@ using System.Reflection;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services.SteamPrefill;
 using LancacheManager.Hubs;
+using LancacheManager.Models;
 
 namespace LancacheManager.Tests;
 
@@ -263,7 +264,7 @@ public class PersistentLoginDualChannelChallengeTests
             notifications: DispatchProxy.Create<ISignalRNotificationService, RecordingNotificationsProxy>());
         var recorder = (RecordingNotificationsProxy)daemon.Notifications;
         sessionA.SubscribedConnections.Add("conn-A");
-        sessionA.OwnedByMainAdmin = false;
+        sessionA.Audience = new SessionAudience(sessionA.UserId, MainAdminOnly: false, OwnGroup: false);
         var sessionB = new DaemonSession
         {
             Id = Guid.NewGuid().ToString("N")[..16],
@@ -289,7 +290,10 @@ public class PersistentLoginDualChannelChallengeTests
         Assert.All(recorder.Invocations, call => Assert.True(
             call.Method == nameof(ISignalRNotificationService.SendToPrefillClientRawAsync) && call.Args[0] as string == "conn-A"
                 || call.Method == nameof(ISignalRNotificationService.NotifyGroupAsync) && call.Args[0] as string == DownloadHub.AdminRoleGroup
-                || call.Method == nameof(ISignalRNotificationService.NotifyAdminAsync)
+                || call.Method == nameof(ISignalRNotificationService.NotifyGroupAsync)
+                    && call.Args[0] as string == DownloadHub.UserRoleGroup
+                    && call.Args[1] as string != SignalREvents.CredentialChallenge
+                || call.Method == nameof(ISignalRNotificationService.NotifySessionAsync)
                     && call.Args[0] as string != SignalREvents.CredentialChallenge,
             $"{call.Method}({call.Args.FirstOrDefault()})"));
         Assert.DoesNotContain(recorder.Invocations, call => call.Args.Contains("conn-B"));
@@ -297,7 +301,7 @@ public class PersistentLoginDualChannelChallengeTests
         Assert.Contains(recorder.RawClientSends, send => send.ConnectionId == "conn-A" && send.EventName == SignalREvents.AuthStateChanged);
         Assert.Single(recorder.AdminCalls, call => call.EventName == SignalREvents.CredentialChallenge);
         Assert.Contains(recorder.Invocations, call =>
-            call.Method == nameof(ISignalRNotificationService.NotifyAdminAsync) && call.Args[0] as string == SignalREvents.AuthStateChanged);
+            call.Method == nameof(ISignalRNotificationService.NotifySessionAsync) && call.Args[0] as string == SignalREvents.AuthStateChanged);
     }
 
     /// <summary>

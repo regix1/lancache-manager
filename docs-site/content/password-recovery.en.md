@@ -2,6 +2,8 @@
 
 Use this procedure when the **main administrator** password was forgotten. You need shell access to the machine that runs LANCache Manager.
 
+If you know the current password, change it on the **Users** page instead (open your own row and choose **More actions → Change password**).
+
 !!! danger "Do not delete recovery files"
 
     Do not delete the database or `/data/security/api_key.txt` to recover a password. Deleting the API key only creates a different installation key; it does not reset any account password.

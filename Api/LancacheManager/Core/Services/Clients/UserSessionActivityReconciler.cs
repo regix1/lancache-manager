@@ -1,6 +1,7 @@
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Infrastructure.Data;
 using LancacheManager.Models;
+using LancacheManager.Security;
 using Microsoft.EntityFrameworkCore;
 
 namespace LancacheManager.Core.Services;
@@ -125,34 +126,30 @@ public class UserSessionActivityReconciler : BackgroundService
     {
         // Read before the sessions: a sign-in, sign-out or delete reported after this point is newer than what the
         // query below returns, and the replace leaves the set to it.
-        var scopeVersion = activityRegistry.GetScopeVersion(ActivityDomains.UserSession, ActivityAspects.Present);
-        var now = DateTime.UtcNow;
-        using var context = dbContextFactory.CreateDbContext();
-        var mainAdminAccountId = await context.UserAccounts
-            .AsNoTracking()
-            .Where(a => a.IsMainAdmin)
-            .Select(a => (Guid?)a.Id)
-            .FirstOrDefaultAsync(cancellationToken);
-        var activeSessions = await context.UserSessions
+        long scopeVersion = activityRegistry.GetScopeVersion(ActivityDomains.UserSession, ActivityAspects.Present);
+        DateTime now = DateTime.UtcNow;
+        using AppDbContext context = dbContextFactory.CreateDbContext();
+        List<Guid> activeIds = await context.UserSessions
             .AsNoTracking()
             .Where(s => !s.IsRevoked && s.ExpiresAtUtc > now)
-            .Select(s => new { s.Id, s.AccountId })
+            .Select(s => s.Id)
             .ToListAsync(cancellationToken);
 
         var active = new Dictionary<string, int>(StringComparer.Ordinal);
-        HashSet<string>? mainAdminOnlyKeys = null;
-        foreach (var session in activeSessions)
+        Dictionary<string, SessionAudience>? audiences = null;
+        if (activeIds.Count > 0)
         {
-            var key = session.Id.ToString();
-            active[key] = 1;
-            if (mainAdminAccountId.HasValue && session.AccountId == mainAdminAccountId.Value)
+            List<SessionAudience> stored = await SessionService.StoredAudiences(context, activeIds).ToListAsync(cancellationToken);
+            audiences = new Dictionary<string, SessionAudience>(stored.Count, StringComparer.Ordinal);
+            foreach (SessionAudience audience in stored)
             {
-                mainAdminOnlyKeys ??= new HashSet<string>(StringComparer.Ordinal);
-                mainAdminOnlyKeys.Add(key);
+                string key = audience.SessionId.ToString();
+                active[key] = 1;
+                audiences[key] = audience;
             }
         }
 
         await activityRegistry.ReplaceAsync(
-            ActivityDomains.UserSession, ActivityAspects.Present, active, mainAdminOnlyKeys, ifUnchangedSince: scopeVersion);
+            ActivityDomains.UserSession, ActivityAspects.Present, active, audiences, ifUnchangedSince: scopeVersion);
     }
 }

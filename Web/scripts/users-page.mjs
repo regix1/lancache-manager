@@ -135,6 +135,7 @@ export const mountUsersPage = async ({ viewer, sessionsState, answers = {}, stan
     },
     ApiService: api,
     SAVE_TIMEOUT_MS: 30000,
+    LONG_CHANGE_TIMEOUT_MS: 120000,
     themeService: { loadThemes: never },
     changeFailure,
     getChangeErrorMessage,

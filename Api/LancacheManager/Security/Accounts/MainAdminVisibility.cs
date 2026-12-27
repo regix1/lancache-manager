@@ -5,8 +5,10 @@ using Microsoft.EntityFrameworkCore;
 namespace LancacheManager.Security;
 
 /// <summary>
-/// The account that owns the installation is hidden from every caller that is not that account.
-/// Every other account holder sees the same set of ordinary accounts, regardless of its legacy role.
+/// Decides which accounts, sessions and prefill sessions a caller may read or name by id.
+/// The owner and a caller with no account row see everybody; an administrator sees every account
+/// but the owner's; a user-role account sees only its own rows (plus always-on prefill rows with
+/// no owning account).
 /// </summary>
 internal static class MainAdminVisibility
 {
@@ -28,25 +30,43 @@ internal static class MainAdminVisibility
     }
 
     /// <summary>
-    /// The owner's account id when the caller must not see that account, or null when nothing is
-    /// hidden: the owner themselves, and a caller with no account row (API key only, or
-    /// authentication off).
+    /// Which account ids the caller may see: only its own account when its role is
+    /// <see cref="SessionType.User"/>, every account but the owner's for any other non-owner
+    /// account holder, and everybody for the owner or a caller with no account row.
     /// </summary>
-    public static async Task<Guid?> HiddenAccountIdAsync(
+    public static async Task<VisibleAccounts> VisibleAccountsAsync(
         AppDbContext context,
         UserSession? caller,
         CancellationToken cancellationToken = default)
     {
-        if (await MaySeeMainAdminAsync(context, caller, cancellationToken))
+        if (caller?.AccountId is not { } callerAccountId)
         {
-            return null;
+            return default;
         }
 
-        return await context.UserAccounts
+        var callerAccount = await context.UserAccounts
+            .AsNoTracking()
+            .Where(a => a.Id == callerAccountId)
+            .Select(a => new { a.IsMainAdmin, a.Role })
+            .FirstOrDefaultAsync(cancellationToken);
+
+        if (callerAccount is { IsMainAdmin: true })
+        {
+            return default;
+        }
+
+        if (callerAccount is { Role: SessionType.User })
+        {
+            return new VisibleAccounts(OwnAccountId: callerAccountId, HiddenAccountId: null);
+        }
+
+        Guid? hiddenAccountId = await context.UserAccounts
             .AsNoTracking()
             .Where(a => a.IsMainAdmin)
             .Select(a => (Guid?)a.Id)
             .FirstOrDefaultAsync(cancellationToken);
+
+        return new VisibleAccounts(OwnAccountId: null, HiddenAccountId: hiddenAccountId);
     }
 
     /// <summary>
@@ -66,9 +86,9 @@ internal static class MainAdminVisibility
     }
 
     /// <summary>
-    /// The accounts a caller may see and name. Every account holder that is not the owner is
-    /// answered without the owner; the owner and a caller with no account row are answered with
-    /// everybody.
+    /// The accounts a caller may see and name. The owner and a caller with no account row get every
+    /// account, an administrator gets every account but the owner's, and a user-role account gets
+    /// only its own.
     /// </summary>
     /// <remarks>
     /// Every account action loads its target through this, which is what makes the rule a
@@ -79,6 +99,11 @@ internal static class MainAdminVisibility
     /// </remarks>
     public static IQueryable<UserAccount> AccountsVisibleTo(AppDbContext context, UserAccount? caller)
     {
+        if (caller is { IsMainAdmin: false, Role: SessionType.User })
+        {
+            return context.UserAccounts.Where(a => a.Id == caller.Id);
+        }
+
         if (caller is { IsMainAdmin: false })
         {
             return context.UserAccounts.Where(a => !a.IsMainAdmin);
@@ -89,12 +114,35 @@ internal static class MainAdminVisibility
 
     public static IQueryable<UserSession> SessionsVisibleTo(
         IQueryable<UserSession> sessions,
-        Guid? hiddenAccountId)
+        VisibleAccounts visible)
     {
+        if (visible.OwnAccountId is { } ownId)
+        {
+            return sessions.Where(s => s.AccountId == ownId);
+        }
+
         // AccountId is null on guest and API-key sessions. SQL treats NULL != id as unknown, so
         // a bare inequality would hide those rows along with the owner's.
-        return hiddenAccountId is { } id
+        return visible.HiddenAccountId is { } id
             ? sessions.Where(s => s.AccountId == null || s.AccountId != id)
+            : sessions;
+    }
+
+    public static IQueryable<PrefillSession> PrefillSessionsVisibleTo(
+        IQueryable<PrefillSession> sessions,
+        VisibleAccounts visible)
+    {
+        if (visible.OwnAccountId is { } ownId)
+        {
+            return sessions.Where(s =>
+                s.CreatedByAccountId == ownId
+                || (s.IsPersistent && s.CreatedByAccountId == null));
+        }
+
+        // CreatedByAccountId is null on API-key and authentication-off sessions, and SQL treats
+        // NULL != id as unknown, so those rows are named rather than left to the inequality.
+        return visible.HiddenAccountId is { } id
+            ? sessions.Where(s => s.CreatedByAccountId == null || s.CreatedByAccountId != id)
             : sessions;
     }
 }

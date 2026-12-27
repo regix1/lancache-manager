@@ -171,7 +171,7 @@ public sealed class AccountHolderRouteAccessTests
             adminRate.StatusCode == userRate.StatusCode,
             $"PATCH /api/user-preferences/refreshRate answered an admin {(int)adminRate.StatusCode} and a user {(int)userRate.StatusCode}.");
 
-        // Another ordinary account's session: the owner's would answer a user 404, since it is hidden.
+        // Another ordinary account's session is hidden from a user role, so it answers 404.
         using var otherUserClient = await CreateUserClientAsync(host);
         var otherUserSession = await SessionIdAsync(otherUserClient);
 
@@ -179,8 +179,8 @@ public sealed class AccountHolderRouteAccessTests
             $"/api/sessions/{otherUserSession}/refresh-rate", new RefreshRateRequest { RefreshRate = "30s" });
         using var adminOnOther = await adminClient.PatchAsJsonAsync(
             $"/api/sessions/{otherUserSession}/refresh-rate", new RefreshRateRequest { RefreshRate = "30s" });
-        Assert.Equal(HttpStatusCode.Forbidden, userOnOther.StatusCode);
-        Assert.NotEqual(HttpStatusCode.Forbidden, adminOnOther.StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, userOnOther.StatusCode);
+        Assert.NotEqual(HttpStatusCode.NotFound, adminOnOther.StatusCode);
     }
 
     /// <summary>
@@ -573,7 +573,7 @@ public sealed class AccountHolderRouteAccessTests
 
     // The accounts land in the host database every class in the collection shares, and the shared admin
     // sign-in verifies the main administrator's stored hash, so each one carries a hash it can read.
-    private static UserAccount NewAccount(bool mainAdmin = false)
+    internal static UserAccount NewAccount(bool mainAdmin = false)
     {
         var account = new UserAccount
         {

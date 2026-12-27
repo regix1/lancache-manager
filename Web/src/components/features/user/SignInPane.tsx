@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AccessSetup } from '@components/initialization/AccessSetup';
 import { ActionMenuItem } from '@components/ui/ActionMenu';
@@ -18,7 +18,8 @@ import authService from '@services/auth.service';
 import { usesOidc } from '@utils/accountMode';
 import { API_BASE } from '@utils/constants';
 import { changeFailure, isUnansweredError } from '@utils/error';
-import { SAVE_TIMEOUT_MS } from '@utils/saveQueue';
+import { LONG_CHANGE_TIMEOUT_MS } from '@utils/saveQueue';
+import { serviceNames } from '@components/features/management/sections/clientsSave';
 import { failedWith, type ChangeFailure } from '@utils/failureAttempt';
 import type { LoginService } from '@utils/loginService';
 import MetricsAccessRow from './MetricsAccessRow';
@@ -41,7 +42,8 @@ const SignInPane: React.FC = () => {
     accountMode,
     signInModeFromEnvironment,
     loginServices,
-    refreshAuth
+    refreshAuth,
+    holdAuth
   } = useAuth();
   const { notifyError } = useErrorHandler();
   const [editingAccess, setEditingAccess] = useState(false);
@@ -57,7 +59,22 @@ const SignInPane: React.FC = () => {
   const [wipeOpened, setWipeOpened] = useState(false);
   const [wiping, setWiping] = useState(false);
   const [wipeKeptKey, setWipeKeptKey] = useState<string | null>(null);
+  const [wipeFailedServices, setWipeFailedServices] = useState<string[]>([]);
   const [wipeError, setWipeError] = useState<ChangeFailure | null>(null);
+  const releaseWipeHoldRef = useRef<(() => void) | null>(null);
+  const refreshAuthRef = useRef(refreshAuth);
+  refreshAuthRef.current = refreshAuth;
+
+  useEffect(() => {
+    return () => {
+      const release = releaseWipeHoldRef.current;
+      if (release !== null) {
+        releaseWipeHoldRef.current = null;
+        release();
+        void refreshAuthRef.current();
+      }
+    };
+  }, []);
 
   if (!isMainAdmin && authenticationEnabled) {
     return null;
@@ -94,36 +111,52 @@ const SignInPane: React.FC = () => {
     }
   };
 
+  const releaseWipeHold = () => {
+    const release = releaseWipeHoldRef.current;
+    if (release === null) return;
+    releaseWipeHoldRef.current = null;
+    release();
+  };
+
   const wipeAccounts = async () => {
     let stageKey: string | null | undefined;
+    let failedLoginServices: string[] = [];
     try {
       setWiping(true);
+      // Ending every session runs before this request answers, so hold the signed-in view from
+      // the click until failure, reload on dialog close, or unmount.
+      releaseWipeHoldRef.current ??= holdAuth();
       const response = await fetch(
         `${API_BASE}/accounts/wipe`,
         ApiService.getJsonFetchOptions(
           {},
-          { method: 'POST', signal: AbortSignal.timeout(SAVE_TIMEOUT_MS) }
+          { method: 'POST', signal: AbortSignal.timeout(LONG_CHANGE_TIMEOUT_MS) }
         )
       );
-      ({ stageKey } = await ApiService.handleResponse<{
+      const result = await ApiService.handleResponse<{
         message: string;
         stageKey?: string | null;
-      }>(response));
+        failedLoginServices?: string[] | null;
+      }>(response);
+      stageKey = result.stageKey;
+      failedLoginServices = result.failedLoginServices ?? [];
     } catch (err: unknown) {
       const title = t('user.accounts.errors.wipe');
       setWipeError(failedWith(changeFailure(title, err)));
       notifyError(title, err, { silent: true, logLabel: 'Failed to wipe accounts' });
-      // The accounts may be gone, and this sign-in with them, so the state is read again.
-      if (isUnansweredError(err)) void refreshAuth();
+      // Release before re-reading status so a wipe that succeeded server-side still signs out.
+      releaseWipeHold();
+      void refreshAuth();
       setWiping(false);
       return;
     }
 
-    // Sessions the server could not end stay signed in, so the dialog says so and the page reloads
-    // once the person closes it, instead of reloading the notice away.
-    if (stageKey) {
+    // Sessions or persistent game logins the server could not clear stay active, so the dialog
+    // stays open and reloads once closed instead of reloading the notices away.
+    if (stageKey || failedLoginServices.length > 0) {
       setWipeError(null);
-      setWipeKeptKey(stageKey);
+      setWipeKeptKey(stageKey ?? null);
+      setWipeFailedServices(failedLoginServices);
       setWiping(false);
       return;
     }
@@ -132,6 +165,8 @@ const SignInPane: React.FC = () => {
     // sign-out request for the server to refuse.
     window.location.reload();
   };
+
+  const wipeKept = wipeKeptKey !== null || wipeFailedServices.length > 0;
 
   const modeTitle = t(`accessSetup.modes.${accountMode}.title`);
   const headerLines: React.ReactNode[] = signInModeFromEnvironment
@@ -187,12 +222,12 @@ const SignInPane: React.FC = () => {
       <ConfirmationModal
         opened={wipeOpened}
         onClose={() => {
-          if (wipeKeptKey !== null) window.location.reload();
+          if (wipeKept) window.location.reload();
           else setWipeOpened(false);
         }}
         onConfirm={wipeAccounts}
         loading={wiping}
-        confirmDisabled={wipeKeptKey !== null}
+        confirmDisabled={wipeKept}
         title={t('user.accounts.confirm.wipeTitle')}
         confirmLabel={t('user.accounts.actions.wipe')}
         confirmColor="red"
@@ -201,6 +236,13 @@ const SignInPane: React.FC = () => {
         {wipeKeptKey !== null && (
           <Alert color="error" icon={null}>
             {t(wipeKeptKey)}
+          </Alert>
+        )}
+        {wipeFailedServices.length > 0 && (
+          <Alert color="error" icon={null}>
+            {t('user.accounts.confirm.wipeLoginsKept', {
+              services: serviceNames(wipeFailedServices, t)
+            })}
           </Alert>
         )}
         {wipeError !== null && (

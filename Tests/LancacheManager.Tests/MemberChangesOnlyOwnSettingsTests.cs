@@ -12,7 +12,7 @@ namespace LancacheManager.Tests;
 /// <summary>
 /// A member (an account with the User role) changes its own settings and nobody else's. The Users page
 /// sends two writes that name another session, the preference save and the refresh-rate change, and the
-/// server refuses both with 403 when a member names another account's session, even when the request
+/// server answers both with 404 when a member names another account's session, even when the request
 /// is sent by hand. The stored settings of that other account stay as they were.
 /// </summary>
 // The host boots the app on the suite's shared database and shared session (SessionService._authDisabledAdminSession).
@@ -55,8 +55,8 @@ public sealed class MemberChangesOnlyOwnSettingsTests
         foreach (var (route, send) in writes)
         {
             using var answer = await send();
-            if (answer.StatusCode != HttpStatusCode.Forbidden)
-                wrong.Add($"{route} from a member answered {(int)answer.StatusCode}, not 403");
+            if (answer.StatusCode != HttpStatusCode.NotFound)
+                wrong.Add($"{route} from a member answered {(int)answer.StatusCode}, not 404");
         }
 
         var after = await adminClient.GetFromJsonAsync<JsonElement>($"/api/user-preferences/session/{otherSession}");

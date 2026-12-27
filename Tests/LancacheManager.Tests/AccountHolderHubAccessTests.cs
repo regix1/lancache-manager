@@ -251,8 +251,9 @@ public sealed class AccountHolderHubAccessTests
     }
 
     /// <summary>
-    /// A user joins the same download-hub group as an admin, and a guest still joins the guest group. The group that
-    /// carries the sign-in questions of the prefill containers is joined by the role Admin alone, on both ways in.
+    /// A user joins the same download-hub group as an admin for shared events and its own account group for its
+    /// session events, and a guest still joins the guest group. The group that carries the sign-in questions of
+    /// the prefill containers is joined by the role Admin alone, on both ways in.
     /// </summary>
     [Fact]
     public async Task TheDownloadHubPutsAUserInTheSameGroupAsAnAdminAndLeavesAGuestWhereItWas()
@@ -266,6 +267,7 @@ public sealed class AccountHolderHubAccessTests
         var admin = await SessionCookieAsync(host, scope, SessionType.Admin);
         var user = await SessionCookieAsync(host, scope, SessionType.User);
         var guest = await SessionCookieAsync(host, scope, SessionType.Guest);
+        Guid userAccountId = Assert.IsType<UserSession>(user.Items["Session"]).AccountId!.Value;
 
         DownloadHubConnection adminConnection = await ConnectToDownloadHubAsync(host, scope, admin);
         Assert.Equal(
@@ -273,7 +275,7 @@ public sealed class AccountHolderHubAccessTests
             adminConnection.Groups.Joined);
         DownloadHubConnection userConnection = await ConnectToDownloadHubAsync(host, scope, user);
         Assert.Equal(
-            new[] { OwnGroup(userConnection), DownloadHub.AuthenticatedUsersGroup, DownloadHub.AdminGroup, "OtherAdminUsers" },
+            new[] { OwnGroup(userConnection), DownloadHub.AuthenticatedUsersGroup, DownloadHub.AdminGroup, DownloadHub.UserRoleGroup, DownloadHub.AccountGroup(userAccountId) },
             userConnection.Groups.Joined);
         adminConnection.Groups.Joined.Clear();
         await adminConnection.Hub.JoinAuthenticatedGroupAsync();
@@ -282,7 +284,7 @@ public sealed class AccountHolderHubAccessTests
             adminConnection.Groups.Joined);
         userConnection.Groups.Joined.Clear();
         await userConnection.Hub.JoinAuthenticatedGroupAsync();
-        Assert.Equal(new[] { DownloadHub.AdminGroup, "OtherAdminUsers" }, userConnection.Groups.Joined);
+        Assert.Equal(new[] { DownloadHub.AdminGroup, DownloadHub.UserRoleGroup, DownloadHub.AccountGroup(userAccountId) }, userConnection.Groups.Joined);
         DownloadHubConnection guestConnection = await ConnectToDownloadHubAsync(host, scope, guest);
         Assert.Equal(
             new[] { OwnGroup(guestConnection), DownloadHub.AuthenticatedUsersGroup, DownloadHub.GuestGroup },
@@ -438,7 +440,9 @@ public sealed class AccountHolderHubAccessTests
         await host.Application.Services.GetRequiredService<IActivityRegistry>()
             .ReportAsync(ActivityDomains.Schedule, "hub-access", ActivityAspects.Running, isActive: true);
 
-        var admin = await Seeded(await ConnectToDownloadHubAsync(host, scope, await SessionCookieAsync(host, scope, SessionType.Admin)));
+        HttpContext adminRequest = await SessionCookieAsync(host, scope, SessionType.Admin);
+        Guid adminSessionId = adminRequest.GetUserSession()!.Id;
+        var admin = await Seeded(await ConnectToDownloadHubAsync(host, scope, adminRequest));
         var user = await Seeded(await ConnectToDownloadHubAsync(host, scope, await SessionCookieAsync(host, scope, SessionType.User)));
         var guest = await Seeded(await ConnectToDownloadHubAsync(host, scope, await SessionCookieAsync(host, scope, SessionType.Guest)));
 
@@ -446,6 +450,8 @@ public sealed class AccountHolderHubAccessTests
         // presence into the same registry, so the counts move between one connection and the next.
         Assert.Contains(ActivityDomains.Schedule, Domains(admin));
         Assert.Equal(Domains(admin), Domains(user));
+        Assert.DoesNotContain(user.Activities, entry =>
+            entry.Domain == ActivityDomains.UserSession && entry.Key == adminSessionId.ToString());
         Assert.DoesNotContain(ActivityDomains.Schedule, Domains(guest));
 
         static SortedSet<string> Domains(ActivitySnapshot snapshot)

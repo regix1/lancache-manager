@@ -20,10 +20,10 @@ using Microsoft.Extensions.Options;
 namespace LancacheManager.Tests;
 
 /// <summary>
-/// A user-role account changes nobody but itself. Every route that changes another account, another
-/// session, every guest at once, a guest default, another person's prefill or a setting the whole
-/// installation shares answers it 403, even when the request is sent by hand, and the other account
-/// and its session are left as they were.
+/// A user-role account changes nobody but itself. Requests that name another account or another
+/// session answer 404 (not found); every other change to other people, guests, guest defaults,
+/// another person's prefill or a setting the whole installation shares answers 403, even when sent
+/// by hand, and the other account and its session are left as they were.
 /// Its own preference save still goes through. One read is refused as well: the open sign-in question of an
 /// always-on prefill container.
 /// </summary>
@@ -50,71 +50,103 @@ public sealed class UserRoleRefusalTests
         var otherAccount = otherStatus.GetProperty("accountId").GetGuid();
         var madeUpPrefillSession = Guid.NewGuid().ToString("N");
 
-        var requests = new (string Route, Func<Task<HttpResponseMessage>> Send)[]
+        var requests = new (string Route, HttpStatusCode Expected, Func<Task<HttpResponseMessage>> Send)[]
         {
             ("PATCH /api/sessions/{other}/revoke",
+                HttpStatusCode.NotFound,
                 () => member.PatchAsync($"/api/sessions/{otherSession}/revoke", null)),
             ("DELETE /api/sessions/{other}",
+                HttpStatusCode.NotFound,
                 () => member.DeleteAsync($"/api/sessions/{otherSession}")),
             ("PATCH /api/user-preferences/session/{other}/{key}",
+                HttpStatusCode.NotFound,
                 () => member.PatchAsJsonAsync($"/api/user-preferences/session/{otherSession}/sharpCorners", true)),
             ("POST /api/sessions/bulk/reset-to-defaults",
+                HttpStatusCode.Forbidden,
                 () => member.PostAsync("/api/sessions/bulk/reset-to-defaults", null)),
             ("DELETE /api/sessions/bulk/clear-guests",
+                HttpStatusCode.Forbidden,
                 () => member.DeleteAsync("/api/sessions/bulk/clear-guests")),
             ("PUT /api/accounts/{other}",
+                HttpStatusCode.NotFound,
                 () => member.PutAsJsonAsync($"/api/accounts/{otherAccount}", new EditAccountRequest { Username = otherCredentials.Username })),
             ("PUT /api/accounts/{other}/disabled",
+                HttpStatusCode.NotFound,
                 () => member.PutAsJsonAsync($"/api/accounts/{otherAccount}/disabled", new SetAccountDisabledRequest { Disabled = true })),
             ("DELETE /api/accounts/{other}",
+                HttpStatusCode.NotFound,
                 () => member.DeleteAsync($"/api/accounts/{otherAccount}")),
             ("POST /api/prefill-admin/sessions/{id}/terminate",
+                HttpStatusCode.Forbidden,
                 () => member.PostAsJsonAsync($"/api/prefill-admin/sessions/{madeUpPrefillSession}/terminate", new TerminateSessionRequest())),
             ("POST /api/prefill-admin/sessions/terminate-all",
+                HttpStatusCode.Forbidden,
                 () => member.PostAsJsonAsync("/api/prefill-admin/sessions/terminate-all", new TerminateSessionRequest())),
             ("POST /api/prefill-admin/bans/by-session/{id}",
+                HttpStatusCode.Forbidden,
                 () => member.PostAsJsonAsync($"/api/prefill-admin/bans/by-session/{madeUpPrefillSession}", new BanRequest())),
             ("POST /api/prefill-admin/bans",
+                HttpStatusCode.Forbidden,
                 () => member.PostAsJsonAsync("/api/prefill-admin/bans", new BanByUsernameRequest { Username = "someone" })),
             ("POST /api/prefill-admin/bans/{id}/lift",
+                HttpStatusCode.Forbidden,
                 () => member.PostAsync("/api/prefill-admin/bans/1/lift", null)),
             ("POST /api/auth/guest/config/duration",
+                HttpStatusCode.Forbidden,
                 () => member.PostAsJsonAsync("/api/auth/guest/config/duration", new GuestDurationRequest { DurationHours = 6 })),
             ("POST /api/auth/guest/config/lock",
+                HttpStatusCode.Forbidden,
                 () => member.PostAsJsonAsync("/api/auth/guest/config/lock", new GuestLockRequest { IsLocked = true })),
             ("POST /api/auth/guest/prefill/config",
+                HttpStatusCode.Forbidden,
                 () => member.PostAsJsonAsync("/api/auth/guest/prefill/config", new GuestPrefillConfigRequest { EnabledByDefault = true })),
             ("POST /api/auth/guest/epic-prefill/config",
+                HttpStatusCode.Forbidden,
                 () => member.PostAsJsonAsync("/api/auth/guest/epic-prefill/config", new EpicGuestPrefillConfigRequest { EnabledByDefault = true })),
             ("POST /api/auth/guest/battlenet-prefill/config",
+                HttpStatusCode.Forbidden,
                 () => member.PostAsJsonAsync("/api/auth/guest/battlenet-prefill/config", new { enabledByDefault = true, durationHours = 2 })),
             ("POST /api/auth/guest/riot-prefill/config",
+                HttpStatusCode.Forbidden,
                 () => member.PostAsJsonAsync("/api/auth/guest/riot-prefill/config", new { enabledByDefault = true, durationHours = 2 })),
             ("POST /api/auth/guest/xbox-prefill/config",
+                HttpStatusCode.Forbidden,
                 () => member.PostAsJsonAsync("/api/auth/guest/xbox-prefill/config", new XboxGuestPrefillConfigRequest { EnabledByDefault = true })),
             ("PATCH /api/system/default-guest-refresh-rate",
+                HttpStatusCode.Forbidden,
                 () => member.PatchAsJsonAsync("/api/system/default-guest-refresh-rate", new SetRefreshRateRequest { RefreshRate = "STANDARD" })),
             ("PATCH /api/system/guest-refresh-rate-lock",
+                HttpStatusCode.Forbidden,
                 () => member.PatchAsJsonAsync("/api/system/guest-refresh-rate-lock", new GuestRefreshRateLockRequest { Locked = true })),
             ("PATCH /api/system/default-guest-preferences/allowed-time-formats",
+                HttpStatusCode.Forbidden,
                 () => member.PatchAsJsonAsync("/api/system/default-guest-preferences/allowed-time-formats", new SetAllowedTimeFormatsRequest { Formats = ["server-24h", "utc"] })),
             ("PATCH /api/system/default-guest-preferences/clock",
+                HttpStatusCode.Forbidden,
                 () => member.PatchAsJsonAsync("/api/system/default-guest-preferences/clock", new UserPreferencesService.ClockPreferences { UseUtcTimezone = true })),
             ("PATCH /api/system/default-guest-preferences/sharpCorners",
+                HttpStatusCode.Forbidden,
                 () => member.PatchAsJsonAsync("/api/system/default-guest-preferences/sharpCorners", new SetBoolPreferenceRequest { Value = true })),
             ("PATCH /api/system/prefill-defaults",
+                HttpStatusCode.Forbidden,
                 () => member.PatchAsJsonAsync("/api/system/prefill-defaults", new SetPrefillDefaultsRequest { MaxConcurrency = "auto" })),
             ("PUT /api/themes/preferences/guest",
+                HttpStatusCode.Forbidden,
                 () => member.PutAsJsonAsync("/api/themes/preferences/guest", new ThemePreferenceRequest { ThemeId = "dark-default" })),
             ("POST /api/metrics/security",
+                HttpStatusCode.Forbidden,
                 () => member.PostAsJsonAsync("/api/metrics/security", new SetSecurityRequest { Enabled = true })),
             ("POST /api/metrics/security (Reset to default)",
+                HttpStatusCode.Forbidden,
                 () => member.PostAsJsonAsync("/api/metrics/security", new SetSecurityRequest { Enabled = null })),
             ("PATCH /api/system/refresh-rate",
+                HttpStatusCode.Forbidden,
                 () => member.PatchAsJsonAsync("/api/system/refresh-rate", new SetRefreshRateRequest { RefreshRate = "LIVE" })),
             ("DELETE /api/prefill-admin/cache",
+                HttpStatusCode.Forbidden,
                 () => member.DeleteAsync("/api/prefill-admin/cache?service=steam")),
             ("POST /api/accounts",
+                HttpStatusCode.Forbidden,
                 () => member.PostAsJsonAsync("/api/accounts", new CreateAccountRequest { Username = $"made-by-member-{Guid.NewGuid():N}", Password = "Member-Made-9-long" }))
         };
 
@@ -130,11 +162,11 @@ public sealed class UserRoleRefusalTests
             if (question.StatusCode != HttpStatusCode.NotFound)
                 wrong.Add($"GET {QuestionRoute} answered an admin {(int)question.StatusCode}, not 404");
         }
-        foreach (var (route, send) in requests)
+        foreach (var (route, expected, send) in requests)
         {
             using var answer = await send();
-            if (answer.StatusCode != HttpStatusCode.Forbidden)
-                wrong.Add($"{route} answered a user-role account {(int)answer.StatusCode}, not 403");
+            if (answer.StatusCode != expected)
+                wrong.Add($"{route} answered a user-role account {(int)answer.StatusCode}, not {(int)expected}");
         }
 
         using var otherAfter = await adminClient.GetAsync($"/api/accounts/{otherAccount}");

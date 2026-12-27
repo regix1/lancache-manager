@@ -113,9 +113,10 @@ public sealed class DatabaseResetSessionsClearedTests
         Assert.Equal(
             new[] { memberSession, firstGuest, secondGuest }.Select(id => id.ToString()).Order(),
             SessionsNamedTo(sent, DownloadHub.OtherAdminGroup).Order());
+        Assert.Equal([memberSession.ToString()], SessionsNamedTo(sent, DownloadHub.AccountGroup(member.Id)));
         Assert.Equal([firstGuest.ToString()], SessionsNamedTo(sent, DownloadHub.SessionGroup(firstGuest)));
         Assert.Equal([secondGuest.ToString()], SessionsNamedTo(sent, DownloadHub.SessionGroup(secondGuest)));
-        Assert.Equal(4, sent.Invocations.Count(call => call.Args.Contains(SignalREvents.UserSessionsCleared)));
+        Assert.Equal(5, sent.Invocations.Count(call => call.Args.Contains(SignalREvents.UserSessionsCleared)));
     }
 
     internal static IEnumerable<string> SessionsNamedTo(RecordingNotificationProxy sent, string group)

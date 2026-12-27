@@ -357,7 +357,7 @@ public sealed class PrefillRunTests
         await using var fixture = await RunFixture.CreateAsync();
         var run = await fixture.StartAsync("10");
         List<(string Method, object?[] Args)> Updates() => fixture.Recorder.Invocations.Where(call =>
-            call.Method == nameof(ISignalRNotificationService.NotifyAdminAsync)
+            call.Method == nameof(ISignalRNotificationService.NotifySessionAsync)
             && call.Args.Length > 1 && call.Args[0] as string == SignalREvents.PrefillHistoryUpdated).ToList();
         var before = Updates().Count;
 
@@ -1196,7 +1196,7 @@ public sealed class PrefillRunTests
         Assert.Equal("canceled", (await run.Completion.Task.WaitAsync(Bound)).Snapshot.State);
         Assert.False(fixture.Session.Runs.ContainsKey(run.PrefillRunId));
         bool EndedPush((string Method, object?[] Args) call) =>
-            call.Method == nameof(ISignalRNotificationService.NotifyAdminAsync)
+            call.Method == nameof(ISignalRNotificationService.NotifySessionAsync)
             && call.Args.Length > 1 && call.Args[1] is DaemonSessionDto session
             && session.Runs.Any(listed => listed.RunId == run.PrefillRunId && listed.Snapshot.State == "canceled");
         Assert.True(SpinWait.SpinUntil(() => fixture.Recorder.Invocations.ToArray().Any(EndedPush), Bound));
@@ -1685,7 +1685,7 @@ public sealed class PrefillRunTests
         await Assert.ThrowsAsync<DaemonCommandException>(() => start.WaitAsync(Bound));
         await other.WaitAsync(Bound);
         (string Method, object?[] Args)[] Updates() => fixture.Recorder.Invocations.ToArray()
-            .Where(call => call.Method == nameof(ISignalRNotificationService.NotifyAdminAsync)
+            .Where(call => call.Method == nameof(ISignalRNotificationService.NotifySessionAsync)
                 && Equals(call.Args.FirstOrDefault(), SignalREvents.DaemonSessionUpdated)).ToArray();
         bool Lists((string Method, object?[] Args) call) =>
             ((DaemonSessionDto)call.Args[1]!).Runs.Any(listed => listed.RunId == run.PrefillRunId);
@@ -2925,7 +2925,7 @@ public sealed class PrefillRunTests
         Assert.Equal(34, run.CurrentMaxConcurrency);
         // The open page gets the new count once the pass is done.
         Assert.True(SpinWait.SpinUntil(() => fixture.Recorder.Invocations.ToArray().Any(call =>
-            call.Method == nameof(ISignalRNotificationService.NotifyAdminAsync)
+            call.Method == nameof(ISignalRNotificationService.NotifySessionAsync)
             && Equals(call.Args.FirstOrDefault(), SignalREvents.DaemonSessionUpdated)
             && ((DaemonSessionDto)call.Args[1]!).Runs.Any(listed => listed.RunId == run.PrefillRunId
                 && listed.CurrentMaxConcurrency == 34 && listed.AutoConcurrencyCap == DaemonStatus.RequestCeiling)), Bound));

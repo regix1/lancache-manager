@@ -92,6 +92,20 @@ for (const [name, { open, empty, next }] of Object.entries(LISTS))
     ]) {
       const { context, page } = await open(browser, account);
       try {
+        if (name === 'the banned guests' && account === PLAIN) {
+          await page
+            .getByText(t('management.prefillSessions.sessionHistory'), { exact: true })
+            .first()
+            .waitFor();
+          await page.evaluate(settle);
+          const shown = await page.locator('body').evaluate(shownText);
+          assert.ok(
+            !shown.includes(t('management.prefillSessions.bannedUsers.title')),
+            `a plain account still sees Banned Users: ${shown}`
+          );
+          assert.ok(!shown.includes(t(empty)), `a plain account still sees ${empty}: ${shown}`);
+          continue;
+        }
         await page.getByText(t(empty), { exact: true }).first().waitFor();
         await page.evaluate(settle);
         const shown = await page.locator('body').evaluate(shownText);

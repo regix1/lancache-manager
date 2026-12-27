@@ -4,6 +4,7 @@ using LancacheManager.Core.Services;
 using LancacheManager.Core.Services.SteamPrefill;
 using LancacheManager.Hubs;
 using LancacheManager.Middleware;
+using LancacheManager.Security;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
@@ -76,7 +77,9 @@ public class PrefillAdminController : ControllerBase
     #region Session Management
 
     /// <summary>
-    /// Gets all prefill sessions (paginated), less the ones an account the caller may not see started.
+    /// Gets all prefill sessions (paginated) the caller may see. The owner gets every session, an
+    /// administrator gets every session but the owner's, and a user gets only their own plus
+    /// always-on containers without the game account name.
     /// </summary>
     [Authorize(Policy = "AccountHolder")]
     [HttpGet("sessions")]
@@ -88,7 +91,8 @@ public class PrefillAdminController : ControllerBase
         [FromQuery] string? platform = null,
         CancellationToken cancellationToken = default)
     {
-        var caller = HttpContext.GetUserSession();
+        UserSession? caller = HttpContext.GetUserSession();
+        VisibleAccounts visible = await _sessionService.VisibleAccountsAsync(caller, cancellationToken);
         var (sessions, totalCount) = await _sessionService.GetSessionsAsync(caller, page, pageSize, status, platform, cancellationToken);
 
         // Also get in-memory sessions for live data from all services
@@ -102,10 +106,16 @@ public class PrefillAdminController : ControllerBase
         // Enrich DB sessions with live data.
         // DaemonSession.Id is a 16-char daemon-local id (string); PrefillSession.SessionId is a Guid.
         // Compare via their canonical string forms so matching remains consistent.
-        var enrichedSessions = sessions.Select(s =>
+        List<PrefillSessionDto> enrichedSessions = sessions.Select(s =>
         {
-            var liveSession = liveSessions.FirstOrDefault(ls => ls.Id == s.SessionId);
-            return PrefillSessionDto.FromEntity(s, liveSession);
+            DaemonSession? liveSession = liveSessions.FirstOrDefault(ls => ls.Id == s.SessionId);
+            PrefillSessionDto sessionRow = PrefillSessionDto.FromEntity(s, liveSession);
+            if (visible.OwnAccountId is not null && sessionRow.IsPersistent)
+            {
+                sessionRow.Username = null;
+                sessionRow.AccountUsername = null;
+            }
+            return sessionRow;
         }).ToList();
 
         var (lastCacheIp, lastCacheIpSource) = GetLastPrefillCacheRouting();
@@ -141,29 +151,37 @@ public class PrefillAdminController : ControllerBase
     }
 
     /// <summary>
-    /// Gets all currently active (in-memory) sessions, less the ones an account the caller may not see
-    /// started.
+    /// Gets all currently active (in-memory) sessions the caller may see. The owner gets every
+    /// session, an administrator gets every session but the owner's, and a user gets only their own
+    /// (including a live session whose stored row has not been written yet) plus always-on
+    /// containers without the game account name.
     /// </summary>
     /// <remarks>
-    /// <see cref="DaemonSessionDto.UserId"/> is the auth session that created the container, the
-    /// same id the session list withholds, so this list is filtered on the same rule.
+    /// <see cref="DaemonSessionDto.UserId"/> is the auth session that created the container, so this
+    /// list uses the same visibility rule as the session list.
     /// </remarks>
     [Authorize(Policy = "AccountHolder")]
     [HttpGet("sessions/active")]
     [ProducesResponseType(typeof(List<DaemonSessionDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<List<DaemonSessionDto>>> GetActiveSessionsAsync(CancellationToken cancellationToken = default)
     {
-        var caller = HttpContext.GetUserSession();
-        var sessions = GetDaemons().SelectMany(daemon => daemon.GetAllSessions(includeTerminating: true))
+        UserSession? caller = HttpContext.GetUserSession();
+        VisibleAccounts visibleAccounts = await _sessionService.VisibleAccountsAsync(caller, cancellationToken);
+        List<DaemonSession> sessions = GetDaemons().SelectMany(daemon => daemon.GetAllSessions(includeTerminating: true))
             .ToList();
 
         var visible = new List<DaemonSessionDto>();
-        foreach (var session in sessions)
+        foreach (DaemonSession session in sessions)
         {
-            if (await _sessionService.CallerMaySeeSessionAsync(caller, session.Id, cancellationToken))
+            bool canSee = await _sessionService.CallerMaySeeSessionAsync(caller, session.Id, cancellationToken)
+                || (visibleAccounts.OwnAccountId is not null && caller is not null && session.UserId == caller.Id);
+            if (!canSee)
             {
-                visible.Add(DaemonSessionDto.FromSession(session));
+                continue;
             }
+
+            DaemonSessionDto sessionSnapshot = DaemonSessionDto.FromSession(session);
+            visible.Add(visibleAccounts.OwnAccountId is not null && sessionSnapshot.IsPersistent ? sessionSnapshot.WithoutAccount() : sessionSnapshot);
         }
 
         return Ok(visible);
@@ -342,23 +360,30 @@ public class PrefillAdminController : ControllerBase
     #region Ban Management
 
     /// <summary>
-    /// Gets all active bans, less the acting session id on any ban an account the caller may not see
-    /// placed.
+    /// Gets all active bans. The owner gets every ban, an administrator gets every ban without the
+    /// owner's acting session id, and a user gets an empty list.
     /// </summary>
     /// <remarks>
-    /// A ban is a shared moderation record, so every row is answered. What is withheld is
-    /// <see cref="BannedPrefillUserDto.BannedBySessionId"/>, the same id the session list withholds.
+    /// For administrators a ban is a shared moderation record, so every row is answered and only
+    /// <see cref="BannedPrefillUserDto.BannedBySessionId"/> is withheld when it belongs to the owner.
     /// </remarks>
     [Authorize(Policy = "AccountHolder")]
     [HttpGet("bans")]
     [ProducesResponseType(typeof(List<BannedPrefillUserDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<List<BannedPrefillUserDto>>> GetBansAsync([FromQuery] bool includeLifted = false, CancellationToken cancellationToken = default)
     {
+        UserSession? caller = HttpContext.GetUserSession();
+        VisibleAccounts visible = await _sessionService.VisibleAccountsAsync(caller, cancellationToken);
+        if (visible.OwnAccountId is not null)
+        {
+            return Ok(new List<BannedPrefillUserDto>());
+        }
+
         var bans = includeLifted
             ? await _sessionService.GetAllBansAsync(cancellationToken)
             : await _sessionService.GetActiveBansAsync(cancellationToken);
 
-        var hiddenSessionIds = await _sessionService.HiddenSessionIdsAsync(HttpContext.GetUserSession(), cancellationToken);
+        var hiddenSessionIds = await _sessionService.HiddenSessionIdsAsync(caller, cancellationToken);
 
         return Ok(bans.Select(b => new BannedPrefillUserDto
         {

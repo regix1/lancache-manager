@@ -860,6 +860,9 @@ test('case J: AuthenticationManager.handleRegenerate uses a 120 s limit, reports
       setRotatedStageKey: () => undefined,
       setRotatedKey: () => undefined,
       setRegenerateError: (update) => errors.push(shownText(update)),
+      holdAuth: () => () => undefined,
+      releaseRotationHoldRef: { current: null },
+      releaseRotationHold: () => undefined,
       failedAttempt,
       getChangeErrorMessage: (error) =>
         isUnansweredError(error) ? 'common.errors.changeNoAnswer' : String(error),
@@ -925,6 +928,7 @@ test('case K: handleTerminateAll and handleBanBySession hold busy until real Api
         liftHookCallback(sessionsFile, 'useCallback', 'ApiService.getPrefillBans(true)'),
         {
           mockMode: false,
+          sessionType: 'admin',
           bansRequestRef: { current: 0 },
           setLoadingBans: () => undefined,
           ApiService: api,

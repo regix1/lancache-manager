@@ -26,7 +26,7 @@ import { useAuth } from '@contexts/useAuth';
 import { useMockMode } from '@contexts/useMockMode';
 import { DisabledActionGate } from '@components/features/management/DisabledActionGate';
 import { formatSessionTimeRemaining } from '@utils/timeFormatters';
-import { getChangeErrorMessage, getErrorMessage, isUnansweredError } from '@utils/error';
+import { getChangeErrorMessage, getErrorMessage } from '@utils/error';
 import { LONG_CHANGE_TIMEOUT_MS } from '@utils/saveQueue';
 import { failedAttempt, type FailureAttempt } from '@utils/failureAttempt';
 import { useHeldValue } from '@hooks/useHeldValue';
@@ -44,6 +44,7 @@ const AuthenticationManager: React.FC<AuthenticationManagerProps> = ({ onError, 
   const {
     authMode,
     refreshAuth,
+    holdAuth,
     logout,
     startGuestSession,
     sessionExpiresAt,
@@ -96,6 +97,27 @@ const AuthenticationManager: React.FC<AuthenticationManagerProps> = ({ onError, 
   // Set while the rotated-key dialog's dismiss reads the status, so the detector below opens sign-in
   // only when that read says this window was signed out.
   const rotationDismissed = useRef(false);
+  const releaseRotationHoldRef = useRef<(() => void) | null>(null);
+  const refreshAuthRef = useRef(refreshAuth);
+  refreshAuthRef.current = refreshAuth;
+
+  const releaseRotationHold = useCallback(() => {
+    const release = releaseRotationHoldRef.current;
+    if (release === null) return;
+    releaseRotationHoldRef.current = null;
+    release();
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      const release = releaseRotationHoldRef.current;
+      if (release !== null) {
+        releaseRotationHoldRef.current = null;
+        release();
+        void refreshAuthRef.current();
+      }
+    };
+  }, []);
 
   useEffect(() => {
     checkAuth();
@@ -278,6 +300,9 @@ const AuthenticationManager: React.FC<AuthenticationManagerProps> = ({ onError, 
 
   const handleRegenerate = async () => {
     setRegenerating(true);
+    // The rotation ends every session before answering with the only copy of the new key, so hold
+    // the signed-in view from the click until failure, dialog close, or unmount.
+    releaseRotationHoldRef.current ??= holdAuth();
 
     try {
       const response = await fetch(
@@ -298,8 +323,9 @@ const AuthenticationManager: React.FC<AuthenticationManagerProps> = ({ onError, 
       // Shown in the confirmation rather than as a toast: the refusal is about the button that was
       // just pressed, and the dialog stays open to carry it.
       setRegenerateError(failedAttempt(getChangeErrorMessage(error)));
-      // A key that did change ended this session, so the state is read again.
-      if (isUnansweredError(error)) void refreshAuth();
+      // Release before re-reading status so a rotation that ended the session updates the window.
+      releaseRotationHold();
+      void refreshAuth();
     } finally {
       setRegenerating(false);
     }
@@ -310,6 +336,7 @@ const AuthenticationManager: React.FC<AuthenticationManagerProps> = ({ onError, 
     // status read runs before the key is cleared, and the detector opens sign-in only when that read
     // says this window is signed out: a rotation that kept the sessions leaves this window signed in.
     rotationDismissed.current = true;
+    releaseRotationHold();
     await refreshAuth();
     setRotatedKey(null);
   };

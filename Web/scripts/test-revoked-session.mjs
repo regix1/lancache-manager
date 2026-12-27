@@ -107,18 +107,26 @@ test('a revoked session stops reporting itself signed in and drops its live feed
       )
     )
   ];
-  const clearAuthState = new Function(
-    'authService',
-    ...calledNames,
-    `return (${handler.getText(contextFile)});`
-  )(
-    authService,
-    ...calledNames.map((name) =>
-      name === 'notifyAuthSessionUpdated' ? () => dispatched.push(name) : () => undefined
-    )
-  );
+  const makeHandler = (sessionHoldCountRef) =>
+    new Function(
+      'authService',
+      'sessionHoldCountRef',
+      ...calledNames,
+      `return (${handler.getText(contextFile)});`
+    )(
+      authService,
+      sessionHoldCountRef,
+      ...calledNames.map((name) =>
+        name === 'notifyAuthSessionUpdated' ? () => dispatched.push(name) : () => undefined
+      )
+    );
 
-  clearAuthState();
+  // While a wipe or rotation hold is active, clearing auth state must leave the service untouched.
+  makeHandler({ current: 1 })();
+  assert.equal(authService.isAuthenticated, true, 'a held session was cleared by clearAuthState');
+  assert.deepEqual(dispatched, [], 'a held session dispatched AUTH_SESSION_UPDATED');
+
+  makeHandler({ current: 0 })();
 
   assert.equal(
     authService.isAuthenticated,

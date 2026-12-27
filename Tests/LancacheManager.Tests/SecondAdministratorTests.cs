@@ -131,14 +131,15 @@ public sealed class SecondAdministratorTests
             DaemonDeps deps = PrefillLoginRunTests.NewDeps(notifications: notifications);
             var containers = new RecordingContainerGateway();
             using PrefillDaemonServiceBase daemon = PrefillContainerOrchestrationTests.BuildDaemon(service, deps, containers);
+            Guid ownerUserId = Guid.NewGuid();
             var session = new DaemonSession
             {
                 Id = "asks-a-question",
-                UserId = Guid.NewGuid(),
+                UserId = ownerUserId,
                 Platform = service.ToString(),
                 IsPersistent = persistent,
                 IsTemporary = !persistent && !mainAdmin,
-                OwnedByMainAdmin = mainAdmin,
+                Audience = new SessionAudience(ownerUserId, MainAdminOnly: mainAdmin, OwnGroup: false),
                 Status = DaemonSessionStatus.Active,
                 AuthState = DaemonAuthState.LoggingIn,
                 Client = new FakeReconnectDaemonClient(),

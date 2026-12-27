@@ -95,4 +95,10 @@ public sealed class AccountWipeResponse : MessageResponse
     /// Null when every session ended.
     /// </summary>
     public string? StageKey { get; init; }
+
+    /// <summary>
+    /// Always-on prefill services whose login was not cleared within the wipe time limit.
+    /// Empty when every service with a login was cleared.
+    /// </summary>
+    public IReadOnlyList<PrefillPlatform> FailedLoginServices { get; init; } = [];
 }

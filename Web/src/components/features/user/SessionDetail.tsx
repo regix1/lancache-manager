@@ -84,7 +84,7 @@ const SessionDetail: React.FC<SessionDetailProps> = ({
   onDelete
 }) => {
   const { t } = useTranslation();
-  const { accountId, authenticationEnabled, refreshAuth, logout, sessionType } = useAuth();
+  const { accountId, authenticationEnabled, refreshAuth, logout } = useAuth();
   const { notifyError } = useErrorHandler();
   const { getSessionPreferences, loadSessionPreferences, isLoaded } = useSessionPreferences();
   const [loggingOut, setLoggingOut] = useState(false);
@@ -185,15 +185,17 @@ const SessionDetail: React.FC<SessionDetailProps> = ({
 
   // The primary admin cannot be edited, disabled or deleted, and nobody disables or deletes the
   // account they are signed in with, so those items are left out rather than shown disabled.
-  // A user-role account changes only its own account's sessions; the server refuses the rest.
-  const mayChange = sessionType !== 'user' || session.accountId === accountId;
-  const accountItems = account !== null && !account.isMainAdmin && mayChange ? account : null;
+  const accountItems = account !== null && !account.isMainAdmin ? account : null;
   const canRemoveAccount = accountItems !== null && accountItems.id !== accountId;
   // Revoke and Delete session share this rule. The shared session is remade on the next request while
   // sign-in is off, so it offers neither.
-  const canDeleteSession =
-    mayChange && active && !session.isCurrentSession && !session.isSharedSession;
+  const canDeleteSession = active && !session.isCurrentSession && !session.isSharedSession;
   const name = sessionName(session, t);
+  const canChangeOwnPassword =
+    account !== null &&
+    account.isMainAdmin &&
+    account.id === accountId &&
+    account.hasPassword === true;
 
   // UTC is a third clock rather than a variation on local-vs-server, so it is tested first. While
   // the preferences are out, the hidden pane holds the row with the default clock.
@@ -283,7 +285,7 @@ const SessionDetail: React.FC<SessionDetailProps> = ({
   const readsEnded =
     !accountUnread &&
     (!active || prefsReadEnded) &&
-    (!active || !mayChange || guestDefaultsLoaded || guestDefaultsError !== null);
+    (!active || guestDefaultsLoaded || guestDefaultsError !== null);
 
   return (
     // An account's header has two lines under its name; a guest's or an ended session's has one.
@@ -316,7 +318,7 @@ const SessionDetail: React.FC<SessionDetailProps> = ({
                 {t('activeSessions.actions.revoke')}
               </Button>
             )}
-            {!active && mayChange && (
+            {!active && (
               <Button
                 variant="default"
                 size="sm"
@@ -326,7 +328,7 @@ const SessionDetail: React.FC<SessionDetailProps> = ({
                 {t('activeSessions.actions.delete')}
               </Button>
             )}
-            {(accountItems !== null || canDeleteSession) && (
+            {(accountItems !== null || canChangeOwnPassword || canDeleteSession) && (
               <RowActionsMenu
                 open={menuOpen}
                 onOpenChange={setMenuOpen}
@@ -335,6 +337,16 @@ const SessionDetail: React.FC<SessionDetailProps> = ({
               >
                 {(close: () => void) => (
                   <>
+                    {canChangeOwnPassword && account !== null && (
+                      <ActionMenuItem
+                        onClick={() => {
+                          close();
+                          accountActions.onEdit(account);
+                        }}
+                      >
+                        {t('user.panes.menu.changePassword')}
+                      </ActionMenuItem>
+                    )}
                     {accountItems !== null && (
                       <ActionMenuItem
                         onClick={() => {
@@ -427,7 +439,7 @@ const SessionDetail: React.FC<SessionDetailProps> = ({
           </dl>
         </PaneSection>
 
-        {active && mayChange && guestDefaultsError !== null && (
+        {active && guestDefaultsError !== null && (
           <ErrorBlock
             title={t('user.guest.errors.loadDefaults')}
             message={guestDefaultsError}
@@ -437,7 +449,7 @@ const SessionDetail: React.FC<SessionDetailProps> = ({
           />
         )}
 
-        {active && mayChange && (
+        {active && (
           <SessionPreferences
             key={session.id}
             session={session}

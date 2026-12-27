@@ -98,7 +98,7 @@ public class SessionService
 
     // Marks a session present or absent in the unified activity registry. Best-effort: the registry
     // swallows its own broadcast failures, so a presence update never disrupts the session operation.
-    private Task ReportSessionPresenceAsync(Guid sessionId, bool present, bool mainAdminOnly = false)
+    private Task ReportSessionPresenceAsync(Guid sessionId, bool present, SessionAudience? audience = null)
     {
         if (_activityRegistry is null)
         {
@@ -106,7 +106,7 @@ public class SessionService
         }
 
         return _activityRegistry.ReportAsync(
-            ActivityDomains.UserSession, sessionId.ToString(), ActivityAspects.Present, present, mainAdminOnly: mainAdminOnly);
+            ActivityDomains.UserSession, sessionId.ToString(), ActivityAspects.Present, present, audience: audience);
     }
 
     /// <summary>
@@ -173,7 +173,12 @@ public class SessionService
         context.UserSessions.Add(session);
         await context.SaveChangesAsync();
 
-        await ReportSessionPresenceAsync(session.Id, true, mainAdminOnly: account?.IsMainAdmin == true);
+        var audience = new SessionAudience(
+            session.Id,
+            MainAdminOnly: account?.IsMainAdmin == true,
+            OwnGroup: false,
+            UserAccountId: session.SessionType == SessionType.User ? account?.Id : null);
+        await ReportSessionPresenceAsync(session.Id, true, audience);
         return (rawToken, session);
     }
 
@@ -474,9 +479,13 @@ public class SessionService
         session.PreviousTokenValidUntilUtc = null;
         session.TokenRenewalDueAtUtc = tokenRenewalDueAtUtc;
 
-        var mainAdminOnly = persistedSession.AccountId is { } accountId
-            && await MainAdminVisibility.OwnsInstallationAsync(context, accountId);
-        await ReportSessionPresenceAsync(sessionId, true, mainAdminOnly: mainAdminOnly);
+        var audience = new SessionAudience(
+            sessionId,
+            MainAdminOnly: persistedSession.AccountId is { } accountId
+                && await MainAdminVisibility.OwnsInstallationAsync(context, accountId),
+            OwnGroup: persistedSession.SessionType == SessionType.Guest,
+            UserAccountId: persistedSession.SessionType == SessionType.User ? persistedSession.AccountId : null);
+        await ReportSessionPresenceAsync(sessionId, true, audience);
         return (rawToken, session);
     }
 
@@ -642,7 +651,10 @@ public class SessionService
         _logger.LogInformation("Created guest session {SessionId} for IP {IP}, expires in {Hours}h",
             session.Id, session.IpAddress, durationHours);
         await SeedGuestDefaultsAsync(session.Id);
-        await ReportSessionPresenceAsync(session.Id, true);
+        await ReportSessionPresenceAsync(
+            session.Id,
+            true,
+            new SessionAudience(session.Id, MainAdminOnly: false, OwnGroup: true));
         return (rawToken, session);
     }
 
@@ -1044,8 +1056,10 @@ public class SessionService
     /// password session unless the mode uses passwords or the account is the primary administrator, who
     /// may always sign in with a password, and a single sign-on session unless
     /// <see cref="AccessService.AllowsExternalSession"/> still allows the account. A session with no recorded
-    /// sign-in method was created before the method was stored. It came from single sign-on when its account
-    /// has no password, and is kept otherwise or when it is the primary administrator's.
+    /// sign-in method was created before the method was stored. On a switch to a mode without passwords
+    /// it ends for every ordinary account; in a password mode it ends when its account has no password
+    /// and <see cref="AccessService.AllowsExternalSession"/> refuses it. The primary administrator's
+    /// session is always kept.
     /// <paramref name="keepSessionId"/> names the session that saved the change, which stays signed in.
     /// </summary>
     public async Task<int> EndSessionsTheModeRefusesAsync(AccessService access, IServiceProvider requestServices, Guid? keepSessionId)
@@ -1066,8 +1080,9 @@ public class SessionService
                 SignInMethod.Password => !access.UsesPassword() && !access.AllowsOwnerPassword(row.Account),
                 SignInMethod.External => !access.AllowsExternalSession(row.Account),
                 _ => !row.Account.IsMainAdmin
-                    && string.IsNullOrEmpty(row.Account.PasswordHash)
-                    && !access.AllowsExternalSession(row.Account)
+                    && (!access.UsesPassword()
+                        || (string.IsNullOrEmpty(row.Account.PasswordHash)
+                            && !access.AllowsExternalSession(row.Account)))
             })
             .Select(row => row.Id)
             .ToList();
@@ -1225,9 +1240,10 @@ public class SessionService
     /// Get active sessions with pagination (excludes revoked/expired).
     /// </summary>
     /// <remarks>
-    /// <paramref name="caller"/> hides the owner's sessions from every caller that is not that
-    /// account, the same rule the account list uses. Pagination is applied after the filter so a
-    /// hidden row cannot occupy a page slot.
+    /// <paramref name="caller"/> applies <see cref="MainAdminVisibility.VisibleAccountsAsync"/>:
+    /// the owner gets every session, an administrator gets every session but the owner's, and a
+    /// user-role account gets only its own. Pagination is applied after the filter so a hidden row
+    /// cannot occupy a page slot.
     /// </remarks>
     public async Task<(List<UserSession> Sessions, int TotalCount)> GetActiveSessionsPagedAsync(
         int page,
@@ -1237,10 +1253,10 @@ public class SessionService
     {
         var now = DateTime.UtcNow;
         using var context = _dbContextFactory.CreateDbContext();
-        var hiddenAccountId = await MainAdminVisibility.HiddenAccountIdAsync(context, caller, cancellationToken);
+        VisibleAccounts visible = await MainAdminVisibility.VisibleAccountsAsync(context, caller, cancellationToken);
         var query = MainAdminVisibility.SessionsVisibleTo(
                 context.UserSessions.AsNoTracking().Where(s => !s.IsRevoked && s.ExpiresAtUtc > now),
-                hiddenAccountId)
+                visible)
             .OrderByDescending(s => s.LastSeenAtUtc);
 
         var totalCount = await query.CountAsync(cancellationToken);
@@ -1259,10 +1275,10 @@ public class SessionService
     {
         var now = DateTime.UtcNow;
         using var context = _dbContextFactory.CreateDbContext();
-        var hiddenAccountId = await MainAdminVisibility.HiddenAccountIdAsync(context, caller, cancellationToken);
+        VisibleAccounts visible = await MainAdminVisibility.VisibleAccountsAsync(context, caller, cancellationToken);
         return await MainAdminVisibility.SessionsVisibleTo(
                 context.UserSessions.AsNoTracking().Where(s => s.IsRevoked || s.ExpiresAtUtc <= now),
-                hiddenAccountId)
+                visible)
             .OrderByDescending(s => s.RevokedAtUtc ?? s.ExpiresAtUtc)
             .ToListAsync(cancellationToken);
     }
@@ -1273,56 +1289,41 @@ public class SessionService
         return await MainAdminVisibility.MaySeeMainAdminAsync(context, caller, cancellationToken);
     }
 
-    /// <summary>
-    /// Whether the caller may see or name this session. A session the list withholds answers false
-    /// so revoke, delete and preference writes cannot reach it by id. A session that is not there
-    /// answers true so the existing not-found path still runs.
-    /// </summary>
-    public async Task<bool> CallerMaySeeSessionAsync(UserSession? caller, Guid sessionId, CancellationToken cancellationToken = default)
+    public async Task<VisibleAccounts> VisibleAccountsAsync(UserSession? caller, CancellationToken cancellationToken = default)
     {
-        using var context = _dbContextFactory.CreateDbContext();
-        var hiddenAccountId = await MainAdminVisibility.HiddenAccountIdAsync(context, caller, cancellationToken);
-        if (hiddenAccountId is null)
-        {
-            return true;
-        }
-
-        var accountId = await context.UserSessions
-            .AsNoTracking()
-            .Where(s => s.Id == sessionId)
-            .Select(s => s.AccountId)
-            .FirstOrDefaultAsync(cancellationToken);
-
-        return accountId != hiddenAccountId;
+        using AppDbContext context = _dbContextFactory.CreateDbContext();
+        return await MainAdminVisibility.VisibleAccountsAsync(context, caller, cancellationToken);
     }
 
     /// <summary>
-    /// Whether the caller may change this session: its preferences, refresh rate, revoke or delete.
-    /// A user-role account changes only the sessions its own account holds; every other caller keeps
-    /// what <see cref="CallerMaySeeSessionAsync"/> allows. A session that is not there answers true so
-    /// the existing not-found path still runs.
+    /// Whether the caller may see or name this session. A session excluded by
+    /// <see cref="MainAdminVisibility.VisibleAccountsAsync"/> answers false so reads, revoke,
+    /// delete and preference writes cannot reach it by id. A session that is not there answers
+    /// true so the existing not-found path still runs.
     /// </summary>
-    public async Task<bool> CallerMayChangeSessionAsync(UserSession? caller, Guid sessionId)
+    public async Task<bool> CallerMaySeeSessionAsync(UserSession? caller, Guid sessionId, CancellationToken cancellationToken = default)
     {
-        if (caller?.SessionType != SessionType.User)
+        using AppDbContext context = _dbContextFactory.CreateDbContext();
+        VisibleAccounts visible = await MainAdminVisibility.VisibleAccountsAsync(context, caller, cancellationToken);
+        if (visible is { OwnAccountId: null, HiddenAccountId: null })
         {
             return true;
         }
 
-        using var context = _dbContextFactory.CreateDbContext();
         var target = await context.UserSessions
             .AsNoTracking()
             .Where(s => s.Id == sessionId)
             .Select(s => new { s.AccountId })
-            .FirstOrDefaultAsync();
+            .FirstOrDefaultAsync(cancellationToken);
 
-        return target is null || (target.AccountId is { } accountId && accountId == caller.AccountId);
+        return target is null || visible.Includes(target.AccountId);
     }
 
     /// <summary>
-    /// Whose browsers an event about this session reaches: the account holders who may see it, the same rule as
-    /// <see cref="CallerMaySeeSessionAsync"/>, and a guest's own windows. Ask before the row is deleted. When the row is gone or
-    /// cannot be read, only the main administrator and the session's own windows are told.
+    /// Whose browsers an event about this session reaches: the administrators who may see it (the same rule as
+    /// <see cref="CallerMaySeeSessionAsync"/>), a user-role account's own windows, and a guest's own windows.
+    /// Ask before the row is deleted. When the row is gone or cannot be read, only the main administrator and
+    /// the session's own windows are told.
     /// </summary>
     public async Task<SessionAudience> GetAudienceAsync(Guid sessionId)
     {
@@ -1362,14 +1363,15 @@ public class SessionService
             .ToList();
     }
 
-    private static IQueryable<SessionAudience> StoredAudiences(AppDbContext context, IReadOnlyCollection<Guid> sessionIds)
+    internal static IQueryable<SessionAudience> StoredAudiences(AppDbContext context, IReadOnlyCollection<Guid> sessionIds)
         => context.UserSessions
             .AsNoTracking()
             .Where(s => sessionIds.Contains(s.Id))
             .Select(s => new SessionAudience(
                 s.Id,
                 context.UserAccounts.Any(a => a.Id == s.AccountId && a.IsMainAdmin),
-                s.SessionType == SessionType.Guest));
+                s.SessionType == SessionType.Guest,
+                s.SessionType == SessionType.User ? s.AccountId : null));
 
     private static SessionAudience HiddenAudience(Guid sessionId)
         => new(sessionId, MainAdminOnly: true, OwnGroup: true);
@@ -1425,13 +1427,13 @@ public class SessionService
 
         session.LastSeenAtUtc = now;
 
-        // At most once a minute for each session, to the account holders whose Users page lists it
-        SessionAudience audience = await GetAudienceAsync(session.Id);
-        PushOrder.Send(() => _signalR.NotifyAdminAsync(SignalREvents.SessionLastSeenUpdated, new
+        // At most once a minute for each session, to the administrators who may see it and its user-role account
+        SessionAudience audience = await GetAudienceAsync(session.Id) with { OwnGroup = false };
+        PushOrder.Send(() => _signalR.NotifySessionAsync(SignalREvents.SessionLastSeenUpdated, new
         {
             sessionId = session.Id.ToString(),
             lastSeenAt = now
-        }, audience.MainAdminOnly));
+        }, audience));
     }
 
     /// <summary>

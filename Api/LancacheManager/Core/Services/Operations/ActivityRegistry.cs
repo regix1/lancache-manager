@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Hubs;
 using LancacheManager.Models;
+using LancacheManager.Security;
 
 namespace LancacheManager.Core.Services;
 
@@ -20,7 +21,7 @@ public class ActivityRegistry : IActivityRegistry
     // Active entries keyed by (domain, key, aspect) - a value tuple with structural equality, so no
     // composite string key is needed. Guarded by _gate; never read/written outside it.
     private readonly Dictionary<(string Domain, string Key, string Aspect), ActivityItem> _active = new();
-    private readonly HashSet<(string Domain, string Key, string Aspect)> _mainAdminOnly = new();
+    private readonly Dictionary<(string Domain, string Key, string Aspect), SessionAudience> _audiences = new();
     private readonly SemaphoreSlim _gate = new(1, 1);
     // Counts the reports and replaces of each (domain, aspect). Written under _gate; read without it by pollers.
     private readonly ConcurrentDictionary<(string Domain, string Aspect), long> _scopeVersions = new();
@@ -44,7 +45,7 @@ public class ActivityRegistry : IActivityRegistry
         }
     }
 
-    public async Task ReportAsync(string domain, string key, string aspect, bool isActive, int activeCount = 1, bool mainAdminOnly = false)
+    public async Task ReportAsync(string domain, string key, string aspect, bool isActive, int activeCount = 1, SessionAudience? audience = null)
     {
         var downloads = CaptureDownloads();
         await _gate.WaitAsync();
@@ -53,15 +54,16 @@ public class ActivityRegistry : IActivityRegistry
             // Counted even when nothing changes: an absent report for an entry not yet listed still outdates a
             // poller's set read before it.
             _scopeVersions.AddOrUpdate((domain, aspect), 1, (_, version) => version + 1);
+            HashSet<Guid> accounts = HeldAccountsLocked();
             var changed = ApplyDownloadsLocked(downloads);
-            if (ApplyLocked(domain, key, aspect, isActive, activeCount, mainAdminOnly: mainAdminOnly))
+            if (ApplyLocked(domain, key, aspect, isActive, activeCount, audience: audience))
             {
                 changed = true;
             }
 
             if (changed)
             {
-                await BroadcastLockedAsync();
+                await BroadcastLockedAsync(accounts);
             }
         }
         finally
@@ -70,7 +72,7 @@ public class ActivityRegistry : IActivityRegistry
         }
     }
 
-    public async Task ReplaceAsync(string domain, string aspect, IReadOnlyDictionary<string, int> activeKeys, IReadOnlySet<string>? mainAdminOnlyKeys = null, long? ifUnchangedSince = null)
+    public async Task ReplaceAsync(string domain, string aspect, IReadOnlyDictionary<string, int> activeKeys, IReadOnlyDictionary<string, SessionAudience>? audiences = null, long? ifUnchangedSince = null)
     {
         var downloads = CaptureDownloads();
         await _gate.WaitAsync();
@@ -82,6 +84,7 @@ public class ActivityRegistry : IActivityRegistry
             }
 
             _scopeVersions.AddOrUpdate((domain, aspect), 1, (_, current) => current + 1);
+            HashSet<Guid> accounts = HeldAccountsLocked();
             var changed = ApplyDownloadsLocked(downloads);
 
             // Drop any key currently active in this (domain, aspect) that is no longer present.
@@ -91,14 +94,16 @@ public class ActivityRegistry : IActivityRegistry
             foreach (var id in stale)
             {
                 _active.Remove(id);
-                _mainAdminOnly.Remove(id);
+                _audiences.Remove(id);
                 changed = true;
             }
 
             foreach (var (key, count) in activeKeys)
             {
-                var isMainAdminOnly = mainAdminOnlyKeys?.Contains(key) == true;
-                if (ApplyLocked(domain, key, aspect, count > 0, count <= 0 ? 1 : count, mainAdminOnly: isMainAdminOnly))
+                SessionAudience? audience = audiences is not null && audiences.TryGetValue(key, out SessionAudience found)
+                    ? found
+                    : null;
+                if (ApplyLocked(domain, key, aspect, count > 0, count <= 0 ? 1 : count, audience: audience))
                 {
                     changed = true;
                 }
@@ -106,7 +111,7 @@ public class ActivityRegistry : IActivityRegistry
 
             if (changed)
             {
-                await BroadcastLockedAsync();
+                await BroadcastLockedAsync(accounts);
             }
         }
         finally
@@ -122,9 +127,10 @@ public class ActivityRegistry : IActivityRegistry
         await _gate.WaitAsync();
         try
         {
+            HashSet<Guid> accounts = HeldAccountsLocked();
             if (ApplyDownloadsLocked(snapshot))
             {
-                await BroadcastLockedAsync();
+                await BroadcastLockedAsync(accounts);
             }
         }
         finally
@@ -133,7 +139,7 @@ public class ActivityRegistry : IActivityRegistry
         }
     }
 
-    public async Task<ActivitySnapshot> GetSnapshotAsync(bool includeMainAdminOnly = true)
+    public async Task<ActivitySnapshot> GetSnapshotAsync(VisibleAccounts visible = default)
     {
         var downloads = CaptureDownloads();
         await _gate.WaitAsync();
@@ -144,7 +150,7 @@ public class ActivityRegistry : IActivityRegistry
                 _revision++;
             }
 
-            return SnapshotLocked(includeMainAdminOnly);
+            return SnapshotLocked(visible.Includes);
         }
         finally
         {
@@ -223,14 +229,21 @@ public class ActivityRegistry : IActivityRegistry
         bool isActive,
         int activeCount,
         DateTime? activeUntilUtc = null,
-        bool mainAdminOnly = false)
+        SessionAudience? audience = null)
     {
         var id = (domain, key, aspect);
         if (isActive && activeCount > 0)
         {
-            var visibilityChanged = mainAdminOnly
-                ? _mainAdminOnly.Add(id)
-                : _mainAdminOnly.Remove(id);
+            bool visibilityChanged;
+            if (audience is { } value)
+            {
+                visibilityChanged = !_audiences.TryGetValue(id, out SessionAudience current) || current != value;
+                _audiences[id] = value;
+            }
+            else
+            {
+                visibilityChanged = _audiences.Remove(id);
+            }
             if (_active.TryGetValue(id, out var existing) &&
                 existing.ActiveCount == activeCount &&
                 existing.ActiveUntilUtc == activeUntilUtc &&
@@ -251,14 +264,20 @@ public class ActivityRegistry : IActivityRegistry
             return true;
         }
 
-        _mainAdminOnly.Remove(id);
+        _audiences.Remove(id);
         return _active.Remove(id);
     }
 
-    private ActivitySnapshot SnapshotLocked(bool includeMainAdminOnly = true)
+    private HashSet<Guid> HeldAccountsLocked()
+        => _audiences.Values
+            .Where(audience => audience.UserAccountId.HasValue)
+            .Select(audience => audience.UserAccountId!.Value)
+            .ToHashSet();
+
+    private ActivitySnapshot SnapshotLocked(Func<SessionAudience, bool> includes)
     {
         var activities = _active
-            .Where(kvp => includeMainAdminOnly || !_mainAdminOnly.Contains(kvp.Key))
+            .Where(kvp => !_audiences.TryGetValue(kvp.Key, out SessionAudience audience) || includes(audience))
             .Select(kvp => kvp.Value)
             .OrderBy(v => v.Domain, StringComparer.Ordinal)
             .ThenBy(v => v.Key, StringComparer.Ordinal)
@@ -287,10 +306,11 @@ public class ActivityRegistry : IActivityRegistry
         };
     }
 
-    private async Task BroadcastLockedAsync()
+    private async Task BroadcastLockedAsync(HashSet<Guid> accounts)
     {
         _revision++;
-        var snapshot = SnapshotLocked(includeMainAdminOnly: true);
+        accounts.UnionWith(HeldAccountsLocked());
+        ActivitySnapshot snapshot = SnapshotLocked(_ => true);
         try
         {
             await _notifications.NotifyGroupAsync(
@@ -304,7 +324,7 @@ public class ActivityRegistry : IActivityRegistry
 
         try
         {
-            var otherAdminSnapshot = SnapshotLocked(includeMainAdminOnly: false);
+            ActivitySnapshot otherAdminSnapshot = SnapshotLocked(audience => !audience.MainAdminOnly);
             await _notifications.NotifyGroupAsync(
                 DownloadHub.OtherAdminGroup, SignalREvents.ActivityUpdated, otherAdminSnapshot);
         }
@@ -316,13 +336,29 @@ public class ActivityRegistry : IActivityRegistry
 
         try
         {
-            var guestSnapshot = ToGuestVisibleSnapshot(snapshot);
+            ActivitySnapshot guestSnapshot = ToGuestVisibleSnapshot(snapshot);
             await _notifications.NotifyGuestAsync(SignalREvents.ActivityUpdated, guestSnapshot);
         }
         catch (Exception ex)
         {
             // Non-fatal: a failed presence broadcast must never break the domain work that reported it.
             _logger.LogWarning(ex, "Failed to broadcast {Event} snapshot to guests", SignalREvents.ActivityUpdated);
+        }
+
+        foreach (Guid accountId in accounts)
+        {
+            try
+            {
+                var visible = new VisibleAccounts(OwnAccountId: accountId, HiddenAccountId: null);
+                ActivitySnapshot accountSnapshot = SnapshotLocked(visible.Includes);
+                await _notifications.NotifyGroupAsync(
+                    DownloadHub.AccountGroup(accountId), SignalREvents.ActivityUpdated, accountSnapshot);
+            }
+            catch (Exception ex)
+            {
+                // Non-fatal: a failed presence broadcast must never break the domain work that reported it.
+                _logger.LogWarning(ex, "Failed to broadcast {Event} snapshot to account {AccountId}", SignalREvents.ActivityUpdated, accountId);
+            }
         }
     }
 }

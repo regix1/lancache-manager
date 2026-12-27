@@ -286,7 +286,7 @@ public abstract partial class PrefillDaemonServiceBase
             // After the Stop caller has its failure, so the admin Prefill Sessions page shows the error state
             // without a reload; the answer never waits behind this send. Admins only: the session's own pages
             // already get the Stop's answer, and a retried Stop resends their end only to unfinished connections.
-            var ownedByMainAdmin = await IsOwnedByMainAdminAsync(session);
+            SessionAudience audience = await GetAudienceAsync(session);
             await session.SessionUpdateSend.WaitAsync();
             try
             {
@@ -295,7 +295,7 @@ public abstract partial class PrefillDaemonServiceBase
                 {
                     update = DaemonSessionDto.FromSession(session);
                 }
-                await _notifications.NotifyAdminAsync(EventSessionUpdated, update, ownedByMainAdmin);
+                await NotifySessionAdminsAsync(audience, session.IsPersistent, EventSessionUpdated, update);
             }
             finally
             {

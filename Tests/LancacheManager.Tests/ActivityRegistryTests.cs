@@ -217,12 +217,32 @@ public class ActivityRegistryTests
             item.Domain == ActivityDomains.Schedule && item.Key == "logRotation");
     }
 
+    [Fact]
+    public async Task WhenLastEntryOfAnAccountEndsItsAccountGroupGetsSnapshotWithoutItAsync()
+    {
+        ActivityRegistry activity = CreateRegistry(out RecordingNotifier notifier);
+        Guid accountId = Guid.NewGuid();
+        Guid sessionId = Guid.NewGuid();
+        var audience = new SessionAudience(sessionId, MainAdminOnly: false, OwnGroup: false, UserAccountId: accountId);
+
+        await activity.ReportAsync(ActivityDomains.UserSession, sessionId.ToString(), ActivityAspects.Present, true, audience: audience);
+        await activity.ReportAsync(ActivityDomains.UserSession, sessionId.ToString(), ActivityAspects.Present, false);
+
+        string accountGroup = DownloadHub.AccountGroup(accountId);
+        Assert.True(
+            notifier.GroupSnapshots.TryGetValue(accountGroup, out List<ActivitySnapshot>? snapshots) && snapshots.Count == 2,
+            $"Expected 2 snapshots for {accountGroup}");
+        Assert.Contains(snapshots[0].Activities, a => a.Key == sessionId.ToString());
+        Assert.DoesNotContain(snapshots[1].Activities, a => a.Key == sessionId.ToString());
+    }
+
     /// <summary>
     /// Records every <c>ActivityUpdated</c> payload; all other notification methods are inert no-ops.
     /// </summary>
     private sealed class RecordingNotifier : ISignalRNotificationService
     {
         public List<ActivitySnapshot> ActivitySnapshots { get; } = new();
+        public Dictionary<string, List<ActivitySnapshot>> GroupSnapshots { get; } = new(StringComparer.Ordinal);
 
         public Task NotifyAllAsync(string eventName, object? data = null)
         {
@@ -252,11 +272,19 @@ public class ActivityRegistryTests
             RecordIfActivitySnapshot(eventName, data);
             return Task.CompletedTask;
         }
-        public Task NotifyAdminAsync(string eventName, object? body, bool mainAdminOnly) => NotifyAdminAsync(eventName, body);
         public Task NotifySessionAsync(string eventName, object? body, SessionAudience audience) => Task.CompletedTask;
         public Task NotifyGuestAsync(string eventName, object? data = null) => Task.CompletedTask;
         public Task NotifyGroupAsync(string groupName, string eventName, object? message = null)
         {
+            if (eventName == SignalREvents.ActivityUpdated && message is ActivitySnapshot snapshot)
+            {
+                if (!GroupSnapshots.TryGetValue(groupName, out List<ActivitySnapshot>? list))
+                {
+                    list = new List<ActivitySnapshot>();
+                    GroupSnapshots[groupName] = list;
+                }
+                list.Add(snapshot);
+            }
             if (string.Equals(groupName, "MainAdminUsers", StringComparison.Ordinal))
             {
                 RecordIfActivitySnapshot(eventName, message);

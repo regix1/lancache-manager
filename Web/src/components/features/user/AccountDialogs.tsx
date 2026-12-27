@@ -30,6 +30,8 @@ interface AccountDialogsProps {
   /** The account waiting for delete confirmation, or null. */
   confirmation: AccountConfirmation | null;
   onConfirmationClose: () => void;
+  /** Live account list, used to show whether the open account is disabled. */
+  accounts: UserAccount[];
   saveAccount: UserAccountsState['saveAccount'];
   changeOwnPassword: UserAccountsState['changeOwnPassword'];
   deleteAccount: UserAccountsState['deleteAccount'];
@@ -42,6 +44,7 @@ const AccountDialogs: React.FC<AccountDialogsProps> = ({
   onEditorClose,
   confirmation,
   onConfirmationClose,
+  accounts,
   saveAccount,
   changeOwnPassword,
   deleteAccount
@@ -54,6 +57,11 @@ const AccountDialogs: React.FC<AccountDialogsProps> = ({
   const shownEditor = useHeldValue(editor);
   // The server sets the reader's own password only with the current one, in a request of its own.
   const ownAccount = shownEditor?.account != null && shownEditor.account.id === accountId;
+  const mainAdminOwnPassword = ownAccount && shownEditor.account?.isMainAdmin === true;
+  const accountDisabled =
+    shownEditor?.account != null &&
+    accounts.find((candidate: UserAccount) => candidate.id === shownEditor.account?.id)
+      ?.isDisabled === true;
   const [saving, setSaving] = useState(false);
   const [savingOwnPassword, setSavingOwnPassword] = useState(false);
   const [formError, setFormError] = useState<FailureAttempt | null>(null);
@@ -122,6 +130,11 @@ const AccountDialogs: React.FC<AccountDialogsProps> = ({
     try {
       setSaving(true);
       setSavingOwnPassword(newOwnPassword);
+      if (mainAdminOwnPassword) {
+        await changeOwnPassword(open.currentPassword, open.password);
+        onEditorClose();
+        return;
+      }
       const answer = await save(open.account);
       if (answer.status === 'stale') {
         setFormError(null);
@@ -193,37 +206,43 @@ const AccountDialogs: React.FC<AccountDialogsProps> = ({
           }
         }}
         title={
-          shownEditor?.account
-            ? t('user.accounts.form.editTitle', { username: shownEditor.account.username })
-            : t('user.accounts.form.createTitle')
+          mainAdminOwnPassword
+            ? t('user.panes.menu.changePassword')
+            : shownEditor?.account
+              ? t('user.accounts.form.editTitle', { username: shownEditor.account.username })
+              : t('user.accounts.form.createTitle')
         }
       >
         {shownEditor && (
           <div className="confirmation-modal__content">
-            <div>
-              <FormField label={t('user.accounts.form.username')}>
-                {(field) => (
-                  <input
-                    {...field}
-                    ref={usernameRef}
-                    type="text"
-                    autoComplete="username"
-                    className="w-full px-3 text-sm themed-input control-h-md"
-                    value={shownEditor.username}
-                    readOnly={savingOwnPassword}
-                    onChange={(event: React.ChangeEvent<HTMLInputElement>) =>
-                      onEditorChange({ ...shownEditor, username: event.target.value })
-                    }
-                  />
-                )}
-              </FormField>
-            </div>
+            {!mainAdminOwnPassword && (
+              <div>
+                <FormField label={t('user.accounts.form.username')}>
+                  {(field) => (
+                    <input
+                      {...field}
+                      ref={usernameRef}
+                      type="text"
+                      autoComplete="username"
+                      className="w-full px-3 text-sm themed-input control-h-md"
+                      value={shownEditor.username}
+                      readOnly={savingOwnPassword}
+                      onChange={(event: React.ChangeEvent<HTMLInputElement>) =>
+                        onEditorChange({ ...shownEditor, username: event.target.value })
+                      }
+                    />
+                  )}
+                </FormField>
+              </div>
+            )}
 
             {ownAccount && shownEditor.account?.hasPassword !== false && (
               <div>
                 <PasswordField
                   label={t('user.accounts.form.currentPassword')}
-                  hint={t('user.accounts.form.currentPasswordHint')}
+                  hint={
+                    mainAdminOwnPassword ? undefined : t('user.accounts.form.currentPasswordHint')
+                  }
                   autoComplete="current-password"
                   inputClassName="w-full px-3 text-sm themed-input control-h-md"
                   value={shownEditor.currentPassword}
@@ -245,7 +264,11 @@ const AccountDialogs: React.FC<AccountDialogsProps> = ({
                       ? t('user.accounts.form.newPassword')
                       : t('user.accounts.form.password')
                   }
-                  hint={shownEditor.account ? t('user.accounts.form.passwordHint') : undefined}
+                  hint={
+                    shownEditor.account && !mainAdminOwnPassword
+                      ? t('user.accounts.form.passwordHint')
+                      : undefined
+                  }
                   autoComplete="new-password"
                   inputClassName="w-full px-3 text-sm themed-input control-h-md"
                   value={shownEditor.password}
@@ -275,6 +298,12 @@ const AccountDialogs: React.FC<AccountDialogsProps> = ({
               </p>
             )}
 
+            {accountDisabled && (
+              <Alert color="warning" className="w-full">
+                {t('user.accounts.form.disabledNotice')}
+              </Alert>
+            )}
+
             <div className="confirmation-modal__actions">
               <Button variant="default" disabled={saving} onClick={onEditorClose}>
                 {t('common.cancel')}
@@ -284,11 +313,13 @@ const AccountDialogs: React.FC<AccountDialogsProps> = ({
                 color="primary"
                 loading={saving}
                 disabled={
-                  shownEditor.username.trim().length === 0 ||
-                  (shownEditor.account === null && shownEditor.password.length === 0) ||
-                  (ownAccount &&
-                    shownEditor.password.length > 0 &&
-                    shownEditor.currentPassword.length === 0)
+                  mainAdminOwnPassword
+                    ? shownEditor.currentPassword.length === 0 || shownEditor.password.length === 0
+                    : shownEditor.username.trim().length === 0 ||
+                      (shownEditor.account === null && shownEditor.password.length === 0) ||
+                      (ownAccount &&
+                        shownEditor.password.length > 0 &&
+                        shownEditor.currentPassword.length === 0)
                 }
                 onClick={() => submitEditor(shownEditor)}
               >

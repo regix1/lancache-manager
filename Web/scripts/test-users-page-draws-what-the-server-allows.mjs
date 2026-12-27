@@ -123,6 +123,7 @@ const mountUsersPage = async ({ viewer, sessions, stored, guestsLocked, pick }) 
   const PaneSection = inert('PaneSection');
   const ToggleSwitch = inert('ToggleSwitch');
   const Button = inert('Button');
+  const SegmentedControl = inert('SegmentedControl');
   const tree = await featureTree(USERS, 'UserTab', {
     React: { ...React, ...hooks },
     ...hooks,
@@ -185,6 +186,7 @@ const mountUsersPage = async ({ viewer, sessions, stored, guestsLocked, pick }) 
     },
     ApiService: api,
     SAVE_TIMEOUT_MS: 30000,
+    LONG_CHANGE_TIMEOUT_MS: 120000,
     themeService: {
       loadThemes: async () => ({
         themes: [{ meta: { id: 'dark-default', name: 'Dark' } }],
@@ -208,7 +210,8 @@ const mountUsersPage = async ({ viewer, sessions, stored, guestsLocked, pick }) 
     PaneSettingRow,
     PaneSection,
     ToggleSwitch,
-    Button
+    Button,
+    SegmentedControl
   });
   const view = () => draw(() => tree.draw(tree.Root({})));
   const settle = async () => {
@@ -242,7 +245,16 @@ const mountUsersPage = async ({ viewer, sessions, stored, guestsLocked, pick }) 
       drawn,
       (element) => element.type === Button && textOf(element) === CREATE_ACCOUNT
     ).length > 0;
-  return { view, settle, rateLockRow, createAccountShown };
+  const filterValues = (drawn) => {
+    const [control] = elementsIn(drawn).filter(
+      (element) =>
+        element.type === SegmentedControl &&
+        element.props.options?.some((option) => option.value === 'signedIn')
+    );
+    assert.ok(control, 'the Users list drew no filter control');
+    return control.props.options.map((option) => option.value);
+  };
+  return { view, settle, rateLockRow, createAccountShown, filterValues };
 };
 
 const ADMIN = {
@@ -337,4 +349,45 @@ test('Create account is offered to an admin and not to a user-role account', asy
     false,
     'a user-role account is offered Create account, which the server refuses for that role'
   );
+});
+
+test('the role user gets three list filters without Guests, and an admin gets four', async () => {
+  const member = {
+    ...ADMIN,
+    accountId: 'account-member',
+    isMainAdmin: false,
+    sessionType: 'user',
+    sessionId: 'session-member'
+  };
+  const memberSession = sessionRow({
+    id: 'session-member',
+    sessionType: 'user',
+    accountId: 'account-member',
+    username: 'member',
+    isCurrentSession: true
+  });
+  const adminPage = await mountUsersPage({
+    viewer: ADMIN,
+    sessions: [ADMIN_SESSION],
+    stored: { 'session-admin': {} },
+    guestsLocked: true,
+    pick: null
+  });
+  await adminPage.settle();
+  assert.deepEqual(adminPage.filterValues(adminPage.view()), [
+    'signedIn',
+    'accounts',
+    'guests',
+    'ended'
+  ]);
+
+  const memberPage = await mountUsersPage({
+    viewer: member,
+    sessions: [memberSession],
+    stored: { 'session-member': {} },
+    guestsLocked: true,
+    pick: null
+  });
+  await memberPage.settle();
+  assert.deepEqual(memberPage.filterValues(memberPage.view()), ['signedIn', 'accounts', 'ended']);
 });

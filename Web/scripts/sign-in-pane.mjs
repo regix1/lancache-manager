@@ -5,6 +5,14 @@ import { compileTree, make } from './transpile-module.mjs';
 import { changeFailure, failedWith, isUnansweredError } from './failure-attempt.mjs';
 
 const { usesOidc } = await import(await compileTree('../src/utils/accountMode.ts'));
+const persistentConstantsUrl = await compileTree(
+  '../src/components/features/prefill/persistentPrefillConstants.ts'
+);
+const { serviceNames } = await import(
+  await compileTree('../src/components/features/management/sections/clientsSave.ts', {
+    '@components/features/prefill/persistentPrefillConstants': persistentConstantsUrl
+  })
+);
 
 /**
  * The Sign-in pane of the Users page drawn by hand: the shipped `SignInPane` on the shared hook
@@ -38,7 +46,8 @@ export const mountSignInPane = (useAuth, bindings = {}) => {
       usesOidc,
       changeFailure,
       isUnansweredError,
-      SAVE_TIMEOUT_MS: 30000,
+      LONG_CHANGE_TIMEOUT_MS: 120000,
+      serviceNames,
       failedWith,
       API_BASE: '/api',
       ...bindings

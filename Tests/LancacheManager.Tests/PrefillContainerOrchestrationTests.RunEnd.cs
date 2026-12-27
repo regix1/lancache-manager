@@ -135,7 +135,7 @@ public sealed partial class PrefillContainerOrchestrationTests
 
         Assert.Equal(2, run.TerminalCompletedFlag);
         var adminUpdate = fixture.Recorder.Invocations.Last(invocation =>
-            invocation.Method == nameof(ISignalRNotificationService.NotifyAdminAsync)
+            invocation.Method == nameof(ISignalRNotificationService.NotifySessionAsync)
             && (string?)invocation.Args[0] == SignalREvents.DaemonSessionUpdated);
         Assert.Equal(0, Assert.IsType<DaemonSessionDto>(adminUpdate.Args[1]).ActiveRunCount);
         var pageUpdate = fixture.Recorder.Invocations.Last(invocation =>
