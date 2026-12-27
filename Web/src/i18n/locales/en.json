@@ -8008,7 +8008,6 @@
       "daemonNotInitialized": "Prefill service not ready"
     },
     "prefillSession": {
-      "superseded": "Superseded by new prefill operation",
       "stopped": "Session stopped",
       "expired": "Session expired",
       "serviceShutdown": "Service shut down",

@@ -7965,7 +7965,6 @@
       "daemonNotInitialized": "预填充服务未就绪"
     },
     "prefillSession": {
-      "superseded": "已被新的预填充操作取代",
       "stopped": "会话已停止",
       "expired": "会话已过期",
       "serviceShutdown": "服务已关闭",

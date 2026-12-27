@@ -620,19 +620,6 @@ test('a failed service names itself and its reason in the reader language', asyn
   );
 });
 
-test('a superseded history row stored as a key is read as a sentence', async () => {
-  await translator.changeLanguage('zh');
-  assert.equal(
-    translateStageKeyMessage('signalr.prefillSession.superseded'),
-    '已被新的预填充操作取代'
-  );
-  // Rows written before the key was introduced still hold English, and are shown as they are.
-  assert.equal(
-    translateStageKeyMessage('Superseded by new prefill operation'),
-    'Superseded by new prefill operation'
-  );
-});
-
 test('every scheduled prefill and session key is translated with the same placeholders', () => {
   const leaves = (node, prefix) =>
     Object.entries(node).flatMap(([key, value]) =>
