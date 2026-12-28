@@ -773,6 +773,39 @@ public class PrefillSessionService
     }
 
     /// <summary>
+    /// Whether any persistent session row for <paramref name="platform"/> recorded a finished sign-in
+    /// after <paramref name="orderedAtUtc"/>. Checks every row because an image update creates a newer
+    /// row carrying the earlier sign-in time, and requires <see cref="PrefillSession.LastLoginAtUtc"/>
+    /// to be later than <see cref="PrefillSession.CreatedAtUtc"/> because a fresh row starts with both equal.
+    /// </summary>
+    public async Task<bool> HasPersistentLoginAfterAsync(
+        PrefillPlatform platform, DateTime orderedAtUtc, CancellationToken cancellationToken)
+    {
+        await using AppDbContext context = await _contextFactory.CreateDbContextAsync(cancellationToken);
+
+        return await context.PrefillSessions
+            .AsNoTracking()
+            .AnyAsync(
+                session => session.IsPersistent
+                    && session.Platform == platform
+                    && session.LastLoginAtUtc > orderedAtUtc
+                    && session.LastLoginAtUtc > session.CreatedAtUtc,
+                cancellationToken);
+    }
+
+    /// <summary>
+    /// Whether the account row for <paramref name="accountId"/> still exists.
+    /// </summary>
+    public async Task<bool> AccountExistsAsync(Guid accountId, CancellationToken cancellationToken)
+    {
+        await using AppDbContext context = await _contextFactory.CreateDbContextAsync(cancellationToken);
+
+        return await context.UserAccounts
+            .AsNoTracking()
+            .AnyAsync(account => account.Id == accountId, cancellationToken);
+    }
+
+    /// <summary>
     /// Marks orphaned sessions (sessions marked as Active in DB but not in memory).
     /// Called on startup to detect containers that may still be running, and again before a later use of a
     /// container when Docker was not ready then. The rows of <paramref name="liveSessionIds"/>, the sessions

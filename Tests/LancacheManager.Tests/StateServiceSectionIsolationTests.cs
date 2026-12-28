@@ -559,7 +559,12 @@ public sealed class StateServiceSectionIsolationTests : IDisposable
         CacheGenerationChangedAtUtc = new DateTime(2034, 6, 7, 8, 9, 10, DateTimeKind.Utc),
         PrefillInstallId = "a1b2c3d4e5f6",
         PersistentPrefillVolumes = new() { ["Steam"] = "lancache-prefill-persistent-steam-a1b2c3d4e5f6" },
-        PersistentLoginClearsOwed = new() { "Steam" },
+        PersistentLoginClearsOwed = new()
+        {
+            ["Steam"] = new PersistentLoginClearOrder(
+                new DateTime(2034, 6, 7, 8, 9, 10, DateTimeKind.Utc),
+                Guid.Parse("11111111-2222-3333-4444-555555555555"))
+        },
         DefaultGuestMaxThreadCount = 6,
         EpicGuestPrefillEnabledByDefault = true,
         EpicGuestPrefillDurationHours = 1,
@@ -719,7 +724,7 @@ public sealed class StateServiceSectionIsolationTests : IDisposable
                 root[sectionKey]!.AsObject()["__corrupt__"] = 123;
                 break;
             case "PersistentLoginClearsOwed":
-                root[sectionKey] = "not-an-array";
+                root[sectionKey] = "not-an-object";
                 break;
             // Durable-cursor compounds: a member of the wrong type fails the deserialize (then member salvage runs).
             case "LogProcessing":

@@ -3994,11 +3994,11 @@ public abstract partial class PrefillDaemonServiceBase
         }
     }
 
-    // Guards the open clear-order count, the prior owed flag, and the state write for this platform.
+    // Guards the open clear-order count, the prior owed record, and the state write for this platform.
     // Never acquire _dockerStartWorkSync or read LoginClearOwed while holding this lock.
     private readonly object _loginClearSync = new();
     private int _loginClearOrders;
-    private bool _loginClearOwedBefore;
+    private PersistentLoginClearOrder? _loginClearBefore;
     private bool _loginClearPaid;
 
     private void TryClearOwedMarkLocked()
@@ -4028,7 +4028,8 @@ public abstract partial class PrefillDaemonServiceBase
         }
     }
 
-    internal static List<PrefillDaemonServiceBase> OrderPersistentLoginClear(IServiceProvider services)
+    internal static List<PrefillDaemonServiceBase> OrderPersistentLoginClear(
+        IServiceProvider services, Guid? wipeCallerAccountId = null)
     {
         var ordered = new List<PrefillDaemonServiceBase>();
         foreach (PrefillPlatform platform in Enum.GetValues<PrefillPlatform>().Where(candidate => candidate.RequiresLogin()))
@@ -4040,7 +4041,7 @@ public abstract partial class PrefillDaemonServiceBase
             }
             catch (Exception ex)
             {
-                services.GetService<ILogger<PrefillDaemonServiceBase>>()?.LogWarning(
+                services.GetRequiredService<ILogger<PrefillDaemonServiceBase>>().LogWarning(
                     ex, "Could not resolve the {Platform} daemon while ordering persistent login clear", platform);
                 continue;
             }
@@ -4052,16 +4053,27 @@ public abstract partial class PrefillDaemonServiceBase
 
             lock (daemon._loginClearSync)
             {
+                PersistentLoginClearOrder? existing = daemon._loginClearPaid
+                    ? null
+                    : daemon._stateService.GetPersistentLoginClearOrder(daemon.Platform);
                 if (daemon._loginClearOrders == 0)
                 {
-                    daemon._loginClearOwedBefore = !daemon._loginClearPaid
-                        && daemon._stateService.IsPersistentLoginClearOwed(daemon.Platform);
+                    daemon._loginClearBefore = existing;
                 }
                 daemon._loginClearPaid = false;
                 daemon._loginClearOrders++;
+                DateTime orderedAtUtc = DateTime.UtcNow;
+                if (daemon.GetActivePersistentSession()?.LastLoginAt is { } activeLoginAt && activeLoginAt > orderedAtUtc)
+                {
+                    orderedAtUtc = activeLoginAt;
+                }
+                Guid? callerId = wipeCallerAccountId is null
+                    ? null
+                    : existing is not null ? existing.WipeCallerAccountId : wipeCallerAccountId;
                 try
                 {
-                    daemon._stateService.SetPersistentLoginClearOwed(daemon.Platform, true);
+                    daemon._stateService.SetPersistentLoginClearOrder(
+                        daemon.Platform, new PersistentLoginClearOrder(orderedAtUtc, callerId));
                 }
                 catch (Exception ex)
                 {
@@ -4076,21 +4088,45 @@ public abstract partial class PrefillDaemonServiceBase
         return ordered;
     }
 
-    internal static void SettlePersistentLoginClear(IReadOnlyList<PrefillDaemonServiceBase> ordered, bool clearStarted)
+    internal static void SettlePersistentLoginClear(
+        IReadOnlyList<PrefillDaemonServiceBase> ordered, bool clearStarted, Guid? unknownWipeCallerId = null)
     {
         foreach (PrefillDaemonServiceBase daemon in ordered)
         {
             lock (daemon._loginClearSync)
             {
+                PersistentLoginClearOrder? stored = daemon._stateService.GetPersistentLoginClearOrder(daemon.Platform);
                 // A paid mark proves this service signed out after the newest order, so shutdown must not re-owe it.
-                if (clearStarted && !daemon._loginClearPaid && (daemon._stopping || daemon._daemonStopBudget.CanBeCanceled))
+                if (!daemon._loginClearPaid && stored is not null)
                 {
-                    daemon._loginClearOwedBefore = true;
+                    if (clearStarted && (daemon._stopping || daemon._daemonStopBudget.CanBeCanceled))
+                    {
+                        daemon._loginClearBefore = stored;
+                    }
+                    else if (!clearStarted && unknownWipeCallerId is { } callerId)
+                    {
+                        daemon._loginClearBefore ??= stored with { WipeCallerAccountId = callerId };
+                    }
                 }
                 daemon._loginClearOrders--;
-                if (daemon._loginClearOrders == 0 && !daemon._loginClearOwedBefore)
+                if (daemon._loginClearOrders == 0)
                 {
-                    daemon.TryClearOwedMarkLocked();
+                    if (daemon._loginClearBefore is null)
+                    {
+                        daemon.TryClearOwedMarkLocked();
+                    }
+                    else if (stored != daemon._loginClearBefore)
+                    {
+                        try
+                        {
+                            daemon._stateService.SetPersistentLoginClearOrder(daemon.Platform, daemon._loginClearBefore);
+                        }
+                        catch (Exception ex)
+                        {
+                            daemon._logger.LogWarning(
+                                ex, "Could not restore the owed persistent {Platform} login clear mark", daemon.Platform);
+                        }
+                    }
                 }
             }
         }
@@ -4281,7 +4317,7 @@ public abstract partial class PrefillDaemonServiceBase
         {
             lock (_loginClearSync)
             {
-                _loginClearOwedBefore = false;
+                _loginClearBefore = null;
                 // The login is already cleared; a failed write records the mark as paid and keeps the cleared result.
                 TryClearOwedMarkLocked();
             }

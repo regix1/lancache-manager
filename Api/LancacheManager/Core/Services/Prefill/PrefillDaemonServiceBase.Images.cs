@@ -500,6 +500,10 @@ public abstract partial class PrefillDaemonServiceBase
             await ConnectDockerAsync(cancellationToken);
             await RunOwedDockerStartWorkAsync(cancellationToken);
         }
+        else if (LoginClearOwed)
+        {
+            await FinishOwedLoginClearAsync(cancellationToken);
+        }
 
         if (!_containerGateway.IsAvailable)
         {

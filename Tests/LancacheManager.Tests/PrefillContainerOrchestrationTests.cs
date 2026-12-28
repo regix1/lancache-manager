@@ -5131,7 +5131,7 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
         protected int _validityDays;
         private string _installId = TestInstallId;
         private readonly Dictionary<PrefillPlatform, string> _persistentVolumes = new();
-        private readonly HashSet<PrefillPlatform> _loginClearsOwed = new();
+        private readonly Dictionary<PrefillPlatform, PersistentLoginClearOrder> _loginClearsOwed = new();
         private readonly Dictionary<string, DateTime> _lastRuns = new(StringComparer.Ordinal);
 
         public static IStateService New(ScheduledPrefillConfigDto config, int validityDays)
@@ -5190,7 +5190,7 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
 
             if (targetMethod?.Name == nameof(IStateService.IsPersistentLoginClearOwed))
             {
-                return _loginClearsOwed.Contains((PrefillPlatform)args![0]!);
+                return _loginClearsOwed.ContainsKey((PrefillPlatform)args![0]!);
             }
 
             if (targetMethod?.Name == nameof(IStateService.SetPersistentLoginClearOwed))
@@ -5198,12 +5198,25 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
                 PrefillPlatform platform = (PrefillPlatform)args![0]!;
                 if ((bool)args[1]!)
                 {
-                    _loginClearsOwed.Add(platform);
+                    _loginClearsOwed[platform] = new PersistentLoginClearOrder(DateTime.UtcNow);
                 }
                 else
                 {
                     _loginClearsOwed.Remove(platform);
                 }
+                return null;
+            }
+
+            if (targetMethod?.Name == nameof(IStateService.GetPersistentLoginClearOrder))
+            {
+                return _loginClearsOwed.TryGetValue((PrefillPlatform)args![0]!, out PersistentLoginClearOrder? order)
+                    ? order
+                    : null;
+            }
+
+            if (targetMethod?.Name == nameof(IStateService.SetPersistentLoginClearOrder))
+            {
+                _loginClearsOwed[(PrefillPlatform)args![0]!] = (PersistentLoginClearOrder)args[1]!;
                 return null;
             }
 
@@ -5238,7 +5251,7 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
         private int _validityDays;
         private string _installId = TestInstallId;
         private readonly Dictionary<PrefillPlatform, string> _persistentVolumes = new();
-        private readonly HashSet<PrefillPlatform> _loginClearsOwed = new();
+        private readonly Dictionary<PrefillPlatform, PersistentLoginClearOrder> _loginClearsOwed = new();
         private readonly Dictionary<string, DateTime> _lastRuns = new(StringComparer.Ordinal);
 
         public int Reads { get; private set; }
@@ -5309,7 +5322,7 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
 
             if (targetMethod?.Name == nameof(IStateService.IsPersistentLoginClearOwed))
             {
-                return _loginClearsOwed.Contains((PrefillPlatform)args![0]!);
+                return _loginClearsOwed.ContainsKey((PrefillPlatform)args![0]!);
             }
 
             if (targetMethod?.Name == nameof(IStateService.SetPersistentLoginClearOwed))
@@ -5317,12 +5330,25 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
                 PrefillPlatform platform = (PrefillPlatform)args![0]!;
                 if ((bool)args[1]!)
                 {
-                    _loginClearsOwed.Add(platform);
+                    _loginClearsOwed[platform] = new PersistentLoginClearOrder(DateTime.UtcNow);
                 }
                 else
                 {
                     _loginClearsOwed.Remove(platform);
                 }
+                return null;
+            }
+
+            if (targetMethod?.Name == nameof(IStateService.GetPersistentLoginClearOrder))
+            {
+                return _loginClearsOwed.TryGetValue((PrefillPlatform)args![0]!, out PersistentLoginClearOrder? order)
+                    ? order
+                    : null;
+            }
+
+            if (targetMethod?.Name == nameof(IStateService.SetPersistentLoginClearOrder))
+            {
+                _loginClearsOwed[(PrefillPlatform)args![0]!] = (PersistentLoginClearOrder)args[1]!;
                 return null;
             }
 

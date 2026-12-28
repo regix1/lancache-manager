@@ -2867,7 +2867,7 @@ public class StateService : IStateService
         state.ScheduledPrefillServiceLastActualRunUtc ??= new Dictionary<string, DateTime>();
         state.PrefillMarkingCursorsUtc ??= new Dictionary<string, DateTime>();
         state.PersistentPrefillVolumes ??= new Dictionary<string, string>();
-        state.PersistentLoginClearsOwed ??= new List<string>();
+        state.PersistentLoginClearsOwed ??= new Dictionary<string, PersistentLoginClearOrder>();
         MigrateScheduledPrefillKeys(state);
 
         // LEGACY: decrypt the migrated-away Steam auth token (present only in a pre-migration file)
@@ -3571,7 +3571,7 @@ public class StateService : IStateService
     {
         lock (_lock)
         {
-            return GetState().PersistentLoginClearsOwed.Contains(platform.ToString());
+            return GetState().PersistentLoginClearsOwed.ContainsKey(platform.ToString());
         }
     }
 
@@ -3579,9 +3579,8 @@ public class StateService : IStateService
     {
         lock (_lock)
         {
-            string name = platform.ToString();
-            bool present = GetState().PersistentLoginClearsOwed.Contains(name);
-            if (present == owed)
+            string platformKey = platform.ToString();
+            if (!owed && !GetState().PersistentLoginClearsOwed.ContainsKey(platformKey))
             {
                 return;
             }
@@ -3590,13 +3589,31 @@ public class StateService : IStateService
             {
                 if (owed)
                 {
-                    state.PersistentLoginClearsOwed.Add(name);
+                    state.PersistentLoginClearsOwed[platformKey] = new PersistentLoginClearOrder(DateTime.UtcNow);
                 }
                 else
                 {
-                    state.PersistentLoginClearsOwed.Remove(name);
+                    state.PersistentLoginClearsOwed.Remove(platformKey);
                 }
             });
+        }
+    }
+
+    public PersistentLoginClearOrder? GetPersistentLoginClearOrder(PrefillPlatform platform)
+    {
+        lock (_lock)
+        {
+            return GetState().PersistentLoginClearsOwed.TryGetValue(platform.ToString(), out PersistentLoginClearOrder? order)
+                ? order
+                : null;
+        }
+    }
+
+    public void SetPersistentLoginClearOrder(PrefillPlatform platform, PersistentLoginClearOrder order)
+    {
+        lock (_lock)
+        {
+            UpdateState(state => state.PersistentLoginClearsOwed[platform.ToString()] = order);
         }
     }
 

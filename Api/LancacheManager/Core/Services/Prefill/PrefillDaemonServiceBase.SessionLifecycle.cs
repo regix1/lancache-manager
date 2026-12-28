@@ -52,18 +52,20 @@ public abstract partial class PrefillDaemonServiceBase
                 startWorkOwed = _dockerStartWorkOwed;
             }
 
-            if (!startWorkOwed)
-            {
-                return false;
-            }
-
             lock (_loginClearSync)
             {
                 if (_loginClearPaid)
                 {
                     return false;
                 }
-                return _stateService.IsPersistentLoginClearOwed(Platform);
+                if (startWorkOwed)
+                {
+                    return _stateService.IsPersistentLoginClearOwed(Platform);
+                }
+                PersistentLoginClearOrder? order = _loginClearOrders > 0
+                    ? _loginClearBefore
+                    : _stateService.GetPersistentLoginClearOrder(Platform);
+                return order?.WipeCallerAccountId is not null;
             }
         }
     }
@@ -214,18 +216,65 @@ public abstract partial class PrefillDaemonServiceBase
 
     private async Task<bool> FinishOwedLoginClearAsync(CancellationToken cancellationToken)
     {
+        PersistentLoginClearOrder? order;
         lock (_loginClearSync)
         {
             if (_loginClearPaid)
             {
                 return true;
             }
-            if (_loginClearOrders > 0 && !_loginClearOwedBefore)
+            if (_loginClearOrders > 0)
             {
                 return false;
             }
-            if (!_stateService.IsPersistentLoginClearOwed(Platform))
+            order = _stateService.GetPersistentLoginClearOrder(Platform);
+            if (order is null)
             {
+                return true;
+            }
+        }
+
+        bool paid;
+        try
+        {
+            paid = (order.WipeCallerAccountId is { } callerId
+                    && await _sessionService.AccountExistsAsync(callerId, cancellationToken))
+                || await _sessionService.HasPersistentLoginAfterAsync(Platform, order.OrderedAtUtc, cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(
+                ex, "Could not check the database before finishing the owed persistent {ServiceName} login clear; retrying later",
+                ServiceName);
+            return false;
+        }
+
+        lock (_loginClearSync)
+        {
+            if (_loginClearPaid)
+            {
+                return true;
+            }
+            if (_loginClearOrders > 0)
+            {
+                return false;
+            }
+            PersistentLoginClearOrder? current = _stateService.GetPersistentLoginClearOrder(Platform);
+            if (current is null)
+            {
+                return true;
+            }
+            if (current != order)
+            {
+                return false;
+            }
+            if (paid)
+            {
+                TryClearOwedMarkLocked();
                 return true;
             }
         }
@@ -529,9 +578,11 @@ public abstract partial class PrefillDaemonServiceBase
         // The owed work of the start holds the start lock while it re-adopts, so it ends before this waits for it.
         await _dockerStartWorkStop.CancelAsync();
 
-        await _persistentStartLock.WaitAsync(cancellationToken);
+        bool lockTaken = false;
         try
         {
+            await _persistentStartLock.WaitAsync(cancellationToken);
+            lockTaken = true;
             // Read the effective persistence policy once for this shutdown pass. GetScheduledPrefillConfig
             // is synchronous and lock-safe on StateService (no IO, no cache to go stale), so it is safe to
             // call while the host is tearing this hosted service down.
@@ -591,7 +642,10 @@ public abstract partial class PrefillDaemonServiceBase
         finally
         {
             RetryOwedLoginClearMark();
-            _persistentStartLock.Release();
+            if (lockTaken)
+            {
+                _persistentStartLock.Release();
+            }
         }
 
         _logger.LogInformation("{ServiceName}PrefillDaemonService stopped", ServiceName);

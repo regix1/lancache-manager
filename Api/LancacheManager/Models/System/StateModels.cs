@@ -21,6 +21,13 @@ public static class TimeFormats
 }
 
 /// <summary>
+/// Persisted order for a platform's owed persistent prefill login clear.
+/// </summary>
+public sealed record PersistentLoginClearOrder(
+    [property: JsonRequired] DateTime OrderedAtUtc,
+    Guid? WipeCallerAccountId = null);
+
+/// <summary>
 /// Application state model (with decrypted sensitive fields in memory)
 /// </summary>
 public class AppState
@@ -131,8 +138,8 @@ public class AppState
     // Per-platform persistent prefill auth volume name stored on first use (keyed by PrefillPlatform name).
     public Dictionary<string, string> PersistentPrefillVolumes { get; set; } = new();
 
-    // Platforms whose persistent prefill login clear was ordered and has not finished yet (PrefillPlatform names).
-    public List<string> PersistentLoginClearsOwed { get; set; } = new();
+    // Platforms whose persistent prefill login clear is owed, paired with the order time and optional wipe caller id.
+    public Dictionary<string, PersistentLoginClearOrder> PersistentLoginClearsOwed { get; set; } = new();
 
     // Max thread count limit for guest users (null = no limit)
     public int? DefaultGuestMaxThreadCount { get; set; } = null;

@@ -288,6 +288,8 @@ public interface IStateService
     void SetPersistentPrefillVolume(PrefillPlatform platform, string volumeName);
     bool IsPersistentLoginClearOwed(PrefillPlatform platform);
     void SetPersistentLoginClearOwed(PrefillPlatform platform, bool owed);
+    PersistentLoginClearOrder? GetPersistentLoginClearOrder(PrefillPlatform platform);
+    void SetPersistentLoginClearOrder(PrefillPlatform platform, PersistentLoginClearOrder order);
 
     // Epic Guest Prefill Permission Methods
     bool GetEpicGuestPrefillEnabledByDefault();
