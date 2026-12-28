@@ -5,7 +5,7 @@ namespace LancacheManager.Tests;
 
 public sealed class OperationStatusAliasTests
 {
-    private static readonly JsonSerializerOptions HubJsonOptions = new()
+    internal static readonly JsonSerializerOptions HubJsonOptions = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         DictionaryKeyPolicy = JsonNamingPolicy.CamelCase

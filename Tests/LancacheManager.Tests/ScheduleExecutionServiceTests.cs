@@ -184,6 +184,9 @@ public sealed class ScheduleExecutionServiceTests
                 ["context"] = new Dictionary<string, object?> { ["detectionError"] = "Detection failed" }
             },
             notice: new RunNotice(NotificationMode.All, RunTrigger.Scheduled));
+        tracker.SetWarning(id, new RunWarning(
+            "signalr.gameDetect.error.fatal",
+            new Dictionary<string, object?> { ["errorDetail"] = "Detection failed" }));
         tracker.CompleteOperation(id, success: true, error: null, canceled: false, skipped: false);
 
         var execution = service.Capture(tracker.GetOperation(id)!, "evictionScan");

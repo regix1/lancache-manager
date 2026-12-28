@@ -1455,25 +1455,10 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
         return own < operation.VisibilityFloor ? own : operation.VisibilityFloor;
     }
 
-    // What a run left undone, in the order found: the eviction scan's failed game detection, which
-    // its progress context carries, then every warning the job or its repair set.
-    internal static List<RunWarning> ReadWarnings(OperationInfo operation)
-    {
-        var warnings = new List<RunWarning>();
-        var context = ReadContext(operation.Metadata);
-        if (context?.GetValueOrDefault("detectionError") is string { Length: > 0 } detectionError)
-        {
-            warnings.Add(new RunWarning(
-                "signalr.gameDetect.error.fatal",
-                new Dictionary<string, object?> { ["errorDetail"] = detectionError }));
-        }
-        if (context?.GetValueOrDefault("detectionStageKey") is string { Length: > 0 } detectionStageKey)
-        {
-            warnings.Add(new RunWarning(detectionStageKey, new Dictionary<string, object?>()));
-        }
-        warnings.AddRange(operation.Warnings);
-        return warnings;
-    }
+    // Returns a copy of every warning the job or its repair set so callers sending rows read a
+    // stable snapshot while later SetWarning calls update operation.Warnings.
+    internal static List<RunWarning> ReadWarnings(OperationInfo operation) =>
+        new(operation.Warnings);
 
     // The reporter mirrors each run's latest interpolation context into the operation metadata under
     // "context" so a mid-run page refresh can rehydrate the card with its {{processed}}/{{total}}

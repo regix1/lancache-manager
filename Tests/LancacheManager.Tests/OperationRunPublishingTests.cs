@@ -310,6 +310,9 @@ public sealed class OperationRunPublishingTests
         {
             if (operation.Metadata is Dictionary<string, object?> values) values["context"] = context;
         });
+        tracker.SetWarning(scan, new RunWarning(
+            "signalr.gameDetect.error.fatal",
+            new Dictionary<string, object?> { ["errorDetail"] = "signalr.gameDetect.error.fatal" }));
 
         Assert.Equal("signalr.gameDetect.error.fatal", Assert.Single(Run(tracker, scan).Warnings).Context["errorDetail"]);
         Assert.Empty(Run(tracker, plain).Warnings);
@@ -336,6 +339,7 @@ public sealed class OperationRunPublishingTests
         {
             if (operation.Metadata is Dictionary<string, object?> values) values["context"] = context;
         });
+        tracker.SetWarning(scan, new RunWarning("signalr.gameDetect.error.timedOut", new Dictionary<string, object?>()));
         tracker.CompleteOperation(scan, success: true);
 
         var warning = Assert.Single(Run(tracker, scan).Warnings);

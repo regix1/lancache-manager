@@ -35,7 +35,7 @@ public sealed class GigabytesScannedAcrossDatasourcesTests
                 files += 10;
                 var bytes = (long)(gigabytes * BytesPerGigabyte);
                 var context = GameCacheDetectionService.AddEarlierDatasourceWalks(
-                    CacheScanDetectionPhaseTests.ProgressContext(WalkTick(files, bytes)), earlierFiles, earlierBytes)!;
+                    CacheScanDetectionPhaseTests.ProgressContext(WalkTick(files, bytes)), earlierFiles, earlierBytes, out _)!;
                 shown.Add(Assert.IsType<double>(context["gbScanned"]));
             }
             // The next datasource starts from this one's report: every file and byte its walk counted.

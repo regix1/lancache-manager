@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using LancacheManager.Core.Interfaces;
 namespace LancacheManager.Models;
 
@@ -45,11 +46,18 @@ public record EvictionScanComplete(
 {
     Guid? IOperationComplete.OperationId => OperationId;
 
+    /// <summary>
+    /// Failure detail kept only for the failure log line; omitted from JSON so the card reads
+    /// <c>StageKey</c> and <c>Context</c> instead of printing raw error text.
+    /// </summary>
+    [JsonIgnore]
+    public string? ErrorDetail { get; init; }
+
     // A failed scan sends no Error, because the card prints it as it is; the failure log line reads
-    // this instead, so it names the child's text or the ending key. Explicit, so it is not serialized.
+    // ErrorDetail or the ending key instead. Explicit, so it is not serialized.
     string? IOperationComplete.Error => Error is not null || Success
         ? Error
-        : Context?.GetValueOrDefault("errorDetail") is string detail ? detail : StageKey;
+        : ErrorDetail ?? StageKey;
 
     /// <summary>
     /// Declared public rather than as an explicit interface implementation so it is serialized:

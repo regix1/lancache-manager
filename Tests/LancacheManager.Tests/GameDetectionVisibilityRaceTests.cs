@@ -81,7 +81,7 @@ public class GameDetectionVisibilityRaceTests
         var nextStart = ctx.Service.StartDetectionAsync(new RunNotice(NotificationMode.All, RunTrigger.Manual));
         var nextId = await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
         var finalize = typeof(GameCacheDetectionService).GetMethod("FinalizeDetectionAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
-        await (Task)finalize.Invoke(ctx.Service, [oldId, true, OperationStatus.Completed, "signalr.gameDetect.complete.full", false, false,
+        await (Task)finalize.Invoke(ctx.Service, [oldId, true, OperationStatus.Completed, "signalr.gameDetect.complete.full", false, false, null, null,
             new Dictionary<string, object?> { ["newGamesCount"] = 999 }, 999, 999])!;
         Assert.Equal(OperationStatus.Canceled, old.Status);
         Assert.Null(((GameDetectionMetrics)old.Metadata!).CompletionContext);
@@ -379,7 +379,7 @@ public class GameDetectionVisibilityRaceTests
             "FinalizeDetectionAsync",
             BindingFlags.Instance | BindingFlags.NonPublic)!;
         await (Task)finalize.Invoke(run.Detection, [id, !canceled,
-            canceled ? OperationStatus.Canceled : OperationStatus.Completed, stageKey, canceled, false, null, 3, 1])!;
+            canceled ? OperationStatus.Canceled : OperationStatus.Completed, stageKey, canceled, false, null, null, null, 3, 1])!;
 
         Assert.Equal(
             canceled ? OperationStatus.Canceled : OperationStatus.Completed,

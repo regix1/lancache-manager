@@ -72,6 +72,7 @@ public sealed class EvictionScanDetectionFailureRestartTests
         var detection = await tracker.WaitForOperationAsync(OperationType.GameDetection);
         var metrics = (GameDetectionMetrics)detection.Metadata!;
         metrics.CompletionStageKey = completionStageKey;
+        metrics.Error = errorDetail;
         metrics.CompletionContext = errorDetail is null
             ? null
             : new Dictionary<string, object?> { ["errorDetail"] = errorDetail };

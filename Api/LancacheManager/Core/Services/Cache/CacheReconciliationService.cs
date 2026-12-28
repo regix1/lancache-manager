@@ -258,6 +258,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                                     terminalState.Processed = ended.Processed;
                                     terminalState.Evicted = ended.Evicted;
                                     terminalState.UnEvicted = ended.UnEvicted;
+                                    terminalState.FailureText = failureText;
                                 }
                                 if (ended.Success) operation.PercentComplete = 100;
                                 // Every skipped outcome is a download refusal; the schedule holds the run on it.
@@ -277,9 +278,16 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
             if (operationRegistered)
             {
                 _operationTracker.CompleteOperation(operationId, success: false, error: "signalr.evictionScan.error.fatal",
-                    onCompleting: operation => operation.FailureReason = new RunWarning(
-                        "signalr.evictionScan.error.fatal",
-                        new Dictionary<string, object?> { ["errorDetail"] = ex.Message }));
+                    onCompleting: operation =>
+                    {
+                        operation.FailureReason = new RunWarning(
+                            "signalr.evictionScan.error.fatal",
+                            new Dictionary<string, object?> { ["errorDetail"] = ex.Message });
+                        if (_evictionScanTerminalStates.TryGetValue(operationId, out var terminalState))
+                        {
+                            terminalState.FailureText = ex.Message;
+                        }
+                    });
             }
             else if (ownsToken)
             {
@@ -1065,7 +1073,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                 {
                     // Records older versions saved hold the text itself without a FailureReason.
                     context["errorDetail"] = terminal.Error == ScanFailedStageKey
-                        ? failureReason?.Context.GetValueOrDefault("errorDetail")
+                        ? null
                         : terminal.Error;
                 }
             }
@@ -1109,16 +1117,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
         }
 
         // A scan whose game detection failed ends amber after a restart too.
-        if (metrics.DetectionError is { } detectionError)
-        {
-            _operationTracker.SetWarning(repair.Id, new RunWarning(
-                "signalr.gameDetect.error.fatal",
-                new Dictionary<string, object?> { ["errorDetail"] = detectionError }));
-        }
-        if (metrics.DetectionStageKey is { } detectionStageKey)
-        {
-            _operationTracker.SetWarning(repair.Id, new RunWarning(detectionStageKey, new Dictionary<string, object?>()));
-        }
+        SetDetectionWarning(repair.Id, metrics.DetectionError, metrics.DetectionStageKey);
 
         _evictionScanTerminalStates[repair.Id] = state;
         lock (_evictionScanTerminalStates)
@@ -1835,6 +1834,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
 
                 RunWarning? failureReason = _operationTracker.GetOperation(operationId)?.FailureReason;
                 string stageKey;
+                string? errorDetail = null;
                 if (failureReason is not null && failureReason.StageKey == terminal.Error)
                 {
                     stageKey = failureReason.StageKey;
@@ -1849,9 +1849,10 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                     if (stageKey == ScanFailedStageKey)
                     {
                         // Any other ending here carries plain error text as its detail.
-                        context["errorDetail"] = terminal.Error == ScanFailedStageKey
-                            ? failureReason?.Context.GetValueOrDefault("errorDetail")
+                        errorDetail = terminal.Error == ScanFailedStageKey
+                            ? null
                             : terminal.Error;
+                        context["errorDetail"] = errorDetail;
                     }
                 }
                 return _notifications.NotifyOperationFailedAsync(SignalREvents.EvictionScanComplete, new EvictionScanComplete(
@@ -1861,7 +1862,10 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                     Processed: 0,
                     Evicted: 0,
                     UnEvicted: 0,
-                    Context: context));
+                    Context: context)
+                {
+                    ErrorDetail = terminalState.FailureText ?? errorDetail
+                });
             };
 
         if (continueWaiting)
@@ -1976,15 +1980,15 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                     break;
                 }
 
-                var detectionContext = detection.Metadata is GameDetectionMetrics detectionMetrics
-                    ? detectionMetrics.CurrentContext
+                CacheWalkCount? currentWalk = detection.Metadata is GameDetectionMetrics detectionMetrics
+                    ? detectionMetrics.WalkCount
                     : null;
-                if (detectionContext != null && detectionContext.TryGetValue("filesScanned", out var filesScanned))
+                if (currentWalk != null)
                 {
                     walkCount = new Dictionary<string, object?>
                     {
-                        ["filesScanned"] = filesScanned,
-                        ["gbScanned"] = detectionContext.GetValueOrDefault("gbScanned")
+                        ["filesScanned"] = currentWalk.FilesScanned,
+                        ["gbScanned"] = currentWalk.GbScanned
                     };
                 }
 
@@ -2008,7 +2012,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                 string? detectionError = null;
                 string? detectionStageKey = null;
                 if (metrics?.CompletionStageKey == "signalr.generic.failed"
-                    && metrics.CompletionContext?.GetValueOrDefault("errorDetail") is string { Length: > 0 } errorText)
+                    && metrics.Error is { Length: > 0 } errorText)
                 {
                     detectionError = errorText;
                 }
@@ -2033,6 +2037,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
                         repair.EvictionScan.DetectionStageKey = detectionStageKey;
                     },
                     cancellationToken);
+                SetDetectionWarning(operationId, detectionError, detectionStageKey);
                 await ReportScanProgressAsync(operationId, terminal.PercentComplete,
                     "signalr.evictionScan.detectingGames", new EvictionScanResult());
             }
@@ -2099,6 +2104,20 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
             Evicted: scanResult.Evicted,
             UnEvicted: scanResult.UnEvicted,
             Context: context));
+    }
+
+    private void SetDetectionWarning(Guid operationId, string? detectionError, string? detectionStageKey)
+    {
+        if (!string.IsNullOrEmpty(detectionError))
+        {
+            _operationTracker.SetWarning(operationId, new RunWarning(
+                "signalr.gameDetect.error.fatal",
+                new Dictionary<string, object?> { ["errorDetail"] = detectionError }));
+        }
+        if (!string.IsNullOrEmpty(detectionStageKey))
+        {
+            _operationTracker.SetWarning(operationId, new RunWarning(detectionStageKey, new Dictionary<string, object?>()));
+        }
     }
 
     /// <summary>
@@ -2177,6 +2196,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
     {
         public string? DetectionError;
         public string? DetectionStageKey;
+        public string? FailureText;
         public int Processed;
         public int Evicted;
         public int UnEvicted;

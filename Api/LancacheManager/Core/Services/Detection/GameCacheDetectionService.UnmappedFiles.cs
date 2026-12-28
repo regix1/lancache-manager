@@ -175,7 +175,7 @@ public partial class GameCacheDetectionService
                                 await onProgress(
                                     (currentIndex + progress.PercentComplete / 100.0) / datasources.Count * 100.0,
                                     stageKey,
-                                    AddEarlierDatasourceWalks(progress.Context, earlierWalkFiles, earlierWalkBytes));
+                                    AddEarlierDatasourceWalks(progress.Context, earlierWalkFiles, earlierWalkBytes, out _));
                             },
                             "cache_game_detect",
                             passCancellation.Token);

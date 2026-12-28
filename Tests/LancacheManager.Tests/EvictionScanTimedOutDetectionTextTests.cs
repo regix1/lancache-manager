@@ -51,6 +51,7 @@ public sealed class EvictionScanTimedOutDetectionTextTests
         // its FinalizeDetectionAsync end one that timed out.
         var metrics = (GameDetectionMetrics)detection.Metadata!;
         metrics.CompletionStageKey = TimedOutKey;
+        metrics.Error = TimedOutKey;
         metrics.CompletionContext = new Dictionary<string, object?> { ["errorDetail"] = TimedOutKey };
         detection.Message = TimedOutKey;
         tracker.Fail(detection.Id, TimedOutKey);
@@ -62,8 +63,8 @@ public sealed class EvictionScanTimedOutDetectionTextTests
         var context = progress.Context ?? new Dictionary<string, object?>();
 
         // The browser treats this value as a raw detection failure (signalr.gameDetect.error.fatal,
-        // detectionErrorDetail in detailMessageFormatters.ts), as the server's own warning does
-        // (UnifiedOperationTracker.ReadWarnings).
+        // detectionErrorDetail in detailMessageFormatters.ts), as the scan's own warning does
+        // when CacheReconciliationService.SetDetectionWarning records it.
         var printed = context.GetValueOrDefault("detectionError") as string;
         Assert.False(
             printed is not null && LocaleKeys.TranslatedInBothLocales(printed),

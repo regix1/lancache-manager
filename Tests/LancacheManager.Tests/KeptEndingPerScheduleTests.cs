@@ -612,6 +612,9 @@ public sealed class KeptEndingPerScheduleTests
             {
                 ["context"] = new Dictionary<string, object?> { ["detectionError"] = "signalr.gameDetect.error.fatal" }
             });
+        tracker.SetWarning(id, new RunWarning(
+            "signalr.gameDetect.error.fatal",
+            new Dictionary<string, object?> { ["errorDetail"] = "signalr.gameDetect.error.fatal" }));
         tracker.CompleteOperation(id, success: true);
         return tracker.GetOperation(id)!;
     }

@@ -460,6 +460,7 @@ public partial class GameCacheDetectionService : IDisposable
             {
                 var metrics = (GameDetectionMetrics)operation.Metadata!;
                 metrics.CurrentContext = context;
+                metrics.WalkCount = null;
                 accepted = true;
             });
             if (!accepted) return;
@@ -679,11 +680,13 @@ public partial class GameCacheDetectionService : IDisposable
                         var progressContext = AddEarlierDatasourceWalks(
                             progress.Context == null ? null : new Dictionary<string, object?>(progress.Context),
                             earlierWalkFiles,
-                            earlierWalkBytes);
+                            earlierWalkBytes,
+                            out CacheWalkCount? walkCount);
                         _operationTracker.UpdateProgress(operationId, scaledPercent, progress.StageKey ?? string.Empty, onProgress: operation =>
                         {
                             var metrics = (GameDetectionMetrics)operation.Metadata!;
                             metrics.CurrentContext = progressContext;
+                            metrics.WalkCount = walkCount;
                             accepted = true;
                         });
                         if (!accepted) return;
@@ -911,6 +914,7 @@ public partial class GameCacheDetectionService : IDisposable
             List<GameCacheInfo> finalGames;
             int totalGamesDetected;
             int newGamesCount = aggregatedGames.Count;
+            int? reportedNewGamesCount = null;
             string completionStageKey;
             Dictionary<string, object?> completionContext;
 
@@ -927,6 +931,7 @@ public partial class GameCacheDetectionService : IDisposable
                 completionStageKey = newGamesCount > 0
                     ? "signalr.gameDetect.complete.newGames"
                     : "signalr.gameDetect.complete.noNewGames";
+                reportedNewGamesCount = newGamesCount;
                 completionContext = new Dictionary<string, object?> { ["newGamesCount"] = newGamesCount, ["totalGamesDetected"] = totalGamesDetected };
             }
             else
@@ -1044,6 +1049,7 @@ public partial class GameCacheDetectionService : IDisposable
 
             await FinalizeDetectionAsync(operationId, success: true,
                 status: OperationStatus.Completed, stageKey: completionStageKey, canceled: false,
+                newGamesCount: reportedNewGamesCount,
                 context: completionContext, gamesDetected: totalGamesDetected, servicesDetected: finalServices.Count);
         }
         catch (OperationCanceledException oce)
@@ -1132,6 +1138,7 @@ public partial class GameCacheDetectionService : IDisposable
                 // language instead of showing the framework's cancellation text.
                 await FinalizeDetectionAsync(operationId, success: false,
                     status: OperationStatus.Failed, stageKey: "signalr.gameDetect.error.timedOut", canceled: false,
+                    error: "signalr.gameDetect.error.timedOut",
                     context: new Dictionary<string, object?> { ["errorDetail"] = "signalr.gameDetect.error.timedOut" });
             }
         }
@@ -1159,6 +1166,7 @@ public partial class GameCacheDetectionService : IDisposable
             }
             await FinalizeDetectionAsync(operationId, success: false,
                 status: OperationStatus.Failed, stageKey: failureStageKey, canceled: false,
+                error: refusal?.StageKey ?? ex.Message,
                 context: failureContext);
         }
         finally
@@ -1197,7 +1205,7 @@ public partial class GameCacheDetectionService : IDisposable
     /// </summary>
     private async Task FinalizeDetectionAsync(
         Guid operationId, bool success, OperationStatus status, string stageKey, bool canceled,
-        bool owesNoRepair = false,
+        bool owesNoRepair = false, string? error = null, int? newGamesCount = null,
         Dictionary<string, object?>? context = null, int? gamesDetected = null, int? servicesDetected = null)
     {
         var expectedStatus = canceled
@@ -1214,12 +1222,12 @@ public partial class GameCacheDetectionService : IDisposable
         string? trackerError = null;
         if (!success && !canceled)
         {
-            if (completionContext?.GetValueOrDefault("errorDetail")?.ToString() is not { Length: > 0 } errorDetail)
+            if (error is not { Length: > 0 })
             {
                 throw new InvalidDataException("A failed game detection requires an error detail.");
             }
 
-            trackerError = errorDetail;
+            trackerError = error;
         }
 
         var operation = _operationTracker.GetOperation(operationId);
@@ -1238,6 +1246,7 @@ public partial class GameCacheDetectionService : IDisposable
             {
                 finalMetrics.CompletionStageKey = stageKey;
                 finalMetrics.CompletionContext = completionContext;
+                finalMetrics.NewGamesCount = newGamesCount;
                 finalMetrics.TotalGamesDetected = gamesDetected ?? finalMetrics.TotalGamesDetected;
                 finalMetrics.TotalServicesDetected = servicesDetected ?? finalMetrics.TotalServicesDetected;
                 finalMetrics.Error = trackerError;
@@ -1328,7 +1337,7 @@ public partial class GameCacheDetectionService : IDisposable
             Canceled: info.Canceled,
             TotalGamesDetected: metrics.TotalGamesDetected,
             TotalServicesDetected: metrics.TotalServicesDetected,
-            NewGamesCount: metrics.CompletionContext?.GetValueOrDefault("newGamesCount") is { } newGamesCount ? Convert.ToInt32(newGamesCount) : null,
+            NewGamesCount: metrics.NewGamesCount,
             Timestamp: DateTime.UtcNow,
             Context: metrics.CompletionContext,
             Error: info.Error,
@@ -1879,19 +1888,25 @@ public partial class GameCacheDetectionService : IDisposable
     /// <c>filesScanned</c> and <c>gbScanned</c> get the totals of the datasources walked before it
     /// added, read from their reports. <c>gbScanned</c> is rounded once from the exact
     /// <c>bytesScanned</c>, since adding to the tick's rounded GB could show less at the next
-    /// datasource. A context without a walk count is returned unchanged.
+    /// datasource. Also returns the summed values in <paramref name="walkCount"/>, or null when the
+    /// context has no walk count, leaving that context unchanged.
     /// </summary>
     internal static Dictionary<string, object?>? AddEarlierDatasourceWalks(
-        Dictionary<string, object?>? context, long earlierFiles, long earlierBytes)
+        Dictionary<string, object?>? context, long earlierFiles, long earlierBytes,
+        out CacheWalkCount? walkCount)
     {
         if (context == null || !context.TryGetValue("filesScanned", out _))
         {
+            walkCount = null;
             return context;
         }
 
-        var bytes = earlierBytes + CorruptionDetectionService.ReadContextCount(context, "bytesScanned");
-        context["filesScanned"] = earlierFiles + CorruptionDetectionService.ReadContextCount(context, "filesScanned");
-        context["gbScanned"] = Math.Round(bytes / 1_073_741_824.0, 1);
+        long bytes = earlierBytes + CorruptionDetectionService.ReadContextCount(context, "bytesScanned");
+        long files = earlierFiles + CorruptionDetectionService.ReadContextCount(context, "filesScanned");
+        double gigabytes = Math.Round(bytes / 1_073_741_824.0, 1);
+        context["filesScanned"] = files;
+        context["gbScanned"] = gigabytes;
+        walkCount = new CacheWalkCount(files, gigabytes);
         return context;
     }
 

@@ -39,6 +39,12 @@ public class GameDetectionMetrics
     public int TotalServicesDetected { get; set; }
 
     /// <summary>
+    /// Number of newly detected games recorded by an incremental scan; null for full scans.
+    /// Persisted so a restored incremental run reports its new-games count on completion.
+    /// </summary>
+    public int? NewGamesCount { get; set; }
+
+    /// <summary>
     /// Error message if the detection operation failed.
     /// </summary>
     public string? Error { get; set; }
@@ -62,4 +68,16 @@ public class GameDetectionMetrics
     /// interpolate placeholder-bearing progress keys mid-run. Updated on every progress tick.
     /// </summary>
     public Dictionary<string, object?>? CurrentContext { get; set; }
+
+    /// <summary>
+    /// Running walk count across datasources for the latest progress tick, or null when that tick
+    /// carries no walk count. Live-only so it is omitted from persisted repair snapshots.
+    /// </summary>
+    [JsonIgnore]
+    public CacheWalkCount? WalkCount { get; set; }
 }
+
+/// <summary>
+/// Running file and gigabyte totals shown during the cache walk across datasources.
+/// </summary>
+public sealed record CacheWalkCount(long FilesScanned, double GbScanned);

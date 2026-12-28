@@ -683,7 +683,8 @@ public sealed partial class CacheScanDetectionPhaseTests
         var metrics = Assert.IsType<GameDetectionMetrics>(detection.Metadata);
 
         metrics.CurrentContext = GameCacheDetectionService.AddEarlierDatasourceWalks(
-            ProgressContext("{\"filesScanned\":1234,\"gbScanned\":5.6,\"bytesScanned\":6012954214}"), 0, 0);
+            ProgressContext("{\"filesScanned\":1234,\"gbScanned\":5.6,\"bytesScanned\":6012954214}"), 0, 0, out CacheWalkCount? walkCount);
+        metrics.WalkCount = walkCount;
 
         var progress = Assert.IsType<EvictionScanProgress>(await ctx.Notifications.WaitForAsync(
             SignalREvents.EvictionScanProgress,
@@ -712,12 +713,12 @@ public sealed partial class CacheScanDetectionPhaseTests
 
         // Datasource 2's first walk tick, with no poll of the scan in between.
         var stored = GameCacheDetectionService.AddEarlierDatasourceWalks(
-            ProgressContext(liveContext), earlierFiles, earlierBytes)!;
+            ProgressContext(liveContext), earlierFiles, earlierBytes, out _)!;
 
         Assert.Equal(expectedFiles, Assert.IsType<long>(stored["filesScanned"]));
         Assert.Equal(expectedGigabytes, Assert.IsType<double>(stored["gbScanned"]));
         Assert.Empty(GameCacheDetectionService.AddEarlierDatasourceWalks(
-            ProgressContext("{}"), earlierFiles, earlierBytes)!);
+            ProgressContext("{}"), earlierFiles, earlierBytes, out _)!);
     }
 
     [Fact]
@@ -733,21 +734,24 @@ public sealed partial class CacheScanDetectionPhaseTests
             SignalREvents.EvictionScanProgress, sent => WalkCount(sent) != files);
 
         metrics.CurrentContext = GameCacheDetectionService.AddEarlierDatasourceWalks(
-            ProgressContext("{\"filesScanned\":900,\"gbScanned\":2.0,\"bytesScanned\":2147483648}"), 0, 0);
+            ProgressContext("{\"filesScanned\":900,\"gbScanned\":2.0,\"bytesScanned\":2147483648}"), 0, 0, out CacheWalkCount? firstWalk);
+        metrics.WalkCount = firstWalk;
         await ctx.Notifications.WaitForAsync(SignalREvents.EvictionScanProgress, sent => WalkCount(sent) == "900")
             .WaitAsync(TimeSpan.FromSeconds(10));
 
         // The walk's complete tick carries no count. The scan polls every 500 ms, so the second
         // event sent after this comes from a poll that read it.
         var beforeGap = SentWithout("900");
-        metrics.CurrentContext = GameCacheDetectionService.AddEarlierDatasourceWalks(ProgressContext("{}"), 0, 0);
+        metrics.CurrentContext = GameCacheDetectionService.AddEarlierDatasourceWalks(ProgressContext("{}"), 0, 0, out CacheWalkCount? emptyWalk);
+        metrics.WalkCount = emptyWalk;
         var sentBeforeGap = Sent();
         await ctx.Notifications.WaitForAsync(SignalREvents.EvictionScanProgress, _ => Sent() >= sentBeforeGap + 2)
             .WaitAsync(TimeSpan.FromSeconds(10));
         Assert.Equal(beforeGap, SentWithout("900"));
 
         metrics.CurrentContext = GameCacheDetectionService.AddEarlierDatasourceWalks(
-            ProgressContext("{\"filesScanned\":1200,\"gbScanned\":2.4,\"bytesScanned\":2576980378}"), 0, 0);
+            ProgressContext("{\"filesScanned\":1200,\"gbScanned\":2.4,\"bytesScanned\":2576980378}"), 0, 0, out CacheWalkCount? nextWalk);
+        metrics.WalkCount = nextWalk;
         await ctx.Notifications.WaitForAsync(SignalREvents.EvictionScanProgress, sent => WalkCount(sent) == "1200")
             .WaitAsync(TimeSpan.FromSeconds(10));
 
@@ -1645,6 +1649,7 @@ public sealed partial class CacheScanDetectionPhaseTests
         // Ends the way a detection that threw ends: the generic key, with the error text as its detail.
         var metrics = (GameDetectionMetrics)detection.Metadata!;
         metrics.CompletionStageKey = "signalr.generic.failed";
+        metrics.Error = "Cache index could not be read";
         metrics.CompletionContext = new Dictionary<string, object?> { ["errorDetail"] = "Cache index could not be read" };
         ctx.Tracker.Fail(detection.Id, "Cache index could not be read");
         await phase.WaitAsync(TimeSpan.FromSeconds(5));
@@ -1668,6 +1673,9 @@ public sealed partial class CacheScanDetectionPhaseTests
             .GetValue(ctx.Scan)!;
         var holder = holders.GetType().GetProperty("Item")!.GetValue(holders, [id])!;
         tracker.UpdateMetadata(id, values => holder.GetType().GetField("DetectionError")!.SetValue(holder, "Cache index could not be read"));
+        tracker.SetWarning(id, new RunWarning(
+            "signalr.gameDetect.error.fatal",
+            new Dictionary<string, object?> { ["errorDetail"] = "Cache index could not be read" }));
         await ctx.ReportProgressAsync(id);
         tracker.CompleteOperation(id, success: true);
         var terminal = Assert.IsType<EvictionScanComplete>(await ctx.Notifications.WaitForAsync(
@@ -1702,6 +1710,9 @@ public sealed partial class CacheScanDetectionPhaseTests
                 .GetValue(ctx.Scan)!;
             var holder = holders.GetType().GetProperty("Item")!.GetValue(holders, [id])!;
             tracker.UpdateMetadata(id, _ => holder.GetType().GetField("DetectionError")!.SetValue(holder, "Cache index could not be read"));
+            tracker.SetWarning(id, new RunWarning(
+                "signalr.gameDetect.error.fatal",
+                new Dictionary<string, object?> { ["errorDetail"] = "Cache index could not be read" }));
         }
 
         await ctx.ReportProgressAsync(id);
