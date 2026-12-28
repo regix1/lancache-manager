@@ -34,6 +34,43 @@ those games. They are not covered by the AGPL-3.0-only license of this project,
 nor by the MIT License of earlier versions, and this project claims no rights in
 them.
 
+No publisher has reviewed or approved the app or its use of these pictures.
+LANCache Manager is not made, sponsored or endorsed by any of them. These
+publishers ask for the following words:
+
+> Sea of Thieves © Microsoft Corporation. LANCache Manager was created under Microsoft's "Game Content Usage Rules" using assets from Sea of Thieves, and it is not endorsed by or affiliated with Microsoft.
+>
+> Avowed © Microsoft Corporation. LANCache Manager was created under Microsoft's "Game Content Usage Rules" using assets from Avowed, and it is not endorsed by or affiliated with Microsoft.
+>
+> The Outer Worlds 2 © Microsoft Corporation. LANCache Manager was created under Microsoft's "Game Content Usage Rules" using assets from The Outer Worlds 2, and it is not endorsed by or affiliated with Microsoft.
+>
+> Game Content Usage Rules: https://www.xbox.com/en-US/developers/rules
+
+> LANCache Manager isn't endorsed by Obsidian Entertainment, Inc. and doesn't reflect the views or opinions of Obsidian Entertainment, Inc. or anyone officially involved with making Avowed. Avowed and Obsidian Entertainment and all related logos are trademarks or registered trademarks of Obsidian Entertainment, Inc.
+>
+> LANCache Manager isn't endorsed by Obsidian Entertainment, Inc. and doesn't reflect the views or opinions of Obsidian Entertainment, Inc. or anyone officially involved with making The Outer Worlds 2. The Outer Worlds 2 and Obsidian Entertainment and all related logos are trademarks or registered trademarks of Obsidian Entertainment, Inc.
+
+For Cyberpunk 2077 and The Witcher 3:
+
+> This is an unofficial fan work and is not approved/endorsed by CD PROJEKT RED.
+
+## Company names and logos
+
+Company names and logos belong to their owners. The app uses them only to show
+which service a row, card or button refers to. The license of this project gives
+no rights to them. LANCache Manager is not made, sponsored or endorsed by Apple,
+Blizzard Entertainment, Electronic Arts, Epic Games, GitHub, Google, Microsoft,
+Riot Games or Valve.
+
+> ©2026 Valve Corporation. Steam and the Steam logo are trademarks and/or registered trademarks of Valve Corporation in the U.S. and/or other countries.
+
+> Portions of the materials used are trademarks and/or copyrighted works of Epic Games, Inc. All rights reserved by Epic. This material is not official and is not endorsed by Epic.
+
+## If you own a picture or logo
+
+To have a picture or logo changed or removed, open an issue at
+https://github.com/regix1/lancache-manager/issues.
+
 ## Versions up to 1.10.3
 
 Versions up to and including 1.10.3, including the outside contributions made
