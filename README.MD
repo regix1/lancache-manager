@@ -84,6 +84,10 @@ Stuck on something? [Open an issue](https://github.com/regix1/lancache-manager/i
 
 If LANCache Manager has been useful and you want to support development, you can [buy me a coffee](https://www.buymeacoffee.com/regix).
 
+## Game pictures and logos
+
+The game pictures, game names and company logos in the app belong to their owners, who have not reviewed or approved it. The license below does not cover them. [NOTICE.md](NOTICE.md) has the owners' notices and says how to have a picture or logo changed or removed.
+
 ## License
 
 Licensed under the [GNU Affero General Public License v3.0](LICENSE). Self-host it, modify it, and use it however you like. If you run a modified version for other people, including as a hosted service, you must offer those users the corresponding source of your modified version under the same license.
