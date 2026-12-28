@@ -102,7 +102,8 @@ public class LogProcessingProgress : RustProgressBase
     public int FilesLeftUnread { get; set; }
 
     /// <summary>
-    /// How many of <see cref="FilesLeftUnread"/> are logs the app has no permission to look at or open.
+    /// How many of <see cref="FilesLeftUnread"/> are logs the app has no permission to look at or open,
+    /// or symbolic links whose status could not be read.
     /// </summary>
     [JsonPropertyName("refused_files_left_unread")]
     public int RefusedFilesLeftUnread { get; set; }
@@ -128,7 +129,7 @@ public enum LogReadOutcome
     /// <summary>The pass read every log it handles to the end.</summary>
     EveryLogRead,
 
-    /// <summary>Every log the pass left unread is one the app has no permission for.</summary>
+    /// <summary>Every log the pass left unread is one the app has no permission for, or a symbolic link whose status could not be read.</summary>
     OnlyRefusedLogsLeft,
 
     /// <summary>

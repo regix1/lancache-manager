@@ -302,7 +302,8 @@ struct Progress {
     /// How many of `files_with_errors` still hold records this run did not read. A rotated member
     /// read up to a damaged or unfinished part is not counted: the position moves past it.
     files_left_unread: usize,
-    /// How many of the logs in `files_left_unread` the app has no permission to look at or open.
+    /// How many of the logs in `files_left_unread` the app has no permission to look at or open,
+    /// or are symbolic links whose status could not be read.
     refused_files_left_unread: usize,
     /// True when the run saved no entry and could not open a current log it has no permission for. Its
     /// positions are kept, and a host that imports on its own tries again without a new line in any log.
@@ -965,7 +966,14 @@ impl Processor {
                     source.stem.clone(),
                     resumed_past
                         .iter()
-                        .filter(|listed| listed.opened.as_ref().is_err_and(is_permission_error))
+                        .filter(|listed| {
+                            listed.opened.as_ref().is_err_and(is_permission_error)
+                                || (listed.opened.is_err()
+                                    && listed
+                                        .identity
+                                        .as_ref()
+                                        .is_some_and(log_purge::is_link_identity))
+                        })
                         .count(),
                 );
                 let mut resumed_counts_pending = point.is_some();
@@ -1019,6 +1027,10 @@ impl Processor {
                     let position_before_file = records_consumed;
                     let skip_before_file = lines_to_skip;
                     let is_refused = refused.iter().any(|(path, _)| *path == log_file.path);
+                    let is_refused_link = listed
+                        .identity
+                        .as_ref()
+                        .is_some_and(log_purge::is_link_identity);
                     let named_log = saved_entry.as_ref().zip(named[file_index]);
                     let saved_mark = named_log.map(|(entry, mark)| entry.mark(mark));
                     let never_opened = saved_mark.as_ref().is_some_and(|mark| mark.unread);
@@ -1207,7 +1219,7 @@ impl Processor {
                                     .unread_members_resumed_past
                                     .entry(source.stem.clone())
                                     .or_default() += 1;
-                                if file_resume.permission_denied {
+                                if file_resume.permission_denied || is_refused_link {
                                     *self
                                         .refused_members_resumed_past
                                         .entry(source.stem.clone())
@@ -1265,7 +1277,10 @@ impl Processor {
                                 if problem.kind != RotatedMemberProblemKind::Open {
                                     self.rotated_members_read_partway += 1;
                                 }
-                                if file_resume.permission_denied {
+                                if file_resume.permission_denied
+                                    || (problem.kind == RotatedMemberProblemKind::Open
+                                        && is_refused_link)
+                                {
                                     self.refused_files += 1;
                                 }
                                 self.files_with_errors.push(format!(
@@ -1292,15 +1307,10 @@ impl Processor {
                         Err(error) => {
                             let message = format!("{error}");
                             let database_error = is_database_error(&error);
-                            let is_refused_link = refused.iter().any(|(path, identity)| {
-                                path == &log_file.path && log_purge::is_link_identity(identity)
-                            });
                             // The fallback log is never imported, so failing to read it loses nothing.
                             if source.kind != SourceKind::Fallback {
-                                if file_resume.permission_denied {
+                                if file_resume.permission_denied || is_refused_link {
                                     self.refused_files += 1;
-                                    refused_current_logs += 1;
-                                } else if is_refused_link {
                                     refused_current_logs += 1;
                                 }
                                 self.files_with_errors.push(format!(
