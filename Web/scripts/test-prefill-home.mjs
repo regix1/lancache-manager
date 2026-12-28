@@ -737,6 +737,7 @@ test('a session with no time left logs no "expires in" line, and one with time l
       initializationAttempted: { current: false },
       initGenerationRef: { current: 0 },
       setIsInitializing: noop,
+      setIsConnected: noop,
       connectToHub: async () => connection(current),
       sessionRef: { current: null },
       acceptedConnectionRef: { current: null },

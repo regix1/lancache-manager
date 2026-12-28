@@ -201,6 +201,7 @@ test('the prefill connection box stays up through Retry, which shows busy for an
     initializationAttempted: { current: false },
     initGenerationRef: { current: 0 },
     setHubConnectFailed: failed.set,
+    setIsConnected: noop,
     setIsInitializing: noop,
     connectToHub: () => connect.promise,
     addLog: noop,

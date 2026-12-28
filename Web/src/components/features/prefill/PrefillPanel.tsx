@@ -1807,7 +1807,21 @@ function ServicePrefillPanel({
           </div>
         )}
         <PrefillHomePage
-          onServiceStart={onServiceStart}
+          onServiceStart={(id) => {
+            if (id === serviceId && signalR.startResultLost) {
+              void signalR.createSession(clearLogs);
+              return;
+            }
+            onServiceStart(id);
+            if (
+              id === serviceId &&
+              signalR.hubConnectFailed &&
+              !signalR.isConnecting &&
+              !signalR.isInitializing
+            ) {
+              void retryConnection();
+            }
+          }}
           isAdmin={isAdmin}
           steamPrefillEnabled={steamPrefillEnabled}
           epicPrefillEnabled={epicPrefillEnabled}

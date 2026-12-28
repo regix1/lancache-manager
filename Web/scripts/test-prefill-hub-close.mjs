@@ -41,6 +41,7 @@ const showsConnectionBox = async (connectToHub) => {
       setHubConnectFailed: (value) => {
         failed = value;
       },
+      setIsConnected: noop,
       setIsInitializing: noop,
       connectToHub,
       addLog: noop,

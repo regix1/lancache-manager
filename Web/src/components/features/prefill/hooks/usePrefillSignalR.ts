@@ -772,6 +772,7 @@ export function usePrefillSignalR(options: UsePrefillSignalROptions): UsePrefill
           );
           if (!isCurrent()) return;
           setHubConnectFailed(false);
+          setIsConnected(true);
           acceptedConnectionRef.current = connection;
           if (startStopPollingRef.current) continue;
 
@@ -779,14 +780,21 @@ export function usePrefillSignalR(options: UsePrefillSignalROptions): UsePrefill
           nextRebuildAt = now + START_REBUILD_SILENCE_MS;
 
           if (answer?.session) {
-            await takeCreatedSession(answer.session, connection, generation).catch(() => undefined);
+            await takeCreatedSession(answer.session, connection, generation).catch(() => {
+              if (
+                mountedRef.current &&
+                hubConnection.current === connection &&
+                connection.state === HubConnectionState.Connected
+              ) {
+                rebuildRef.current();
+              }
+            });
             return;
           }
           if (answer?.step) {
             lastNewsAt = now;
             unansweredCount = 0;
             startEmptyCountRef.current = 0;
-            setIsConnected(true);
             setStart(answer);
             continue;
           }
@@ -866,6 +874,7 @@ export function usePrefillSignalR(options: UsePrefillSignalROptions): UsePrefill
       }
       if (!isInitCurrent()) return;
       setHubConnectFailed(false);
+      setIsConnected(true);
       acceptedConnectionRef.current = connection;
       const activeSession = existingSessions.find((s) => s.status === 'Active');
 
