@@ -17,8 +17,6 @@ const WINDOWS = [
   { width: 844, height: 340 },
   { width: 844, height: 300 }
 ];
-// How long the menu's entrance takes before it is measured.
-const OPEN_WAIT_MS = 400;
 
 test('the header time menu cut to a short window scrolls as one list', runsIfPlaywright, () =>
   withBrowser(async (browser) => {
@@ -35,7 +33,7 @@ test('the header time menu cut to a short window scrolls as one list', runsIfPla
         await page.setViewportSize({ width, height });
         await page.evaluate(settle);
         await page.locator(TIME_MENU_BUTTON).locator('visible=true').first().click();
-        await page.waitForTimeout(OPEN_WAIT_MS);
+        await page.locator('.ed-dropdown:not([data-closing])').first().waitFor();
         await page.evaluate(settle);
         const menu = await page.evaluate(menuScrollsAndChecks, { popup: POPUP });
         assert.ok(menu, `${width}x${height}: the time range button opened no menu`);

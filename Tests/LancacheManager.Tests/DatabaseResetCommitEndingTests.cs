@@ -4,8 +4,6 @@ using LancacheManager.Core.Services;
 using LancacheManager.Infrastructure.Data;
 using LancacheManager.Infrastructure.Services;
 using LancacheManager.Models;
-using LancacheManager.Security;
-using Microsoft.AspNetCore.DataProtection;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
@@ -217,15 +215,13 @@ public sealed class DatabaseResetCommitEndingTests
             var paths = DispatchProxy.Create<IPathResolver, PathResolverProxy>();
             ((PathResolverProxy)(object)paths).Root = root;
             var configuration = DatabaseResetPreCommitFilesTests.BuildConfiguration(root);
-            var encryption = new SecureStateEncryptionService(
-                DataProtectionProvider.Create(new DirectoryInfo(Path.Combine(root, "dp-keys"))),
-                new ApiKeyService(NullLogger<ApiKeyService>.Instance, configuration, paths),
-                NullLogger<SecureStateEncryptionService>.Instance);
-            var state = new ScheduledPrefillServiceTests.TestStateService(
+            (IPathResolver resolver, SecureStateEncryptionService encryption, SteamAuthStorageService steamAuth) =
+                OperationRepairTests.StateParts(root);
+            ScheduledPrefillServiceTests.TestStateService state = new(
                 NullLogger<StateService>.Instance,
-                paths,
+                resolver,
                 encryption,
-                new SteamAuthStorageService(NullLogger<SteamAuthStorageService>.Instance, paths, encryption));
+                steamAuth);
             var connections = new ConnectionTrackingService(NullLogger<ConnectionTrackingService>.Instance);
             var harness = await OperationRepairTests.RepairHarness.CreateAsync(root, stateService: state);
             var services = new ServiceCollection()

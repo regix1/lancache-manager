@@ -159,15 +159,7 @@ public sealed class WriterProofOnStalledLogMountTests
                 await File.WriteAllTextAsync(logFile, "line");
                 logFiles.Add(logFile);
             }
-            var datasource = new ResolvedDatasource
-            {
-                Name = "alpha",
-                CachePath = root,
-                ConfiguredLogPath = logs,
-                LogPath = logs,
-                LogFilePath = logFiles[0],
-                Enabled = true
-            };
+            ResolvedDatasource datasource = NginxLogRotationServiceTests.CreateDatasource("alpha", root, logs, logFiles[0]);
 
             Task<NginxReopenCheck> check;
             marker.Value = 1;
@@ -236,15 +228,7 @@ public sealed class WriterProofOnStalledLogMountTests
             string second = Path.Combine(logs, "second.log");
             await File.WriteAllTextAsync(first, "first");
             await File.WriteAllTextAsync(second, "second");
-            var datasource = new ResolvedDatasource
-            {
-                Name = "alpha",
-                CachePath = root,
-                ConfiguredLogPath = logs,
-                LogPath = logs,
-                LogFilePath = first,
-                Enabled = true
-            };
+            ResolvedDatasource datasource = NginxLogRotationServiceTests.CreateDatasource("alpha", root, logs, first);
 
             var firstMayEnd = new ManualResetEventSlim();
             AsyncLocal<bool> holdsFirst = HoldFirstProofThread(firstMayEnd);
@@ -369,15 +353,7 @@ public sealed class WriterProofOnStalledLogMountTests
                 return new ProcessCommandResult { ExitCode = 0 };
             }
         };
-        var datasource = new ResolvedDatasource
-        {
-            Name = "alpha",
-            CachePath = root,
-            ConfiguredLogPath = logs,
-            LogPath = logs,
-            LogFilePath = log,
-            Enabled = true
-        };
+        ResolvedDatasource datasource = NginxLogRotationServiceTests.CreateDatasource("alpha", root, logs, log);
 
         try
         {

@@ -271,7 +271,7 @@ public sealed class RustLogProcessorRefreshContractTests
         Assert.Contains("NotifyAllAsync(SignalREvents.DownloadsRefresh", source, StringComparison.Ordinal);
     }
 
-    private static int CountOccurrences(string source, string token)
+    internal static int CountOccurrences(string source, string token)
     {
         var count = 0;
         var index = 0;

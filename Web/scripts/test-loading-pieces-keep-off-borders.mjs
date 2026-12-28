@@ -41,7 +41,7 @@ import {
   submitSteamPhoneStep
 } from './prefill-page.mjs';
 import { removeCounterStrike } from './remove-dialog-page.mjs';
-import { answers, resize, sectionIds, sectionToggle } from './tab-page.mjs';
+import { answers, nextRead, resize, sectionIds, sectionToggle, waitFor } from './tab-page.mjs';
 import { operationRunRow, settle, withBrowser } from './transpile-module.mjs';
 
 // Opens the built app (run `npm run build` first) in Chromium with every API answer faked, holds
@@ -79,7 +79,16 @@ const openEveryCard = async (page, measure) => {
   for (let index = 0; index < count; index += 1) {
     const header = page.locator(closed).first();
     if ((await header.count()) === 0) break;
-    await header.click();
+    const handle = await header.elementHandle();
+    try {
+      await handle.click();
+      await waitFor(
+        async () => (await handle.getAttribute('aria-expanded')) === 'true',
+        `card ${index + 1} never opened`
+      );
+    } finally {
+      await handle.dispose();
+    }
     await page.waitForTimeout(400);
     await measure(`card ${index + 1}`);
   }
@@ -256,7 +265,16 @@ const openUntil = async (page, target) => {
   const closed = page.locator('main div[role="button"][aria-expanded="false"]');
   for (let tries = 0; tries < 10 && !(await target.isVisible()); tries += 1) {
     if ((await closed.count()) === 0) break;
-    await closed.first().click();
+    const handle = await closed.first().elementHandle();
+    try {
+      await handle.click();
+      await waitFor(
+        async () => (await handle.getAttribute('aria-expanded')) === 'true',
+        `card ${tries + 1} never opened`
+      );
+    } finally {
+      await handle.dispose();
+    }
     await page.waitForTimeout(400);
   }
 };
@@ -340,8 +358,11 @@ const states = [
     shown: '.mgmt-row',
     act: async (page) => {
       await page.evaluate(settle);
+      const status = nextRead(page, '/api/cache/count/count-running/status', 200);
       await removeCounterStrike(page);
       await page.locator('[role="dialog"]').waitFor({ state: 'visible' });
+      await status;
+      await page.locator('[role="dialog"] [role="progressbar"]').waitFor({ state: 'visible' });
       await page.waitForTimeout(600);
     },
     scope: '[role="dialog"]'
@@ -582,8 +603,11 @@ const states = [
     extra: countRunning,
     shown: '.mgmt-row',
     act: async (page) => {
+      const status = nextRead(page, '/api/cache/count/count-running/status', 200);
       await page.getByRole('button', { name: 'Remove unmapped files' }).click();
       await page.locator('[role="dialog"]').waitFor({ state: 'visible' });
+      await status;
+      await page.locator('[role="dialog"] [role="progressbar"]').waitFor({ state: 'visible' });
       await page.waitForTimeout(600);
     },
     scope: '[role="dialog"]'
@@ -688,6 +712,12 @@ test(
             const loadedByWidth = {};
             if (state.loaded) {
               await held.release(state.loaded);
+              await waitFor(
+                async () =>
+                  (await page.locator(state.shown).count()) === 0 &&
+                  (!state.rows || (await page.locator(state.rows).first().isVisible())),
+                `${state.name}: the loading pieces never went or the loaded rows never showed`
+              );
               await page.waitForTimeout(600);
               const ids = [
                 ...new Set(readings.flatMap((reading) => reading.boxes.map((box) => box.id)))

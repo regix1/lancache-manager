@@ -155,3 +155,23 @@ test('prefill troubleshooting explains the DNS override', () => {
   assert.match(english.prefill.network.lancacheDnsIpExplanation, /lancache-dns/);
   assert.match(english.prefill.network.lancacheDnsIpExplanation, /new prefill session/);
 });
+
+test('NetworkStatusSection draws Checking the network without diagnostics', () => {
+  const html = renderToStaticMarkup(React.createElement(NetworkStatusSection, {}));
+  assert.match(
+    html,
+    /class="flex items-center gap-2 min-h-6 w-full sm:w-auto text-sm text-themed-muted"/
+  );
+  assert.match(
+    html,
+    /<span class="status-dot info" aria-hidden="true"><\/span>prefill\.network\.checking/
+  );
+  const panel = readFileSync(
+    resolve(webRoot, 'src/components/features/prefill/PrefillPanel.tsx'),
+    'utf8'
+  );
+  assert.match(
+    panel,
+    /\(signalR\.session\.networkDiagnostics \|\| signalR\.session\.status === 'Active'\) && \(\s*<NetworkStatusSection diagnostics=\{signalR\.session\.networkDiagnostics\} \/>/
+  );
+});

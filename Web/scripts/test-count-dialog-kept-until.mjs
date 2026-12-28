@@ -17,7 +17,7 @@ import {
   openRemoveDialog,
   started
 } from './remove-dialog-page.mjs';
-import { openTab } from './tab-page.mjs';
+import { openTab, waitFor } from './tab-page.mjs';
 import {
   bindLifted,
   compileToUrl,
@@ -393,6 +393,10 @@ test(
 
           await bgButton.click();
           await dialog.waitFor({ state: 'hidden', timeout: 5000 });
+          await waitFor(
+            () => backgroundPosts.length >= 1,
+            'the background count request was not sent'
+          );
           await page.waitForTimeout(150);
           assert.deepEqual(backgroundPosts, [`/api/cache/count/${COUNT_ID}/background`]);
           assert.deepEqual(stopPosts, [], 'backgrounding a queued count must not send stop');
@@ -548,12 +552,17 @@ test(
 
           await csRemove.click();
           await dialog.waitFor({ state: 'visible' });
-          await page.waitForTimeout(200);
+          await dialog.locator('.alert').getByText('1,200').waitFor({ timeout: 5000 });
           await page.keyboard.press('Escape');
           await dialog.waitFor({ state: 'hidden', timeout: 5000 });
 
           await csRemove.click();
           await dialog.waitFor({ state: 'visible' });
+          await waitFor(() => csStarts >= 2, 'reopen after expiry did not start a second count');
+          await dialog
+            .locator('.alert')
+            .getByText('The earlier count expired. Wait for the new count to finish.')
+            .waitFor({ timeout: 5000 });
           await page.waitForTimeout(200);
           assert.equal(csStarts, 2, 'reopen after expiry must start a new count');
           const expiredText = await dialog.locator('.alert').innerText();
@@ -713,7 +722,14 @@ test(
           await wsusRemove.click();
           await dialog.waitFor({ state: 'visible' });
           await page.waitForTimeout(200);
+          const refusedDelete = page.waitForResponse(
+            (response) =>
+              response.request().method() === 'DELETE' &&
+              new URL(response.url()).pathname === '/api/cache/services/wsus'
+          );
           await confirmBtn.click();
+          await refusedDelete;
+          await dialog.locator('[role="alert"]').waitFor({ timeout: 5000 });
           await page.waitForTimeout(200);
           assert.ok(await dialog.isVisible(), 'countChanged refusal must keep dialog open');
           const errAlert = await dialog.locator('[role="alert"]').innerText();
@@ -859,7 +875,11 @@ test(
 
           const dialog = page.locator('[role="dialog"]');
           await dialog.waitFor({ state: 'visible', timeout: 5000 });
-          await page.waitForTimeout(150);
+          await dialog.getByText(entry.expectedDialogText).first().waitFor({ timeout: 5000 });
+          await waitFor(
+            () => countStarts.includes(entry.expectedCountPath),
+            `${entry.label}: expected count start ${entry.expectedCountPath}`
+          );
           const dialogText = await dialog.innerText();
           assert.ok(
             dialogText.includes(entry.expectedDialogText),

@@ -1199,6 +1199,37 @@ const RETRO_PAGE_SIZE = 150;
 const GB = 1024 ** 3;
 const SERVICES = ['steam', 'epicgames', 'wsus', 'blizzard', 'riot', 'xboxlive'];
 
+/** One finished Steam download of `/api/downloads/retro`, with `overrides` laid over it. */
+export const downloadRow = (index, overrides = {}) => ({
+  id: `grp-page-${index}`,
+  startTimeUtc: '2026-12-07T11:30:00Z',
+  endTimeUtc: '2026-12-07T12:00:00Z',
+  lastStartTimeUtc: '2026-12-07T11:30:00Z',
+  depotId: 1000 + index,
+  depotIds: [1000 + index],
+  appName: `Paged Game ${index}`,
+  hasRealGameName: true,
+  steamAppId: 200000 + index,
+  epicAppId: null,
+  battleNetAppId: null,
+  riotAppId: null,
+  xboxAppId: null,
+  service: 'steam',
+  datasource: 'default',
+  clientIp: '192.168.1.30',
+  clientIps: ['192.168.1.30'],
+  averageBytesPerSecond: 20_000_000,
+  cacheHitBytes: 700,
+  cacheMissBytes: 300,
+  cacheHitPercent: 70,
+  totalBytes: 1000,
+  requestCount: 1,
+  downloadIds: [index],
+  isEvicted: false,
+  isPartiallyEvicted: false,
+  ...overrides
+});
+
 const DOWNLOAD_GROUPS = Array.from({ length: TOTAL }, (_, index) => {
   const service = SERVICES[index % SERVICES.length];
   const end = new Date(Date.UTC(2026, 11, 7, 12, 0) - index * 1800000).toISOString();
@@ -1237,10 +1268,11 @@ const DOWNLOAD_GROUPS = Array.from({ length: TOTAL }, (_, index) => {
 });
 
 /**
- * The signed-in admin's Downloads page with the first `total` groups served page by page from
- * `/api/downloads/retro`, nothing downloading now, and `overrides` laid over the other answers.
+ * The signed-in admin's Downloads page with the first `total` rows of `groups` served page by
+ * page from `/api/downloads/retro`, nothing downloading now, and `overrides` laid over the other
+ * answers.
  */
-export const downloadsRoute = (overrides = {}, total = TOTAL) => {
+export const downloadsRoute = (overrides = {}, total = TOTAL, groups = DOWNLOAD_GROUPS) => {
   const base = {
     ...adminAnswers,
     '/api/dashboard/batch': dashboardBatch(),
@@ -1262,7 +1294,7 @@ export const downloadsRoute = (overrides = {}, total = TOTAL) => {
       const asked = Number(url.searchParams.get('pageSize')) || 100;
       const isRetro = url.searchParams.get('groupByGame') !== 'true';
       const size = isRetro ? RETRO_PAGE_SIZE : Math.min(asked, 200);
-      const items = DOWNLOAD_GROUPS.slice(0, total).slice((page - 1) * size, page * size);
+      const items = groups.slice(0, total).slice((page - 1) * size, page * size);
       return route.fulfill({
         json: {
           items,

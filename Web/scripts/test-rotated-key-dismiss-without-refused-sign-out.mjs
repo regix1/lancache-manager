@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   mountAuthWindow,
+  ownerAnswer,
   signOutNotice,
-  signedInAnswer,
+  signedOutAnswer,
   unmountAuthWindow
 } from './auth-provider-window.mjs';
 import { turn, turns } from './component-hooks.mjs';
@@ -36,15 +37,6 @@ const LOGOUT_URL = '/api/auth/logout';
 
 test('closing the new key after a rotation opens sign-in without a refused sign-out toast', async () => {
   try {
-    const ownerAnswer = { ...signedInAnswer('owner-session', true), isMainAdmin: true };
-    // Every session ended with the rotation, so the status read finds none.
-    const endedAnswer = {
-      ...signedInAnswer('owner-session', true),
-      isAuthenticated: false,
-      sessionType: null,
-      sessionId: null,
-      accountId: null
-    };
     const tab = await mountAuthWindow(ownerAnswer, 400);
     assert.equal(tab.auth().authMode, 'authenticated', 'the window does not start signed in');
 
@@ -74,14 +66,15 @@ test('closing the new key after a rotation opens sign-in without a refused sign-
       (props) => props.title === 'management.auth.regenerateModal.title'
     );
     assert.ok(rotateDialog, 'the Settings card draws no rotate-key dialog');
-    await settle(tab, draw, () => rotateDialog.onConfirm(), endedAnswer);
+    // Every session ended with the rotation, so the status read finds none.
+    await settle(tab, draw, () => rotateDialog.onConfirm(), signedOutAnswer);
 
     const [keyDialog] = draw(ApiKeyRotatedModal);
     assert.ok(keyDialog, 'the Settings card draws no new-key dialog');
     assert.equal(keyDialog.opened, true, 'the rotation that succeeded showed no new key');
     assert.equal(keyDialog.apiKey, 'lm_rotated-key', 'the new-key dialog shows another key');
 
-    await settle(tab, draw, () => keyDialog.onClose(), endedAnswer);
+    await settle(tab, draw, () => keyDialog.onClose(), signedOutAnswer);
 
     assert.equal(
       draw(ApiKeyRotatedModal)[0].opened,
@@ -106,14 +99,6 @@ test('closing the new key after a rotation opens sign-in without a refused sign-
 for (const ending of ['UserSessionRevoked', '401 signed-out status']) {
   test(`rotation keeps authMode and shows the new key when ${ending} arrives before the answer`, async () => {
     try {
-      const ownerAnswer = { ...signedInAnswer('owner-session', true), isMainAdmin: true };
-      const endedAnswer = {
-        ...signedInAnswer('owner-session', true),
-        isAuthenticated: false,
-        sessionType: null,
-        sessionId: null,
-        accountId: null
-      };
       const tab = await mountAuthWindow(ownerAnswer, 400);
       let resolveRotate = null;
       const windowFetch = globalThis.fetch;
@@ -153,7 +138,7 @@ for (const ending of ['UserSessionRevoked', '401 signed-out status']) {
         globalThis.window.dispatchEvent(new globalThis.Event('auth-state-changed'));
         await turn();
         assert.ok(tab.statusReads.length > 0, '401 did not trigger a status read');
-        while (tab.statusReads.length > 0) tab.statusReads.shift()(endedAnswer);
+        while (tab.statusReads.length > 0) tab.statusReads.shift()(signedOutAnswer);
         await turns(6);
       }
 
@@ -187,7 +172,7 @@ for (const ending of ['UserSessionRevoked', '401 signed-out status']) {
         'authMode changed while the new key was still open'
       );
 
-      await settle(tab, draw, () => keyDialog.onClose(), endedAnswer);
+      await settle(tab, draw, () => keyDialog.onClose(), signedOutAnswer);
       assert.equal(draw(ApiKeyRotatedModal)[0].opened, false);
       assert.equal(draw(Modal)[0].opened, true, 'closing the key did not lead to sign-in');
       assert.equal(tab.auth().authMode, 'unauthenticated');

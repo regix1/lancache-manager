@@ -17,7 +17,9 @@ import {
   liftHookCallback,
   loadApi,
   moduleUrl,
-  ordersOf
+  ordersOf,
+  tWithValues,
+  withTarget
 } from './transpile-module.mjs';
 
 const SCHEDULED_PREFILL_DETAIL =
@@ -31,9 +33,6 @@ const NO_ANSWER_KEY = 'common.errors.changeNoAnswer';
 const TIMEOUT_KEY = 'errors.http.timeout';
 const SAVE_TIMEOUT_MS = declaredValue('src/utils/saveQueue.ts', 'SAVE_TIMEOUT_MS');
 const keyI18nUrl = moduleUrl('export default { t: (key) => key };');
-const tWithValues = (key, values) => (values ? `${key} ${JSON.stringify(values)}` : key);
-const withTarget = (title, target) =>
-  tWithValues('common.notifications.runNameWithTarget', { title, target });
 const t = (key, options) => appTranslator.t(key, options);
 const timeoutError = LOST_ANSWERS['the answer took too long'];
 

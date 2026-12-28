@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   adminAnswers,
   dashboardBatch,
+  downloadRow,
   downloadsRoute,
   emptyRows
 } from './live-refetch-harness.mjs';
@@ -27,36 +28,6 @@ const GROUP_FIVE = {
   createdAtUtc: '2026-12-01T10:00:00Z',
   updatedAtUtc: '2026-12-01T10:00:00Z'
 };
-
-const makeDownloadItem = (index, overrides = {}) => ({
-  id: `grp-page-${index}`,
-  startTimeUtc: '2026-12-07T11:30:00Z',
-  endTimeUtc: '2026-12-07T12:00:00Z',
-  lastStartTimeUtc: '2026-12-07T11:30:00Z',
-  depotId: 1000 + index,
-  depotIds: [1000 + index],
-  appName: `Paged Game ${index}`,
-  hasRealGameName: true,
-  steamAppId: 200000 + index,
-  epicAppId: null,
-  battleNetAppId: null,
-  riotAppId: null,
-  xboxAppId: null,
-  service: 'steam',
-  datasource: 'default',
-  clientIp: GROUP_IP,
-  clientIps: [GROUP_IP],
-  averageBytesPerSecond: 20_000_000,
-  cacheHitBytes: 700,
-  cacheMissBytes: 300,
-  cacheHitPercent: 70,
-  totalBytes: 1000,
-  requestCount: 1,
-  downloadIds: [index],
-  isEvicted: false,
-  isPartiallyEvicted: false,
-  ...overrides
-});
 
 const makeBatchGroup = (overrides = {}) => ({
   id: 'batch-grp-1',
@@ -140,7 +111,7 @@ test(
               return;
             }
             await reqRoute.fulfill({
-              json: pageAnswer(request.url(), [makeDownloadItem(1)], 1, 1, 20)
+              json: pageAnswer(request.url(), [downloadRow(1)], 1, 1, 20)
             });
             return;
           }
@@ -228,7 +199,7 @@ test(
               return;
             }
             await reqRoute.fulfill({
-              json: pageAnswer(request.url(), [makeDownloadItem(2)], 1, 1, 20)
+              json: pageAnswer(request.url(), [downloadRow(2)], 1, 1, 20)
             });
             return;
           }
@@ -517,7 +488,7 @@ test(
             const pageSize = 20;
             if (!shrunk) {
               const items = Array.from({ length: pageNumber === 1 ? 20 : 1 }, (_, idx) =>
-                makeDownloadItem((pageNumber - 1) * pageSize + idx + 1)
+                downloadRow((pageNumber - 1) * pageSize + idx + 1)
               );
               await reqRoute.fulfill({
                 json: pageAnswer(reqRoute.request().url(), items, 21, pageNumber, pageSize)
@@ -534,7 +505,7 @@ test(
             heldPageOne = deferred();
             await heldPageOne.promise;
             await reqRoute.fulfill({
-              json: pageAnswer(reqRoute.request().url(), [makeDownloadItem(1)], 1, 1, pageSize)
+              json: pageAnswer(reqRoute.request().url(), [downloadRow(1)], 1, 1, pageSize)
             });
             return;
           }
@@ -666,6 +637,12 @@ test(
 
           shrunk = true;
           hub.send('DaemonSessionTerminated', { sessionId: 'ended-session' });
+          const clampedPageOne = () =>
+            pageRequests.some((entry) => entry.shrunk && entry.pageNumber === 1);
+          await waitFor(
+            clampedPageOne,
+            'prefill sessions: page 1 was not read after page 2 returned totalCount=1'
+          );
           await page.waitForTimeout(400);
           await page.evaluate(settle);
 
@@ -673,10 +650,7 @@ test(
           if ((await page.getByText(noSessionsText, { exact: true }).count()) > 0) {
             issues.push(`prefill sessions: showed "${noSessionsText}" on page 2 with totalCount=1`);
           }
-          const clampedPageOne = pageRequests.some(
-            (entry) => entry.shrunk && entry.pageNumber === 1
-          );
-          if (!clampedPageOne) {
+          if (!clampedPageOne()) {
             issues.push(
               'prefill sessions: did not move back to page 1 when page 2 returned totalCount=1'
             );

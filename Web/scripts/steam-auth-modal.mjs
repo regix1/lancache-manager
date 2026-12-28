@@ -19,6 +19,9 @@ const { accessReasonKey, signInRefusalKey } = await import(
     '../../../types': await compileToUrl('../src/types.ts')
   })
 );
+const { cancelAuthModalLogin, cancelHiddenLogin } = await import(
+  await compileToUrl('../src/components/modals/auth/authModalCancel.ts')
+);
 
 const LOGIN_FLOW = 'src/hooks/useSteamLoginFlow.ts';
 const CODE_BUTTON = 'modals.steamAuth.actions.enterCodeManually';
@@ -45,8 +48,8 @@ const mounts = sourceFiles()
     }));
   });
 
-/** What the shipped sign-in dialog `name` (Steam, Epic or Xbox) draws while it is open with `props`. */
-const drawSignInDialog = (name, props) => {
+/** The shipped sign-in dialog `name` (Steam, Epic or Xbox) and the hook store it runs on. */
+const authModal = (name) => {
   const file = `src/components/modals/auth/${name}.tsx`;
   const store = hookStore();
   const Dialog = make(
@@ -58,12 +61,20 @@ const drawSignInDialog = (name, props) => {
       ...store.hooks,
       useTranslation: () => ({ t: (key) => key }),
       useSignalR: () => ({ on: noop, off: noop }),
-      useHeldValue: (value) => value,
+      useHeldValue: make('src/hooks/useHeldValue.ts', 'useHeldValue', store.hooks),
       useRetry: retryOn(store.hooks),
       accessReasonKey,
-      useCopyFeedback: () => [false, noop]
+      useCopyFeedback: () => [false, noop],
+      cancelAuthModalLogin,
+      cancelHiddenLogin
     })
   );
+  return { Dialog, store };
+};
+
+/** What the shipped sign-in dialog `name` (Steam, Epic or Xbox) draws while it is open with `props`. */
+const drawSignInDialog = (name, props) => {
+  const { Dialog, store } = authModal(name);
   const tree = store.draw(() => Dialog({ opened: true, onClose: noop, ...props }));
   store.unmount();
   return tree;
@@ -195,6 +206,7 @@ const integrationFlow = (answer) => {
 export {
   CODE_BUTTON,
   CODE_INPUT,
+  authModal,
   drawModal,
   drawSignInDialog,
   integrationFlow,

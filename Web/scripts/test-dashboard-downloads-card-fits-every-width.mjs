@@ -123,7 +123,11 @@ test(
       try {
         await dashboardServiceIcons(page);
         await page.locator(`${ROWS} .rdl-row-hit [data-tooltip]`).first().hover();
-        await page.waitForTimeout(800);
+        await page
+          .locator('.tooltip-edge, .tooltip-overlay')
+          .locator('visible=true')
+          .first()
+          .waitFor();
         await page.evaluate(settle);
         shown = await page.evaluate(openTooltip, CARD);
       } finally {

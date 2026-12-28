@@ -328,13 +328,12 @@ public sealed class AccountWipeClearsGameLoginsTests
         public RecordingContainerGateway Gateway(PrefillPlatform platform) => _entries[platform].Gateway;
         public int DestructiveCallCount => _entries.Values.Sum(entry => entry.Gateway.DestructiveCallCount);
 
-        public WipeServices WrapServices(IServiceProvider inner) => new WipeServices(inner, serviceType =>
+        public WipeServices WrapServices(IServiceProvider inner)
         {
-            if (serviceType == typeof(SteamDaemonService)) return _entries[PrefillPlatform.Steam].Daemon;
-            if (serviceType == typeof(EpicPrefillDaemonService)) return _entries[PrefillPlatform.Epic].Daemon;
-            if (serviceType == typeof(XboxPrefillDaemonService)) return _entries[PrefillPlatform.Xbox].Daemon;
-            return null;
-        });
+            var lookup = new DaemonLookup();
+            lookup.Daemons.AddRange(_entries.Values.Select(entry => entry.Daemon));
+            return new WipeServices(inner, lookup.GetService);
+        }
 
         public void Dispose()
         {

@@ -224,30 +224,13 @@ public sealed partial class CacheScanDetectionPhaseTests
         GameDetectionVisibilityRaceTests.DetectionRun run,
         bool incremental)
     {
-        Func<string, object?, Task>? inner = run.Notifications.OnSend;
-        var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        int prefillChanges = 0;
-        run.Notifications.OnSend = (eventName, value) =>
-        {
-            if (eventName == SignalREvents.PrefillCacheChanged)
-            {
-                Interlocked.Increment(ref prefillChanges);
-            }
-            if (eventName == SignalREvents.GameDetectionComplete)
-            {
-                completed.TrySetResult();
-            }
-            return inner is null ? Task.CompletedTask : inner(eventName, value);
-        };
-
         Guid id = (await run.Detection.StartDetectionAsync(
             new RunNotice(NotificationMode.All, RunTrigger.Manual),
             incremental))!.Value;
         OperationInfo terminal = await run.WaitForTerminalAsync(id).WaitAsync(TimeSpan.FromSeconds(10));
-        await completed.Task.WaitAsync(TimeSpan.FromSeconds(10));
         await run.WaitForCompletedRepairAsync(id);
-        await Task.Delay(100);
-        return (terminal, Volatile.Read(ref prefillChanges));
+        await run.WaitForWorkerAsync();
+        return (terminal, run.Notifications.Events.Count(sent => sent.Event == SignalREvents.PrefillCacheChanged));
     }
 
     /// <summary>What the page lists under Evicted Items.</summary>

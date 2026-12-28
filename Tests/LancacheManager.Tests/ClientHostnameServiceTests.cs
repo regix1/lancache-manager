@@ -1244,14 +1244,7 @@ public sealed class ClientHostnameServiceTests
         context.Downloads.Add(new Download { Service = "steam", ClientIp = "10.0.0.9" });
         await context.SaveChangesAsync();
 
-        var stateService = CreateProxy<IStateService>((method, _) => method.Name switch
-        {
-            nameof(IStateService.GetHiddenClientIps) => new List<string>(),
-            nameof(IStateService.GetStatsExcludedOnlyClientIps) => new List<string>(),
-            nameof(IStateService.GetEvictedDataMode) => "show",
-            nameof(IStateService.GetPrefillRules) => new List<ClientExclusionRule>(),
-            _ => DefaultReturn(method.ReturnType)
-        });
+        IStateService stateService = DispatchProxy.Create<IStateService, RetroStateProxy>();
 
         var controller = SignedInAs(sessionType, new ClientHostnamesController(
             context, service, CreateDefaultProxy<ISignalRNotificationService>(), stateService));
@@ -1279,14 +1272,7 @@ public sealed class ClientHostnameServiceTests
             .Options;
         await using var context = new AppDbContext(options);
 
-        var stateService = CreateProxy<IStateService>((method, _) => method.Name switch
-        {
-            nameof(IStateService.GetHiddenClientIps) => new List<string>(),
-            nameof(IStateService.GetStatsExcludedOnlyClientIps) => new List<string>(),
-            nameof(IStateService.GetEvictedDataMode) => "show",
-            nameof(IStateService.GetPrefillRules) => new List<ClientExclusionRule>(),
-            _ => DefaultReturn(method.ReturnType)
-        });
+        IStateService stateService = DispatchProxy.Create<IStateService, RetroStateProxy>();
 
         ClientHostnamesResponse Read(SessionType sessionType)
         {

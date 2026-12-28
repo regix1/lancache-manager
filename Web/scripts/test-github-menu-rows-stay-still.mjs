@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { themeAnswers } from './live-refetch-harness.mjs';
-import { activeLabel, answers, isFocused, openTab, waitGone } from './tab-page.mjs';
+import { activeLabel, answers, isFocused, openTab, waitFor, waitGone } from './tab-page.mjs';
 import { server, settle, translator, withBrowser } from './transpile-module.mjs';
 
 // Checks that the GitHub projects menu rows hold a steady 62 px height in every state so the
@@ -263,6 +263,7 @@ test(
             }
 
             // 2. Check hover, focus-visible, and pressed heights + fills on representative rows.
+            const restBg = (await readRowStyle(rows.nth(0))).bg;
             for (const rowIndex of [0, 1, 2]) {
               const row = rows.nth(rowIndex);
               await page.mouse.move(5, 5);
@@ -274,6 +275,10 @@ test(
               const box = await row.boundingBox();
               assert.ok(box, `${where}: row ${rowIndex + 1} has no bounding box`);
               await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+              await waitFor(
+                async () => (await readRowStyle(row)).bg !== restStyle.bg,
+                `${where}: row ${rowIndex + 1} hover fill never changed`
+              );
               await page.waitForTimeout(350);
               const hoverBox = await row.boundingBox();
               const hoverStyle = await readRowStyle(row);
@@ -317,12 +322,19 @@ test(
 
               // Pressed state (:active): move off before mouseup so no tab opens.
               await page.mouse.down();
+              await waitFor(
+                () => row.evaluate((el) => el.matches(':active')),
+                `${where}: row ${rowIndex + 1} never read as pressed`
+              );
               await page.waitForTimeout(100);
               const pressedBox = await row.boundingBox();
               const pressedStyle = await readRowStyle(row);
               await page.mouse.move(5, 5);
               await page.mouse.up();
-              await page.waitForTimeout(200);
+              await waitFor(
+                async () => (await readRowStyle(row)).bg === restStyle.bg,
+                `${where}: row ${rowIndex + 1} kept its fill`
+              );
 
               if (Math.abs(pressedBox.height - ROW_HEIGHT_PX) > HEIGHT_TOLERANCE_PX) {
                 issues.push(
@@ -338,18 +350,32 @@ test(
 
             // 3. Keyboard focus via Tab: row 1 gets hover fill, 62 px height, visible outline.
             await page.mouse.move(5, 5);
-            await page.waitForTimeout(250);
             const hoverRefRow = rows.nth(0);
+            await waitFor(
+              async () => (await readRowStyle(hoverRefRow)).bg === restBg,
+              `${where}: row 1 kept its fill`
+            );
             const refBox = await hoverRefRow.boundingBox();
             await page.mouse.move(refBox.x + refBox.width / 2, refBox.y + refBox.height / 2);
-            await page.waitForTimeout(250);
+            await waitFor(
+              async () => (await readRowStyle(hoverRefRow)).bg !== restBg,
+              `${where}: row 1 never took its hover fill`
+            );
+            await page.evaluate(settle);
             const expectedActiveBg = (await readRowStyle(hoverRefRow)).bg;
             await page.mouse.move(5, 5);
-            await page.waitForTimeout(250);
+            await waitFor(
+              async () => (await readRowStyle(hoverRefRow)).bg === restBg,
+              `${where}: row 1 kept its hover fill`
+            );
 
             await page.locator('.github-profile-link').focus();
             await page.keyboard.press('Tab');
-            await page.waitForTimeout(250);
+            await waitFor(
+              () => isFocused(rows.nth(0)),
+              `${where}: Tab from profile link did not focus row 1`
+            );
+            await page.evaluate(settle);
             const focusedIsRow1 = await isFocused(rows.nth(0));
             if (!focusedIsRow1) {
               issues.push(`${where}: Tab from profile link did not focus row 1`);

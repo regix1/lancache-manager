@@ -67,28 +67,15 @@ const RETRO_KINDS = [
   };
 });
 
-const retroKindsRoute = (theme) => {
-  const baseRoute = downloadsRoute({
-    '/api/user-preferences': themeAnswers(theme)['/api/user-preferences'],
-    '/api/state/get-evicted-data-mode': { mode: 'show' }
-  });
-  return async (route) => {
-    const url = new URL(route.request().url());
-    if (url.pathname === '/api/downloads/retro') {
-      return route.fulfill({
-        json: {
-          items: RETRO_KINDS,
-          totalItems: RETRO_KINDS.length,
-          totalDownloads: RETRO_KINDS.length,
-          totalPages: 1,
-          currentPage: 1,
-          pageSize: 50
-        }
-      });
-    }
-    return baseRoute(route);
-  };
-};
+const retroKindsRoute = (theme) =>
+  downloadsRoute(
+    {
+      '/api/user-preferences': themeAnswers(theme)['/api/user-preferences'],
+      '/api/state/get-evicted-data-mode': { mode: 'show' }
+    },
+    RETRO_KINDS.length,
+    RETRO_KINDS
+  );
 
 // `themeAnswers` (the signed-in main admin of tab-page.mjs `answers()`) with the admin also signed
 // in on a second device and a member account with one session, so the Users list holds a plain

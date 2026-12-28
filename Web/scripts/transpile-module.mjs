@@ -558,6 +558,13 @@ export const englishI18n = moduleUrl(
   };`
 );
 
+/** A translator for tests: the key, then the values it was given. */
+export const tWithValues = (key, values) => (values ? `${key} ${JSON.stringify(values)}` : key);
+
+/** The title of a popup that names the action and what it was for, as `tWithValues` writes it. */
+export const withTarget = (title, target) =>
+  tWithValues('common.notifications.runNameWithTarget', { title, target });
+
 /**
  * Parses a TypeScript file into a syntax tree the lifting helpers can walk.
  *

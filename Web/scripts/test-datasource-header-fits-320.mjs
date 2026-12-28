@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { makeStub } from './count-dialog-harness.mjs';
+import { datasourceAnswers, makeStub } from './count-dialog-harness.mjs';
 import { openTab, rectsOverlap, resize } from './tab-page.mjs';
 import { server, translator, withBrowser } from './transpile-module.mjs';
 
@@ -35,53 +35,6 @@ const CARDS = [
 ];
 
 const folder = (path) => ({ path, exists: true, writable: true, readOnly: false, diskFull: false });
-
-const datasourceAnswers = () => {
-  const base = makeStub();
-  return {
-    ...base,
-    '/api/system/config': {
-      ...base['/api/system/config'],
-      dataSources: SOURCES.map(({ name, layout, disabled }) => ({
-        name,
-        layout,
-        cachePath: `/cache/${name}`,
-        logsPath: `/logs/${name}`,
-        cacheWritable: true,
-        cacheDiskFull: false,
-        logsWritable: true,
-        logsDiskFull: false,
-        enabled: !disabled,
-        canMapLogicalObjects: true,
-        nginxReopenRequirement: 'notRequired'
-      }))
-    },
-    '/api/system/permissions': {
-      cache: folder('/cache'),
-      logs: folder('/logs'),
-      dockerSocket: { available: true }
-    },
-    '/api/logs/service-counts/by-datasource': SOURCES.map(
-      ({ name, layout, countFailed, disabled }) => ({
-        datasource: name,
-        layout,
-        countFailed,
-        logsPath: `/logs/${name}`,
-        logsWritable: true,
-        logsDiskFull: false,
-        enabled: !disabled,
-        serviceCounts: countFailed ? {} : { steam: 1825043, epicgames: 4210, wsus: 960 },
-        unreadableLogs: []
-      })
-    ),
-    '/api/logs/positions': SOURCES.map(({ name }) => ({
-      datasource: name,
-      position: 100,
-      totalLines: 100,
-      enabled: true
-    }))
-  };
-};
 
 const HEADER = 'div[aria-expanded].cursor-pointer.p-3:has(code)';
 
@@ -120,7 +73,31 @@ test(
             width: WIDTHS[0],
             language,
             stored: { 'management-active-section': 'storage', [expandedKey]: 'true' },
-            route: server(datasourceAnswers()),
+            route: server({
+              ...makeStub(),
+              ...datasourceAnswers(
+                SOURCES.map((source) => ({
+                  ...source,
+                  enabled: !source.disabled,
+                  logsWritable: true,
+                  logsDiskFull: false,
+                  serviceCounts: source.countFailed
+                    ? {}
+                    : { steam: 1825043, epicgames: 4210, wsus: 960 }
+                }))
+              ),
+              '/api/system/permissions': {
+                cache: folder('/cache'),
+                logs: folder('/logs'),
+                dockerSocket: { available: true }
+              },
+              '/api/logs/positions': SOURCES.map(({ name }) => ({
+                datasource: name,
+                position: 100,
+                totalLines: 100,
+                enabled: true
+              }))
+            }),
             tab: 'management',
             shown: HEADER
           });

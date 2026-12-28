@@ -430,7 +430,7 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
         var stopped = gateway.AddContainer(StoppedPersistentContainer(priorSessionId));
 
         // The prior row was seeded Active; the gate's shouldRecreate reads it as a non-Canceled life.
-        await InvokePrivateAsync(daemon, "ReadoptPersistentContainersAsync", CancellationToken.None);
+        await DaemonTestMethods.InvokePrivateHandlerAsync(daemon, "ReadoptPersistentContainersAsync", CancellationToken.None);
 
         Assert.Contains(gateway.Calls, c => c == $"Remove:{stopped.Id}");                     // dead target removed first
         Assert.Contains(gateway.Calls, c => c.StartsWith("Create:", StringComparison.Ordinal)); // then recreated
@@ -922,12 +922,12 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
         session.Runs[runId] = run;
         var downloadingMark = $"{ActivityDomains.PrefillSession}/{session.Id}/{ActivityAspects.Downloading}=";
 
-        await InvokePrivateAsync(daemon, "ReportSessionActivityAsync", session, true);
+        await DaemonTestMethods.InvokePrivateHandlerAsync(daemon, "ReportSessionActivityAsync", session, true);
         Assert.Equal(downloadingMark + "False",
             ((ActivityReportRecorder)(object)activity).Reports.LastOrDefault(report => report.StartsWith(downloadingMark, StringComparison.Ordinal)));
 
         run.TerminalCompletedFlag = 0;
-        await InvokePrivateAsync(daemon, "ReportSessionActivityAsync", session, true);
+        await DaemonTestMethods.InvokePrivateHandlerAsync(daemon, "ReportSessionActivityAsync", session, true);
         Assert.Equal(downloadingMark + "True",
             ((ActivityReportRecorder)(object)activity).Reports.LastOrDefault(report => report.StartsWith(downloadingMark, StringComparison.Ordinal)));
     }
@@ -3316,7 +3316,7 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
         var row = (await GetRowAsync(options, session.Id))!;
         Assert.Equal(expected, row.ExpiresAtUtc);
         Assert.Equal(lastLoginAt, row.LastLoginAtUtc);
-        await InvokePrivateAsync(daemon, "SaveLoginStateAsync", session, CancellationToken.None);
+        await DaemonTestMethods.InvokePrivateHandlerAsync(daemon, "SaveLoginStateAsync", session, CancellationToken.None);
         var copied = (await GetRowAsync(options, session.Id))!;
         Assert.Equal(expected, copied.ExpiresAtUtc);
         Assert.Equal(lastLoginAt, copied.LastLoginAtUtc);
@@ -3997,10 +3997,10 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
         var gateway = new RecordingContainerGateway(available: false);
         using var daemon = new TestSteamDaemon(
             MakeDeps(database, sessionService, Config(PersistenceMode.KeepAcrossRestart, steamEnabled: true)), gateway);
-        await InvokePrivateAsync(daemon, "ConnectDockerAsync", CancellationToken.None);
+        await DaemonTestMethods.InvokePrivateHandlerAsync(daemon, "ConnectDockerAsync", CancellationToken.None);
         gateway.ReportUnavailableOnce();
 
-        await InvokePrivateAsync(daemon, "ConnectDockerAsync", CancellationToken.None);
+        await DaemonTestMethods.InvokePrivateHandlerAsync(daemon, "ConnectDockerAsync", CancellationToken.None);
 
         Assert.True(gateway.IsAvailable);
         Assert.Equal(1, gateway.CountOf("Version"));
@@ -4665,7 +4665,7 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
 
         gateway.HoldGetVersion = false;
         await daemon.CreateSessionAsync(ScheduledPrefillConstants.DeriveSystemUserId(), isPersistent: true);
-        await InvokePrivateAsync(daemon, "ConnectDockerAsync", CancellationToken.None);
+        await DaemonTestMethods.InvokePrivateHandlerAsync(daemon, "ConnectDockerAsync", CancellationToken.None);
 
         Assert.Equal(1, gateway.CountOf("ListNetworks"));
 
@@ -4996,13 +4996,6 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
             Assert.Equal(1, client.LogoutCount);
             Assert.Equal(0, client.StartLoginCallCount);
         }
-    }
-
-    private static async Task InvokePrivateAsync(PrefillDaemonServiceBase daemon, string methodName, params object[] args)
-    {
-        var method = typeof(PrefillDaemonServiceBase).GetMethod(methodName, BindingFlags.Instance | BindingFlags.NonPublic)
-            ?? throw new InvalidOperationException($"{methodName} not found on {nameof(PrefillDaemonServiceBase)}");
-        await (Task)method.Invoke(daemon, args)!;
     }
 
     private static T FakeInterface<T>() where T : class

@@ -6,8 +6,6 @@ using LancacheManager.Infrastructure.Data;
 using LancacheManager.Infrastructure.Services;
 using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Models;
-using LancacheManager.Security;
-using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
@@ -60,15 +58,13 @@ public sealed class PostCommitStateWriteFailureTests
                     ["LanCache:DataSources:0:Enabled"] = "false"
                 })
                 .Build();
-            var encryption = new SecureStateEncryptionService(
-                DataProtectionProvider.Create(new DirectoryInfo(Path.Combine(root, "dp-keys"))),
-                new ApiKeyService(NullLogger<ApiKeyService>.Instance, configuration, paths),
-                NullLogger<SecureStateEncryptionService>.Instance);
-            var state = new ScheduledPrefillServiceTests.TestStateService(
+            (IPathResolver resolver, SecureStateEncryptionService encryption, SteamAuthStorageService steamAuth) =
+                OperationRepairTests.StateParts(root);
+            ScheduledPrefillServiceTests.TestStateService state = new(
                 NullLogger<StateService>.Instance,
-                paths,
+                resolver,
                 encryption,
-                new SteamAuthStorageService(NullLogger<SteamAuthStorageService>.Instance, paths, encryption));
+                steamAuth);
 
             var connections = new ConnectionTrackingService(NullLogger<ConnectionTrackingService>.Instance);
             var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

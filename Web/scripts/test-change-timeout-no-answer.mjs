@@ -31,7 +31,7 @@ import {
   runningCard
 } from './status-word-mounts.mjs';
 import { waitFor } from './tab-page.mjs';
-import { compileToUrl, compileTree, make, moduleUrl } from './transpile-module.mjs';
+import { compileToUrl, compileTree, make, moduleUrl, withTarget } from './transpile-module.mjs';
 
 const NO_ANSWER = 'common.errors.changeNoAnswer';
 const TIMEOUT_KEY = 'errors.http.timeout';
@@ -77,10 +77,6 @@ const failureAlertText = (alertElement) =>
       return [];
     })
     .join(' ');
-
-const tWithValues = (key, values) => (values ? `${key} ${JSON.stringify(values)}` : key);
-const withTarget = (title, target) =>
-  tWithValues('common.notifications.runNameWithTarget', { title, target });
 
 /**
  * Whether the single popup names the control the person used on its first line and reports that no

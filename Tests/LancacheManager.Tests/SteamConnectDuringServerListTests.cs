@@ -42,7 +42,7 @@ public sealed class SteamConnectDuringServerListTests
 
         try
         {
-            Task connectTask = Task.Run(() => (Task)SteamSessionPolicyTests.Invoke(
+            Task connectTask = Task.Run(() => (Task)DepotImportTests.Invoke(
                 harness.Service, "ConnectToSteamAsync", TimeSpan.FromSeconds(4), CancellationToken.None)!);
 
             Exception? failure = await Record.ExceptionAsync(() => connectTask.WaitAsync(TimeSpan.FromSeconds(10)));

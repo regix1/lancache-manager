@@ -27,7 +27,10 @@ test('a running download row badge reads the Running status word', runsIfPlaywri
         await showTab(page, 'dashboard', showing(page, `${CARD} .rdl-row`)),
         'the Dashboard never drew a Downloads row'
       );
-      await page.waitForTimeout(800);
+      await page
+        .locator(`${CARD} .rdl-row:not(.rdl-row-clickable):not([aria-hidden="true"]) .themed-badge`)
+        .first()
+        .waitFor({ state: 'visible' });
       await page.evaluate(settle);
       const badges = await page.evaluate(rowBadges, CARD);
       assert.ok(

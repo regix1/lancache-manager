@@ -1030,15 +1030,7 @@ public sealed class DashboardBatchCacheContractTests
             [null, null, new List<long>(), new List<string>(),"show", new List<string>(), new List<ClientExclusionRule>(), CancellationToken.None])!;
         var batchResponse = Assert.IsType<DashboardStatsResponse>(await batchTask);
 
-        var stateService = CreateProxy<IStateService>((method, _) => method.Name switch
-        {
-            nameof(IStateService.GetHiddenClientIps) => new List<string>(),
-            nameof(IStateService.GetStatsExcludedOnlyClientIps) => new List<string>(),
-            nameof(IStateService.GetEvictedDataMode) => "show",
-            nameof(IStateService.GetPrefillRules) => new List<ClientExclusionRule>(),
-            nameof(IStateService.GetHiddenPrefillRules) => new List<ClientExclusionRule>(),
-            _ => DefaultReturn(method.ReturnType)
-        });
+        IStateService stateService = DispatchProxy.Create<IStateService, RetroStateProxy>();
 
         var controller = (StatsController)RuntimeHelpers.GetUninitializedObject(typeof(StatsController));
         typeof(StatsController)
@@ -1081,15 +1073,7 @@ public sealed class DashboardBatchCacheContractTests
             [null, null, new List<long>(), new List<string>(),"show", new List<string>(), new List<ClientExclusionRule>(), CancellationToken.None])!;
         var batchResponse = Assert.IsType<DashboardStatsResponse>(await batchTask);
 
-        var stateService = CreateProxy<IStateService>((method, _) => method.Name switch
-        {
-            nameof(IStateService.GetHiddenClientIps) => new List<string>(),
-            nameof(IStateService.GetStatsExcludedOnlyClientIps) => new List<string>(),
-            nameof(IStateService.GetEvictedDataMode) => "show",
-            nameof(IStateService.GetPrefillRules) => new List<ClientExclusionRule>(),
-            nameof(IStateService.GetHiddenPrefillRules) => new List<ClientExclusionRule>(),
-            _ => DefaultReturn(method.ReturnType)
-        });
+        IStateService stateService = DispatchProxy.Create<IStateService, RetroStateProxy>();
 
         var controller = (StatsController)RuntimeHelpers.GetUninitializedObject(typeof(StatsController));
         typeof(StatsController)
@@ -1275,15 +1259,7 @@ public sealed class DashboardBatchCacheContractTests
         SetBatchField(
             service,
             "_stateRepository",
-            CreateProxy<IStateService>((method, _) => method.Name switch
-            {
-                nameof(IStateService.GetHiddenClientIps) => new List<string>(),
-                nameof(IStateService.GetStatsExcludedOnlyClientIps) => new List<string>(),
-                nameof(IStateService.GetPrefillRules) => new List<ClientExclusionRule>(),
-                nameof(IStateService.GetHiddenPrefillRules) => new List<ClientExclusionRule>(),
-                _ when method.ReturnType == typeof(string) => "show",
-                _ => DefaultReturn(method.ReturnType)
-            }));
+            DispatchProxy.Create<IStateService, RetroStateProxy>());
         SetBatchField(service, "_configuration", new ConfigurationBuilder().Build());
         SetBatchField(service, "_logger", NullLogger<DashboardBatchService>.Instance);
         SetBatchField(service, "_wireJsonOptions", new JsonSerializerOptions(JsonSerializerDefaults.Web));

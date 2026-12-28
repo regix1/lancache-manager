@@ -1038,6 +1038,7 @@ test('Prefill page sign-in keeps going', runsIfPlaywright, async (group) => {
           await leaveTab(page, LOG_CARD);
           await showTab(page, 'prefill', showing(page, LOG_CARD));
           await page.evaluate(settle);
+          await shows(cardTitle(page, service), 'signed out after the return');
           await page.waitForTimeout(300);
           assert.equal(await cardTitle(page, service).count(), 1, 'signed out after the return');
         }

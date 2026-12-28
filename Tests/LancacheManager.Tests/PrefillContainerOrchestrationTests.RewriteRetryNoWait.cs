@@ -28,7 +28,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         Assert.Equal(1, gateway.CountOf("ListNetworks"));
 
         gateway.HoldNetworkList = true;
-        var call = InvokePrivateAsync(daemon, "ConnectDockerAsync", CancellationToken.None);
+        var call = DaemonTestMethods.InvokePrivateHandlerAsync(daemon, "ConnectDockerAsync", CancellationToken.None);
 
         Assert.True(call.IsCompleted, "the Docker call waited for the old bridge-mode run check");
         Assert.Equal(2, gateway.CountOf("ListNetworks"));
@@ -38,7 +38,7 @@ public sealed partial class PrefillContainerOrchestrationTests
             .GetField("_dockerConnect", BindingFlags.Instance | BindingFlags.NonPublic)!
             .GetValue(daemon)!;
         await retry.WaitAsync(TimeSpan.FromSeconds(10));
-        await InvokePrivateAsync(daemon, "ConnectDockerAsync", CancellationToken.None);
+        await DaemonTestMethods.InvokePrivateHandlerAsync(daemon, "ConnectDockerAsync", CancellationToken.None);
 
         Assert.Equal(2, gateway.CountOf("ListNetworks"));
     }

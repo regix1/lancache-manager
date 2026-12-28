@@ -11,8 +11,6 @@ using LancacheManager.Infrastructure.Data;
 using LancacheManager.Infrastructure.Services;
 using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Models;
-using LancacheManager.Security;
-using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
@@ -2396,7 +2394,7 @@ public sealed partial class LogProcessingOperationOwnershipTests
             Tracker = tracker ?? new UnifiedOperationTracker(
                 processManager,
                 NullLogger<UnifiedOperationTracker>.Instance);
-            State = CreateStateService(_root, configuration, pathResolver);
+            State = CreateStateService(_root);
             var datasources = new DatasourceService(
                 configuration,
                 pathResolver,
@@ -2581,30 +2579,9 @@ public sealed partial class LogProcessingOperationOwnershipTests
             }
         }
 
-        private static OperationRepairTests.FailingStateService CreateStateService(
-            string root,
-            IConfiguration configuration,
-            IPathResolver pathResolver)
+        private static OperationRepairTests.FailingStateService CreateStateService(string root)
         {
-            var dataProtection = DataProtectionProvider.Create(
-                new DirectoryInfo(Path.Combine(root, "dp-keys")));
-            var apiKeyService = new ApiKeyService(
-                NullLogger<ApiKeyService>.Instance,
-                configuration,
-                pathResolver);
-            var encryption = new SecureStateEncryptionService(
-                dataProtection,
-                apiKeyService,
-                NullLogger<SecureStateEncryptionService>.Instance);
-            var steamAuthStorage = new SteamAuthStorageService(
-                NullLogger<SteamAuthStorageService>.Instance,
-                pathResolver,
-                encryption);
-            var state = new OperationRepairTests.FailingStateService(
-                NullLogger<StateService>.Instance,
-                pathResolver,
-                encryption,
-                steamAuthStorage);
+            OperationRepairTests.FailingStateService state = OperationRepairTests.CreateFailingStateService(root);
 
             typeof(StateService)
                 .GetField("_cachedState", BindingFlags.Instance | BindingFlags.NonPublic)!

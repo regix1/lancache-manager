@@ -810,6 +810,10 @@ for (const mode of ['NotAuthenticated', 'LoggingIn', 'omitted']) {
             assert.equal(await flow.record('Steam'), null);
             assert.equal(daemon.named('cancel-login', 'Steam').length, 0);
           } else {
+            await waitFor(
+              () => daemon.named('sessions').length > 0,
+              'the session list was not read after reload'
+            );
             await flow.page.waitForTimeout(300);
             assert.match(await flow.rowText('Steam'), new RegExp(LOGGING_IN));
           }

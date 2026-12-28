@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { answers, openTab, showTab, withLivingRoom } from './tab-page.mjs';
+import { answers, openTab, showTab, waitFor, withLivingRoom } from './tab-page.mjs';
 import { server, withBrowser } from './transpile-module.mjs';
 
 // Opening the Users page, and Management > Clients, from the Dashboard of the built app (run `npm
@@ -230,6 +230,10 @@ test(
                 stacked: width <= STACKED_WIDTH
               });
               await showTab(page, view.tab);
+              await waitFor(
+                () => page.evaluate(() => globalThis.loadWatch.firstFrame !== null),
+                `${where}: the page never drew`
+              );
               await page.waitForTimeout(WATCH_MS);
               const result = await page.evaluate(stopWatch);
               if (result.firstFrame === null) {

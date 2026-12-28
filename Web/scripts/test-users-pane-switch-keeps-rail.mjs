@@ -8,6 +8,7 @@ import {
   openUsers,
   pickRow,
   sharpCornersRow,
+  waitFor,
   watchPick
 } from './tab-page.mjs';
 import { server, settle, translator, withBrowser } from './transpile-module.mjs';
@@ -109,7 +110,10 @@ test(
         assert.equal(await page.evaluate(() => globalThis.innerWidth), 1440, 'viewport width');
         await page.evaluate(watchPick);
         await listRow(page, MEMBER).click();
-        await page.waitForTimeout(1100);
+        await waitFor(
+          () => page.evaluate(() => globalThis.pickWatch.finished),
+          `the samples after ${MEMBER} did not finish`
+        );
         const first = await page.evaluate(() => globalThis.pickWatch);
         if (first.loadingFrames === 0) {
           wrong.push('the first pick of the session showed no loading state while it was read');
@@ -136,7 +140,10 @@ test(
           }
           await page.evaluate(watchPick);
           await listRow(page, title).click();
-          await page.waitForTimeout(1100);
+          await waitFor(
+            () => page.evaluate(() => globalThis.pickWatch.finished),
+            `the samples after ${title} did not finish`
+          );
           const watch = await page.evaluate(() => globalThis.pickWatch);
           if (!watch.finished) wrong.push(`the samples after ${title} did not finish`);
           if (watch.railFrames === 0 || watch.railMin <= 0) {

@@ -44,7 +44,7 @@ public sealed partial class PrefillContainerOrchestrationTests
                 : Task.CompletedTask;
 
             // An ordered session update takes its snapshot, then sends to the session's own subscriber before the admins.
-            var update = InvokePrivateAsync(daemon, "NotifyHubAsync", guest, SignalREvents.DaemonSessionUpdated, new object());
+            Task update = DaemonTestMethods.InvokePrivateHandlerAsync(daemon, "NotifyHubAsync", guest, SignalREvents.DaemonSessionUpdated, new object());
             if (updateHeldAcrossFailure)
                 await sendEntered.Task.WaitAsync(RequestAnswerBound);
             else

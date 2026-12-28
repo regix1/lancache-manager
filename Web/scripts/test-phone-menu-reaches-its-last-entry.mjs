@@ -34,7 +34,7 @@ browserTest('the last entry of the phone menu can be pressed on a low window', a
     const last = nav.getByRole('button', { name: t('nav.management'), exact: true });
     await last.waitFor();
     // The entries slide in one after the other.
-    await page.waitForTimeout(1000);
+    await page.evaluate(settle);
     // A turn of the wheel over the open menu.
     await page.mouse.move(WINDOW.width / 2, WINDOW.height / 2);
     await page.mouse.wheel(0, 200);

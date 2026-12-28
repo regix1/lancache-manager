@@ -27,7 +27,7 @@ public sealed class SteamSessionPolicyTests
     {
         using var fixture = new Fixture();
         using var lease = await fixture.Storage.AcquireIntegrationLoginAsync(new(fixture.Owner, Guid.NewGuid(), true));
-        Assert.Equal(false, Invoke(fixture.Service, "ClearSteamCredentials", true));
+        Assert.Equal(false, DepotImportTests.Invoke(fixture.Service, "ClearSteamCredentials", true));
         Assert.Equal("token", fixture.Storage.GetAuthData().RefreshToken);
         Assert.Equal("token", fixture.Storage.GetIntegrationLogin(lease).RefreshToken);
     }
@@ -116,7 +116,7 @@ public sealed class SteamSessionPolicyTests
     public void ExplicitCredentialClearPreservesSavedLogin()
     {
         using var fixture = new Fixture();
-        Invoke(fixture.Service, "ClearSteamCredentials", false);
+        DepotImportTests.Invoke(fixture.Service, "ClearSteamCredentials", false);
         Assert.False(fixture.Service.IsSteamAuthenticated);
         Assert.Equal("token", fixture.Storage.GetSavedLogin(fixture.Owner)?.RefreshToken);
         Assert.Equal("api-key", fixture.Storage.GetAuthData().SteamApiKey);
@@ -131,7 +131,7 @@ public sealed class SteamSessionPolicyTests
     {
         using var fixture = new Fixture();
         Set(fixture.Service, "_sessionReplaced", replaced);
-        Assert.Equal(anonymous, Invoke(fixture.Service, "UseAnonymousSession"));
+        Assert.Equal(anonymous, DepotImportTests.Invoke(fixture.Service, "UseAnonymousSession"));
     }
 
     [Theory]
@@ -142,8 +142,8 @@ public sealed class SteamSessionPolicyTests
         using var fixture = new Fixture();
         fixture.Connect(type);
         Assert.True(fixture.Service.IsSteamAuthenticated);
-        Assert.Equal(true, Invoke(fixture.Service, "HasSessionMode", anonymous));
-        Assert.Equal(false, Invoke(fixture.Service, "HasSessionMode", !anonymous));
+        Assert.Equal(true, DepotImportTests.Invoke(fixture.Service, "HasSessionMode", anonymous));
+        Assert.Equal(false, DepotImportTests.Invoke(fixture.Service, "HasSessionMode", !anonymous));
     }
 
     [Fact]
@@ -153,7 +153,7 @@ public sealed class SteamSessionPolicyTests
         var gate = Get<SemaphoreSlim>(fixture.Service, "_sessionGate");
         await gate.WaitAsync();
         using var cancel = new CancellationTokenSource();
-        var pending = (Task)Invoke(fixture.Service, "EnsureSessionAsync", cancel.Token, false, null)!;
+        var pending = (Task)DepotImportTests.Invoke(fixture.Service, "EnsureSessionAsync", cancel.Token, false, null)!;
         Assert.False(pending.IsCompleted);
         cancel.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
@@ -189,7 +189,7 @@ public sealed class SteamSessionPolicyTests
         fixture.Connect(EAccountType.Individual);
         var gate = Get<SemaphoreSlim>(fixture.Service, "_sessionGate");
         await gate.WaitAsync();
-        var recovery = (Task)Invoke(fixture.Service, "EnsureSessionAsync", CancellationToken.None, true, 0L)!;
+        var recovery = (Task)DepotImportTests.Invoke(fixture.Service, "EnsureSessionAsync", CancellationToken.None, true, 0L)!;
         Assert.False(recovery.IsCompleted);
         Set(fixture.Service, "_sessionVersion", 1L);
         gate.Release();
@@ -220,7 +220,7 @@ public sealed class SteamSessionPolicyTests
         using var fixture = new Fixture();
         fixture.Connect(EAccountType.AnonUser);
         using var cancel = new CancellationTokenSource();
-        var recovery = (Task)Invoke(fixture.Service, "EnsureSessionAsync", cancel.Token, true, 0L)!;
+        var recovery = (Task)DepotImportTests.Invoke(fixture.Service, "EnsureSessionAsync", cancel.Token, true, 0L)!;
         Assert.Equal(1, Get<long>(fixture.Service, "_sessionVersion"));
         await cancel.CancelAsync();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => recovery);
@@ -236,11 +236,11 @@ public sealed class SteamSessionPolicyTests
         Set(fixture.Service, "_hasPendingLoginOwner", true);
         using var cancel = new CancellationTokenSource();
 
-        var ensure = (Task)Invoke(fixture.Service, "EnsureSessionAsync", cancel.Token, false, null)!;
+        var ensure = (Task)DepotImportTests.Invoke(fixture.Service, "EnsureSessionAsync", cancel.Token, false, null)!;
 
         Assert.Null(Get<IntegrationLogin?>(fixture.Service, "_loginAttempt"));
         Assert.False(Get<bool>(fixture.Service, "_hasPendingLoginOwner"));
-        Assert.Equal(true, Invoke(fixture.Service, "HasCurrentSteamSession"));
+        Assert.Equal(true, DepotImportTests.Invoke(fixture.Service, "HasCurrentSteamSession"));
         await cancel.CancelAsync();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ensure);
     }
@@ -255,10 +255,10 @@ public sealed class SteamSessionPolicyTests
         fixture.Storage.SaveBesideNextRead(() => fixture.Service.SetModeAsync(caller, SteamAuthMode.Authenticated));
         using var cancel = new CancellationTokenSource();
 
-        var ensure = (Task)Invoke(fixture.Service, "EnsureSessionAsync", cancel.Token, false, null)!;
+        var ensure = (Task)DepotImportTests.Invoke(fixture.Service, "EnsureSessionAsync", cancel.Token, false, null)!;
 
         Assert.False(ensure.IsCanceled, "the scan ended as canceled and nobody canceled it");
-        Assert.Equal(true, Invoke(fixture.Service, "HasCurrentSteamSession"));
+        Assert.Equal(true, DepotImportTests.Invoke(fixture.Service, "HasCurrentSteamSession"));
         await cancel.CancelAsync();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ensure);
         await fixture.Storage.SavedBesideRead.WaitAsync(TimeSpan.FromSeconds(20));
@@ -274,10 +274,10 @@ public sealed class SteamSessionPolicyTests
         await using IntegrationLease container = await fixture.Storage.AcquireIntegrationLoginAsync(caller);
         using var cancel = new CancellationTokenSource();
 
-        var ensure = (Task)Invoke(fixture.Service, "EnsureSessionAsync", cancel.Token, false, null)!;
+        var ensure = (Task)DepotImportTests.Invoke(fixture.Service, "EnsureSessionAsync", cancel.Token, false, null)!;
 
         Assert.False(ensure.IsCanceled, "the scan ended as canceled and nobody canceled it");
-        Assert.Equal(true, Invoke(fixture.Service, "HasCurrentSteamSession"));
+        Assert.Equal(true, DepotImportTests.Invoke(fixture.Service, "HasCurrentSteamSession"));
         await cancel.CancelAsync();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ensure);
     }
@@ -295,7 +295,7 @@ public sealed class SteamSessionPolicyTests
         if (!signOut) await fixture.Storage.BeginIntegrationLoginAsync(caller);
         using var cancel = new CancellationTokenSource();
 
-        var ensure = (Task)Invoke(fixture.Service, "EnsureSessionAsync", cancel.Token, false, null)!;
+        var ensure = (Task)DepotImportTests.Invoke(fixture.Service, "EnsureSessionAsync", cancel.Token, false, null)!;
 
         bool stopped = ensure.IsCanceled;
         await cancel.CancelAsync();
@@ -311,7 +311,7 @@ public sealed class SteamSessionPolicyTests
         // A kept sign-in: the attempt is set and no sign-in is running, as after the sign-in's finally block.
         Set(fixture.Service, "_loginAttempt", login);
         Set(fixture.Service, "_hasPendingLoginOwner", true);
-        Assert.Equal(true, Invoke(fixture.Service, "HasCurrentSteamSession"));
+        Assert.Equal(true, DepotImportTests.Invoke(fixture.Service, "HasCurrentSteamSession"));
         // The wait a connect holds under the session gate.
         var loggedOn = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Set(fixture.Service, "_isLoggedOn", false);
@@ -372,7 +372,7 @@ public sealed class SteamSessionPolicyTests
 
         var token = callerCanceled ? new CancellationToken(true) : CancellationToken.None;
         var timeout = callerCanceled ? TimeSpan.FromSeconds(60) : TimeSpan.FromMilliseconds(1);
-        var wait = (Task)Invoke(fixture.Service, "WaitWithTimeoutAsync", loggedOn, timeout, token, "Logging into Steam")!;
+        var wait = (Task)DepotImportTests.Invoke(fixture.Service, "WaitWithTimeoutAsync", loggedOn, timeout, token, "Logging into Steam")!;
         await Assert.ThrowsAnyAsync<Exception>(() => wait);
 
         fixture.Service.CancelLogin();
@@ -513,7 +513,7 @@ public sealed class SteamSessionPolicyTests
         using var fixture = new Fixture();
         fixture.LoggedOn(result);
         Assert.True(fixture.Service.IsSteamAuthenticated);
-        Assert.Equal(true, Invoke(fixture.Service, "UseAnonymousSession"));
+        Assert.Equal(true, DepotImportTests.Invoke(fixture.Service, "UseAnonymousSession"));
         Assert.Equal("token", fixture.Storage.GetSavedLogin(fixture.Owner)?.RefreshToken);
     }
 
@@ -570,7 +570,7 @@ public sealed class SteamSessionPolicyTests
         Set(fixture.Service, "_steamClient", client);
         Set(fixture.Service, "_isLoggedOn", false);
 
-        Task logon = (Task)Invoke(fixture.Service, "LogonLockedAsync", null, CancellationToken.None, null)!;
+        Task logon = (Task)DepotImportTests.Invoke(fixture.Service, "LogonLockedAsync", null, CancellationToken.None, null)!;
         try
         {
             int attempts = await SteamLoginOperationLifetimeTests.FailConnectAttemptsAsync(fixture.Service, logon, timedOut);
@@ -845,9 +845,6 @@ public sealed class SteamSessionPolicyTests
         client.PostCallback(answer);
     }
 
-    internal static object? Invoke(object instance, string method, params object?[] args) =>
-        instance.GetType().GetMethod(method, BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(instance, args);
-
     internal static Task<int> RunPicsAsync(SteamKit2Service service, Func<Task<int>> operation, CancellationToken cancellationToken) =>
         (Task<int>)typeof(SteamKit2Service).GetMethod("RunPicsWithRecoveryAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
             .MakeGenericMethod(typeof(int)).Invoke(service, [operation, "PICS test", cancellationToken])!;
@@ -909,7 +906,7 @@ public sealed class SteamSessionPolicyTests
         {
             var callback = (SteamUser.LoggedOffCallback)RuntimeHelpers.GetUninitializedObject(typeof(SteamUser.LoggedOffCallback));
             typeof(SteamUser.LoggedOffCallback).GetProperty("Result")!.SetValue(callback, result);
-            Invoke(Service, "OnLoggedOff", callback);
+            DepotImportTests.Invoke(Service, "OnLoggedOff", callback);
         }
 
         public void Connect(EAccountType type)
@@ -934,7 +931,7 @@ public sealed class SteamSessionPolicyTests
         {
             var callback = (SteamUser.LoggedOnCallback)RuntimeHelpers.GetUninitializedObject(typeof(SteamUser.LoggedOnCallback));
             typeof(SteamUser.LoggedOnCallback).GetProperty("Result")!.SetValue(callback, result);
-            Invoke(Service, "OnLoggedOn", callback);
+            DepotImportTests.Invoke(Service, "OnLoggedOn", callback);
         }
 
         public void Dispose()

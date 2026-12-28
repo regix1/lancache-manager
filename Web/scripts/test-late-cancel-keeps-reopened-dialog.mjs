@@ -1,15 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import React from 'react';
-import { hookStore } from './component-hooks.mjs';
-import { buttonLabeled, elementsIn, retryOn, withStubs } from './component-tree.mjs';
+import { buttonLabeled, elementsIn } from './component-tree.mjs';
 import { deferred } from './login-hook-drivers.mjs';
 import { mountPanel } from './prefill-panel.mjs';
-import { compileToUrl, make } from './transpile-module.mjs';
-
-const { cancelAuthModalLogin, cancelHiddenLogin } = await import(
-  await compileToUrl('../src/components/modals/auth/authModalCancel.ts')
-);
+import { authModal } from './steam-auth-modal.mjs';
 
 /**
  * Each auth modal resets its form before invoking cancel and closes afterward. When the person
@@ -91,24 +85,7 @@ for (const [serviceId, modal] of SERVICES) {
 const noop = () => undefined;
 
 const openDialog = (name, props) => {
-  const file = `src/components/modals/auth/${name}.tsx`;
-  const store = hookStore();
-  const Dialog = make(
-    file,
-    name,
-    withStubs(file, {
-      React: { ...React, ...store.hooks },
-      ...store.hooks,
-      useTranslation: () => ({ t: (key) => key }),
-      useSignalR: () => ({ on: noop, off: noop }),
-      useHeldValue: make('src/hooks/useHeldValue.ts', 'useHeldValue', store.hooks),
-      useRetry: retryOn(store.hooks),
-      useCopyFeedback: () => [false, noop],
-      accessReasonKey: () => null,
-      cancelAuthModalLogin,
-      cancelHiddenLogin
-    })
-  );
+  const { Dialog, store } = authModal(name);
   const page = { opened: true, state: props.state };
   const actions = { ...props.actions, resetAuthForm: noop, cancelPendingRequest: noop };
   const draw = () =>

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { bindLifted, liftHookCallback } from './transpile-module.mjs';
+import { bindLifted, declaredValue, liftHookCallback } from './transpile-module.mjs';
 
 const hookPath = 'src/components/features/prefill/hooks/usePrefillSignalR.ts';
 const noop = () => undefined;
@@ -34,11 +34,7 @@ const createWithFailingOpen = async (stateAfterThrow) => {
     setIsCreating: noop,
     setCreateSessionError: (message) => shown.push(message),
     setCreateSessionErrorRetryable: noop,
-    NON_RETRYABLE_CREATE_STAGE_KEYS: new Set([
-      'errors.prefill.banned',
-      'errors.prefill.accessEnded',
-      'errors.prefill.sessionStopped'
-    ]),
+    NON_RETRYABLE_CREATE_STAGE_KEYS: declaredValue(hookPath, 'NON_RETRYABLE_CREATE_STAGE_KEYS'),
     setStart: noop,
     setStartResultLost: noop,
     startGenerationRef: { current: 0 },

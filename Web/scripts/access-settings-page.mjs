@@ -67,10 +67,14 @@ export const press = async (page, key) => {
 export const allowedBox = (page) => page.locator(`${FORM} textarea[name="allowed-subjects"]`);
 export const nameBox = (page) => page.locator(`${FORM} input[name="connection-name"]`);
 
+/** Types the installation key into the access settings form. */
+export const typeInstallationKey = (page) =>
+  page.locator(`${FORM} input[name="installation-key"]`).fill('installation-key');
+
 /** Types all but the optional settings of the service. */
 export const typeCredentials = async (page, issuer) => {
   const form = page.locator(FORM);
-  await form.locator('input[name="installation-key"]').fill('installation-key');
+  await typeInstallationKey(page);
   if (issuer) await form.getByLabel(t('accessSetup.issuer')).fill(issuer);
   await form.getByLabel(t('accessSetup.clientId')).fill('new-client');
   await form.locator('input[name="oauth-client-secret"]').fill('new-secret');

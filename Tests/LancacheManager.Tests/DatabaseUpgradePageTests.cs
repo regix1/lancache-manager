@@ -806,14 +806,14 @@ public sealed class DatabaseUpgradePageTests
             () => { },
             app.Lifetime.ApplicationStopping);
         Assert.True(continued);
-        int pagePort = new Uri(page.Urls.Single()).Port;
+        // The app takes over the page's own address, so it can start only once the page has let go of the port.
+        app.Urls.Add(page.Urls.Single());
 
         Assert.False(await page.TryStopBeforeAppRunAsync(app.Lifetime.StopApplication));
         await app.StartAsync(hostStart.Token);
 
         Assert.True(earlierService.Started);
         Assert.False(page.IsRunning);
-        AssertPortIsFree(pagePort);
         Assert.False(app.Lifetime.ApplicationStopping.IsCancellationRequested);
 
         using HttpClient client = new() { BaseAddress = new Uri(app.Urls.Single()) };

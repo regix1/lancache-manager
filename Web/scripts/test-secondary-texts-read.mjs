@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { checkContrast, contrastRatio, MIN_CONTRAST, readContrasts, rgbOf } from './contrast.mjs';
-import { makeStub } from './count-dialog-harness.mjs';
+import { datasourceAnswers, makeStub } from './count-dialog-harness.mjs';
 import { measureHover, rgbText } from './hover-look.mjs';
 import {
   buildBatch,
@@ -48,40 +48,29 @@ const scheduleRoute = (theme, change = {}) => {
   return server(stub);
 };
 
-const LAYOUTS = { default: 'bare_metal', lan2: 'monolithic' };
+const SOURCES = [
+  ['default', 'bare_metal'],
+  ['lan2', 'monolithic']
+].map(([name, layout]) => ({
+  name,
+  layout,
+  enabled: true,
+  logsWritable: true,
+  logsDiskFull: false,
+  countFailed: false,
+  serviceCounts: { steam: 1200, epicgames: 340 }
+}));
 const storageStub = () => {
-  const stub = makeStub();
-  const [first] = stub['/api/system/config'].dataSources;
-  const names = Object.keys(LAYOUTS);
+  const cached = makeStub()['/api/games/detect/cached'];
+  const datasources = SOURCES.map(({ name }) => name);
   return {
-    '/api/system/config': {
-      ...stub['/api/system/config'],
-      dataSources: names.map((name) => ({
-        ...first,
-        name,
-        cachePath: `/cache/${name}`,
-        logsPath: `/logs/${name}`,
-        layout: LAYOUTS[name]
-      }))
-    },
+    ...datasourceAnswers(SOURCES),
     '/api/games/detect/cached': {
-      ...stub['/api/games/detect/cached'],
-      games: stub['/api/games/detect/cached'].games.map((game) => ({ ...game, datasources: names }))
+      ...cached,
+      games: cached.games.map((game) => ({ ...game, datasources }))
     },
     '/api/system/schedules': [],
-    '/api/cache/size': savedScan,
-    '/api/logs/service-counts/by-datasource': names.map((name) => ({
-      datasource: name,
-      logsPath: `/logs/${name}`,
-      logsWritable: true,
-      logsDiskFull: false,
-      enabled: true,
-      layout: LAYOUTS[name],
-      countFailed: false,
-      countQueued: false,
-      unreadableLogs: [],
-      serviceCounts: { steam: 1200, epicgames: 340 }
-    }))
+    '/api/cache/size': savedScan
   };
 };
 

@@ -1078,13 +1078,7 @@ public class RetroGroupedPagingTests
 
     private static DownloadsController NewController(AppDbContext context)
     {
-        var stateService = CreateProxy<IStateService>((method, _) => method.Name switch
-        {
-            nameof(IStateService.GetHiddenClientIps) => new List<string>(),
-            nameof(IStateService.GetEvictedDataMode) => "show",
-            nameof(IStateService.GetHiddenPrefillRules) => new List<ClientExclusionRule>(),
-            _ => DefaultReturn(method.ReturnType)
-        });
+        IStateService stateService = DispatchProxy.Create<IStateService, RetroStateProxy>();
 
         return new DownloadsController(
             context,

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { NORMAL_ROWS, openDemo } from './downloads-demo.mjs';
-import { showing, showTab } from './tab-page.mjs';
+import { showing, showTab, tenths } from './tab-page.mjs';
 import { settle, withBrowser } from './transpile-module.mjs';
 
 // The Downloads page keeps the look it had before the Dashboard's Downloads card was restyled, in
@@ -76,8 +76,6 @@ const cardIcons = ({ count }) =>
           })
       )
     }));
-
-const tenths = (value) => Math.round(value * 10) / 10;
 
 /** Shows the Downloads page and waits for its first `rows`. */
 const showRows = async (page, rows) => {

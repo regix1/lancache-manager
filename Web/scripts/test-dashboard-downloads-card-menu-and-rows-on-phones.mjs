@@ -9,7 +9,8 @@ import {
   openTooltip,
   POPUP,
   showing,
-  showTab
+  showTab,
+  waitFor
 } from './tab-page.mjs';
 import { settle, translator, withBrowser } from './transpile-module.mjs';
 
@@ -99,6 +100,10 @@ test(
               const trigger = page.locator(`[${MARK}="trigger-${index}"]`);
               if ((await trigger.count()) === 0) continue;
               await trigger.click();
+              await waitFor(
+                async () => (await trigger.getAttribute('aria-expanded')) === 'true',
+                `${surface} ${width} px: the "${name}" button never opened`
+              );
               await page.waitForTimeout(OPEN_WAIT_MS);
               await page.evaluate(settle);
               const shown = await page.evaluate(menuOverTrigger, {
@@ -141,7 +146,7 @@ test(
         try {
           await dashboardServiceIcons(page);
           await page.locator(CARD_GEAR).first().click();
-          await page.waitForTimeout(OPEN_WAIT_MS);
+          await page.locator(POPUP).and(page.locator(':not([data-closing])')).first().waitFor();
           await page.evaluate(settle);
           const menu = await page.evaluate(menuScrollsAndChecks, { popup: POPUP });
           assert.ok(menu, `${width} px: the card's settings button opened no menu`);
@@ -310,11 +315,16 @@ const markButtonsBefore = ({ card, before }) =>
 /** Opens the card's settings menu and picks the first unpicked choice of `group`; its label. */
 const pickFilter = async (page, group) => {
   await page.locator(CARD_GEAR).first().click();
-  await page.waitForTimeout(OPEN_WAIT_MS);
+  await page.locator(POPUP).and(page.locator(':not([data-closing])')).first().waitFor();
   const label = await page.evaluate(markFirstUnchosen, { popup: POPUP, group, mark: MARK });
   if (label) {
+    const chips = page.locator(`${CARD} .ip-chip`);
+    const chipsBefore = await chips.count();
     await page.locator(`[${MARK}="pick"]`).click();
-    await page.waitForTimeout(OPEN_WAIT_MS);
+    await waitFor(
+      async () => (await chips.count()) > chipsBefore,
+      `picking "${label}" never drew its chip`
+    );
     await page.evaluate(settle);
   }
   return label;
@@ -355,7 +365,7 @@ test(
             await dashboardServiceIcons(page);
             await page.evaluate(markButtonsBefore, { card: CARD, before: BEFORE });
             await page.locator(CARD_GEAR).first().click();
-            await page.waitForTimeout(OPEN_WAIT_MS);
+            await page.locator(POPUP).and(page.locator(':not([data-closing])')).first().waitFor();
             const label = await page.evaluate(markFirstUnchosen, {
               popup: POPUP,
               group,
@@ -508,6 +518,11 @@ test(
         const first = row.first();
         await first.scrollIntoViewIfNeeded();
         await first.locator('.rdl-row-hit [data-tooltip]').click();
+        await page
+          .locator('.tooltip-edge, .tooltip-overlay')
+          .locator('visible=true')
+          .first()
+          .waitFor();
         await page.waitForTimeout(TOOLTIP_WAIT_MS);
         await page.evaluate(settle);
         const cardStays = await page.locator(CARD).isVisible();
@@ -517,7 +532,7 @@ test(
           `a tap on the hit bar ${cardStays ? 'showed no tooltip' : 'left the Dashboard for the Downloads page, with no tooltip'}`
         );
         await first.locator('.rdl-row-figure').click();
-        await page.waitForTimeout(TOOLTIP_WAIT_MS);
+        await page.locator(CARD).waitFor({ state: 'detached' });
         await page.evaluate(settle);
         assert.equal(
           await page.locator(CARD).isVisible(),
@@ -579,7 +594,10 @@ test(
             .locator(POPUP)
             .getByRole('button', { name: t('dashboard.downloadsPanel.showDetails') })
             .click();
-          await page.waitForTimeout(OPEN_WAIT_MS);
+          await page
+            .locator(`${ROWS}:not([aria-hidden="true"]) .rdl-row-detail`)
+            .first()
+            .waitFor({ state: 'visible' });
           await page.evaluate(settle);
           const pairs = await page.evaluate(badgesOverDates, {
             rows: ROWS,

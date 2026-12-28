@@ -479,10 +479,10 @@ public sealed class LiveEventsReachOnlyWhoTheyConcernTests
         foreach ((string eventName, Guid session) in bEvents)
         {
             string frame = Frame(eventName, session);
-            int adminCount = CountOccurrences(secondAdmin.Received, frame);
-            int bCount = CountOccurrences(bWindow.Received, frame);
-            int aCount = CountOccurrences(aFirst.Received, frame);
-            int guestCount = CountOccurrences(guest.Received, frame);
+            int adminCount = RustLogProcessorRefreshContractTests.CountOccurrences(secondAdmin.Received, frame);
+            int bCount = RustLogProcessorRefreshContractTests.CountOccurrences(bWindow.Received, frame);
+            int aCount = RustLogProcessorRefreshContractTests.CountOccurrences(aFirst.Received, frame);
+            int guestCount = RustLogProcessorRefreshContractTests.CountOccurrences(guest.Received, frame);
             if (adminCount != 1)
                 wrong.Add($"the administrator heard {eventName} for B's session {session} {adminCount} times");
             if (bCount != 1)
@@ -494,10 +494,10 @@ public sealed class LiveEventsReachOnlyWhoTheyConcernTests
         }
 
         string aSignInFrame = Frame(aSignIn.EventName, aSignIn.SessionId);
-        int aSignInCount = CountOccurrences(aFirst.Received, aSignInFrame);
-        int adminASignInCount = CountOccurrences(secondAdmin.Received, aSignInFrame);
-        int bASignInCount = CountOccurrences(bWindow.Received, aSignInFrame);
-        int guestASignInCount = CountOccurrences(guest.Received, aSignInFrame);
+        int aSignInCount = RustLogProcessorRefreshContractTests.CountOccurrences(aFirst.Received, aSignInFrame);
+        int adminASignInCount = RustLogProcessorRefreshContractTests.CountOccurrences(secondAdmin.Received, aSignInFrame);
+        int bASignInCount = RustLogProcessorRefreshContractTests.CountOccurrences(bWindow.Received, aSignInFrame);
+        int guestASignInCount = RustLogProcessorRefreshContractTests.CountOccurrences(guest.Received, aSignInFrame);
         if (aSignInCount != 1)
             wrong.Add($"A's first window heard A's second sign-in {aSignInCount} times");
         if (adminASignInCount != 1)
@@ -671,14 +671,14 @@ public sealed class LiveEventsReachOnlyWhoTheyConcernTests
 
         foreach ((string eventName, string marker) in expectedForB)
         {
-            int adminCount = CountOccurrences(secondAdmin.Received, marker);
-            int bCount = CountOccurrences(bWindow.Received, marker);
+            int adminCount = RustLogProcessorRefreshContractTests.CountOccurrences(secondAdmin.Received, marker);
+            int bCount = RustLogProcessorRefreshContractTests.CountOccurrences(bWindow.Received, marker);
             if (adminCount != 1)
                 wrong.Add($"the administrator heard {eventName} for B {adminCount} times");
             if (bCount != 1)
                 wrong.Add($"B's window heard {eventName} for B {bCount} times");
         }
-        if (CountOccurrences(secondAdmin.Received, guestLoginRunId.ToString()) != 1)
+        if (RustLogProcessorRefreshContractTests.CountOccurrences(secondAdmin.Received, guestLoginRunId.ToString()) != 1)
             wrong.Add("the administrator did not hear the guest's sign-in run exactly once");
         if (guest.Received.Contains(SignalREvents.OperationUpdated, StringComparison.Ordinal))
             wrong.Add("the guest's window received OperationUpdated for its sign-in run");
@@ -824,18 +824,6 @@ public sealed class LiveEventsReachOnlyWhoTheyConcernTests
 
     private static string Frame(string eventName, Guid sessionId)
         => $"\"target\":\"{eventName}\",\"arguments\":[{{\"sessionId\":\"{sessionId}\"";
-
-    private static int CountOccurrences(string text, string value)
-    {
-        int count = 0;
-        int index = 0;
-        while ((index = text.IndexOf(value, index, StringComparison.Ordinal)) >= 0)
-        {
-            count++;
-            index += value.Length;
-        }
-        return count;
-    }
 
     private static List<string> ReceivedEventNames(string frames)
     {

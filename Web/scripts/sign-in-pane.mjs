@@ -5,13 +5,8 @@ import { compileTree, make } from './transpile-module.mjs';
 import { changeFailure, failedWith, isUnansweredError } from './failure-attempt.mjs';
 
 const { usesOidc } = await import(await compileTree('../src/utils/accountMode.ts'));
-const persistentConstantsUrl = await compileTree(
-  '../src/components/features/prefill/persistentPrefillConstants.ts'
-);
 const { serviceNames } = await import(
-  await compileTree('../src/components/features/management/sections/clientsSave.ts', {
-    '@components/features/prefill/persistentPrefillConstants': persistentConstantsUrl
-  })
+  await compileTree('../src/components/features/management/sections/clientsSave.ts')
 );
 
 /**

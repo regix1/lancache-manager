@@ -149,6 +149,39 @@ export const makeStub = ({
   return base;
 };
 
+/** The two answers that list the data sources, for `sources`, each with its own state and counts. */
+export const datasourceAnswers = (sources) => ({
+  '/api/system/config': {
+    ...adminAnswers['/api/system/config'],
+    dataSources: sources.map(({ name, layout, enabled, logsWritable, logsDiskFull }) => ({
+      name,
+      layout,
+      cachePath: `/cache/${name}`,
+      logsPath: `/logs/${name}`,
+      cacheWritable: true,
+      cacheDiskFull: false,
+      logsWritable,
+      logsDiskFull,
+      enabled,
+      canMapLogicalObjects: true,
+      nginxReopenRequirement: 'notRequired'
+    }))
+  },
+  '/api/logs/service-counts/by-datasource': sources.map(
+    ({ name, enabled, logsWritable, logsDiskFull, countFailed, serviceCounts }) => ({
+      datasource: name,
+      logsPath: `/logs/${name}`,
+      logsWritable,
+      logsDiskFull,
+      enabled,
+      countFailed,
+      countQueued: false,
+      serviceCounts,
+      unreadableLogs: []
+    })
+  )
+});
+
 /**
  * Management > Storage with the card `expanded` (its storage key) open, over `makeStub` and
  * `answers`; clicks the text `row` when it is not null.

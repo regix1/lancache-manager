@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { downloadsRoute, TOTAL } from './live-refetch-harness.mjs';
 import { heldRoute, under } from './loading-pieces-harness.mjs';
-import { assertDragsScrollPage, openTab, resize, touchBrowser } from './tab-page.mjs';
+import { assertDragsScrollPage, openTab, resize, touchBrowser, waitFor } from './tab-page.mjs';
 import { settle, translator, withBrowser } from './transpile-module.mjs';
 
 // On a phone (below 1024 px), the Downloads page lists (Normal, Card grid, Compact, and Retro
@@ -580,6 +580,16 @@ test(
             await page.evaluate(settle);
             const loading = await page.evaluate(readPlaces);
             await held.release(answer);
+            await waitFor(
+              async () =>
+                (await page.locator(LOADING_ROWS).count()) === 0 &&
+                ((await page
+                  .locator('main [data-download-group-id], main .retro-table-container [data-row]')
+                  .count()) > 0 ||
+                  (await page.getByText(emptyText, { exact: true }).count()) > 0 ||
+                  (await page.locator('main [role="alert"]').count()) > 0),
+              `${where}: the list never settled after releasing the read`
+            );
             await page.waitForTimeout(600);
             await page.evaluate(settle);
             const loaded = await page.evaluate(readPlaces);

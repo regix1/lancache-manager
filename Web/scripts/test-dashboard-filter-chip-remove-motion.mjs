@@ -3,7 +3,7 @@ import test from 'node:test';
 import { openNewNickname, PICKED, pickAnswers } from './clients-new-nickname.mjs';
 import { CARD, GEAR, openDemo } from './downloads-demo.mjs';
 import { SESSION_ADDRESSES, SESSION_GROUP, sessionGroupRoute } from './downloads-page.mjs';
-import { closeMenu, openTab, resize, showing, showTab } from './tab-page.mjs';
+import { closeMenu, openTab, resize, showing, showTab, waitFor } from './tab-page.mjs';
 import { server, settle, translator, withBrowser } from './transpile-module.mjs';
 
 // The removable filter chips (the shared IpChip) in the built app (run `npm run build` first), at
@@ -378,6 +378,10 @@ test(
             second: order[1],
             gapMs: SECOND_CLICK_MS
           });
+          await waitFor(
+            async () => (await page.evaluate(drawnRemoves, names)).length === 0,
+            'removed address filter chips never disappeared'
+          );
           await page.waitForTimeout(SETTLE_MS);
           await page.evaluate(settle);
           const back = await page.evaluate(drawnRemoves, names);
@@ -404,6 +408,9 @@ test(
       try {
         const detail = page.locator('.split-view-detail');
         await detail.getByRole('button', { name: removeLabel(address), exact: true }).click();
+        await detail
+          .getByRole('button', { name: undoLabel(address), exact: true })
+          .waitFor({ state: 'visible' });
         await page.waitForTimeout(SETTLE_MS);
         await page.evaluate(settle);
         const marked = await page.evaluate(chipLook, { name: undoLabel(address), chip: CHIP });
@@ -417,7 +424,9 @@ test(
           `the marked chip of ${address} is not struck through (${marked.decoration})`
         );
         await detail.getByRole('button', { name: undoLabel(address), exact: true }).click();
-        await page.waitForTimeout(SETTLE_MS);
+        await detail
+          .getByRole('button', { name: removeLabel(address), exact: true })
+          .waitFor({ state: 'visible' });
         await page.evaluate(settle);
         const restored = await page.evaluate(chipLook, {
           name: removeLabel(address),
@@ -477,8 +486,10 @@ test(
           .filter({ hasText: CACHED_CHOICE });
         await cached.first().waitFor({ state: 'visible' });
         await cached.first().click();
+        await page
+          .getByRole('button', { name: REMOVE_CACHE_STATUS, exact: true })
+          .waitFor({ state: 'visible' });
         await page.evaluate(settle);
-        await page.waitForTimeout(SETTLE_MS);
         const { rest, after } = await removeChip(page, REMOVE_CACHE_STATUS, null);
         assert.ok(rest?.drawn, `choosing ${CACHED_CHOICE} drew no cache-result chip`);
         const missing = missingExit(rest, after);

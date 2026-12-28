@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { makeStub } from './count-dialog-harness.mjs';
+import { datasourceAnswers, makeStub } from './count-dialog-harness.mjs';
 import { managementCard, openTab } from './tab-page.mjs';
 import { server, settle, withBrowser } from './transpile-module.mjs';
 
@@ -11,42 +11,24 @@ import { server, settle, withBrowser } from './transpile-module.mjs';
 
 const runsIfPlaywright = { skip: !process.env.PLAYWRIGHT_PATH };
 
-const datasource = (name, logs) => ({
-  name,
-  cachePath: `/cache/${name}`,
-  logsPath: `/logs/${name}`,
-  cacheWritable: true,
-  cacheDiskFull: false,
-  logsWritable: logs === 'writable',
-  logsDiskFull: logs === 'full',
-  enabled: true,
-  canMapLogicalObjects: true,
-  nginxReopenRequirement: 'notRequired'
-});
-const SOURCES = [datasource('default', 'writable'), datasource('lan2', 'full')];
-
-const logRemovalStub = () => {
-  const stub = makeStub();
-  return {
-    ...stub,
-    '/api/system/config': { ...stub['/api/system/config'], dataSources: SOURCES },
-    '/api/system/permissions': {
-      cache: { path: '/cache', exists: true, writable: true, readOnly: false, diskFull: false },
-      logs: { path: '/logs', exists: true, writable: true, readOnly: false, diskFull: false },
-      dockerSocket: { available: true }
-    },
-    '/api/logs/service-counts/by-datasource': SOURCES.map((source) => ({
-      datasource: source.name,
-      logsPath: source.logsPath,
-      logsWritable: source.logsWritable,
-      logsDiskFull: source.logsDiskFull,
-      enabled: true,
-      countFailed: false,
-      serviceCounts: { steam: 18250, epicgames: 4210, wsus: 960 },
-      unreadableLogs: []
-    }))
-  };
-};
+const SOURCES = [
+  {
+    name: 'default',
+    enabled: true,
+    logsWritable: true,
+    logsDiskFull: false,
+    countFailed: false,
+    serviceCounts: { steam: 18250, epicgames: 4210, wsus: 960 }
+  },
+  {
+    name: 'lan2',
+    enabled: true,
+    logsWritable: false,
+    logsDiskFull: true,
+    countFailed: false,
+    serviceCounts: { steam: 18250, epicgames: 4210, wsus: 960 }
+  }
+];
 
 test(
   'a datasource whose logs cannot be written lines its service names up with a writable one',
@@ -60,7 +42,21 @@ test(
           'management-active-section': 'storage',
           'management-log-removal-expanded': 'true'
         },
-        route: server(logRemovalStub()),
+        route: server({
+          ...makeStub(),
+          ...datasourceAnswers(SOURCES),
+          '/api/system/permissions': {
+            cache: {
+              path: '/cache',
+              exists: true,
+              writable: true,
+              readOnly: false,
+              diskFull: false
+            },
+            logs: { path: '/logs', exists: true, writable: true, readOnly: false, diskFull: false },
+            dockerSocket: { available: true }
+          }
+        }),
         tab: 'management',
         shown: '.management-nav-container'
       });

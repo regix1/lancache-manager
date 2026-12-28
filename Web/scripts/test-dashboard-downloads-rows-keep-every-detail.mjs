@@ -25,9 +25,6 @@ const DETAILED_KEY = declaredValue(
   'STORAGE_KEYS'
 ).RECENT_DOWNLOADS_DETAILED;
 const GB = 1024 ** 3;
-// How long the card's reads and its first draw take before it is read.
-const DRAW_WAIT_MS = 1500;
-const TAB_WAIT_MS = 800;
 
 const group = {
   id: 'service-wsus',
@@ -262,7 +259,11 @@ const demoRowFaults = async (browser, width, detailed, where) => {
       `${where}: the Dashboard never drew the Demo Mode rows`
     );
     await resize(page, width);
-    await page.waitForTimeout(DRAW_WAIT_MS);
+    await page
+      .locator(`${CARD} .rdl-row.rdl-row-clickable`)
+      .filter({ hasText: detailed ? / on disk\b/ : /\d+(\.\d+)?% hit\b/ })
+      .first()
+      .waitFor({ state: 'visible' });
     await page.evaluate(settle);
     const lacking = (rows, details, label) => {
       for (const pieces of rows) {
@@ -284,7 +285,11 @@ const demoRowFaults = async (browser, width, detailed, where) => {
       wrong.push(`${where}, Demo Mode: no recent row shows its download count`);
     }
     await showCardTab(page, CARD, 'dashboard.downloadsPanel.active');
-    await page.waitForTimeout(TAB_WAIT_MS);
+    await page
+      .locator(`${CARD} .rdl-row:not([aria-hidden="true"]) .rdl-row-counts span`)
+      .filter({ hasText: /^\d+ req$/ })
+      .first()
+      .waitFor({ state: 'visible' });
     const active = (await page.evaluate(drawnText, CARD)).rows;
     assert.ok(active.length > 0, `${where}: Demo Mode drew no Active row`);
     lacking(active, DEMO_ACTIVE, 'Active');
@@ -321,7 +326,11 @@ test(
           });
           try {
             await resize(page, width);
-            await page.waitForTimeout(DRAW_WAIT_MS);
+            await page
+              .locator(`${CARD} .rdl-row.rdl-row-clickable`)
+              .filter({ hasText: detailed ? DISK.forms[0] : HIT.forms[0] })
+              .first()
+              .waitFor({ state: 'visible' });
             await page.evaluate(settle);
             const recent = await page.evaluate(drawnText, CARD);
             const expected = ROWS[detailed];
@@ -352,7 +361,11 @@ test(
               wrong.push(`${where}: the Recent tab has no stat strip (${recentStrip.join(', ')})`);
             }
             await showCardTab(page, CARD, 'dashboard.downloadsPanel.active');
-            await page.waitForTimeout(TAB_WAIT_MS);
+            await page
+              .locator(`${CARD} .rdl-row:not([aria-hidden="true"]) .rdl-row-counts span`)
+              .filter({ hasText: /^\d+ req$/ })
+              .first()
+              .waitFor({ state: 'visible' });
             const active = await page.evaluate(drawnText, CARD);
             const activeRow = rowTitled(active.rows, ACTIVE[0].forms[0]);
             if (!activeRow) {

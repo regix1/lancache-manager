@@ -111,7 +111,7 @@ public sealed partial class PrefillContainerOrchestrationTests
             ExecFailure = RecordingContainerGateway.NoAnswer(),
             ExecSuccessesBeforeFailure = 100
         };
-        var locator = new SwitchableLocator(new LancacheServerLocation
+        var locator = new TestLancacheServerLocator(location: new LancacheServerLocation
         {
             CacheIps = ["10.0.0.10"],
             Source = "config"
@@ -126,7 +126,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         DaemonSession first = await OpenOwnSessionAsync(daemon).WaitAsync(LateDockerLimit);
         await gateway.ExecEntered.Task.WaitAsync(LateDockerLimit);
 
-        locator.Current = new LancacheServerLocation
+        locator.Location = new LancacheServerLocation
         {
             CacheIps = ["10.0.0.20"],
             Source = "detected"
@@ -417,29 +417,12 @@ public sealed partial class PrefillContainerOrchestrationTests
     }
 
     private static List<DaemonSessionDto> SessionUpdates(EventRecordingNotificationsProxy recorder, string sessionId) =>
-        recorder.Arguments
-            .Where(args => args is [string eventName, DaemonSessionDto update, ..]
-                && eventName == SignalREvents.DaemonSessionUpdated
-                && update.Id == sessionId)
-            .Select(args => (DaemonSessionDto)args[1]!)
+        AdminSessionUpdates(recorder)
+            .Where(update => update.Id == sessionId)
             .ToList();
 
     private static List<DaemonSessionDto> SessionDiagnosticUpdates(EventRecordingNotificationsProxy recorder, string sessionId) =>
         SessionUpdates(recorder, sessionId)
             .Where(update => update.NetworkDiagnostics is not null)
             .ToList();
-
-    private sealed class SwitchableLocator(LancacheServerLocation initial) : ILancacheServerLocator
-    {
-        public LancacheServerLocation Current { get; set; } = initial;
-
-        public Task<LancacheServerLocation> LocateAsync(CancellationToken cancellationToken) => Task.FromResult(Current);
-        public Task<LancacheServerLocation> LocateAsync(bool includeHostSideCandidates, CancellationToken cancellationToken) => Task.FromResult(Current);
-        public Task<string?> DetectDnsServerIpAsync(string mode, IReadOnlyList<string>? knownCacheIps, CancellationToken cancellationToken) => Task.FromResult<string?>(null);
-        public Task<string?> DetectDnsContainerBridgeIpAsync(CancellationToken cancellationToken) => Task.FromResult<string?>(null);
-        public Task<IReadOnlyList<string>> DetectLanResolverIpsAsync(CancellationToken cancellationToken) => Task.FromResult<IReadOnlyList<string>>([]);
-        public Task<IReadOnlyList<string>> DetectHostDockerInternalIpsAsync(CancellationToken cancellationToken) => Task.FromResult<IReadOnlyList<string>>([]);
-        public Task<HeartbeatResult> ProbeHeartbeatAsync(string ip, CancellationToken cancellationToken)
-            => Task.FromResult(new HeartbeatResult { Reachable = false, CacheIp = ip, Error = "test locator" });
-    }
 }

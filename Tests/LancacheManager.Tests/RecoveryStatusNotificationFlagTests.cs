@@ -33,10 +33,8 @@ public class RecoveryStatusNotificationFlagTests
         var service = (CacheReconciliationService)RuntimeHelpers.GetUninitializedObject(typeof(CacheReconciliationService));
         var tracker = (StubOperationTracker)DispatchProxy.Create<IUnifiedOperationTracker, StubOperationTracker>();
         tracker.ActiveOperations = [operation];
-        var controller = (StatsController)RuntimeHelpers.GetUninitializedObject(typeof(StatsController));
-        SetPrivateField(controller, "_reconciliationService", service);
-        SetPrivateField(controller, "_operationTracker", (IUnifiedOperationTracker)(object)tracker);
-        var response = Assert.IsType<EvictionScanStatusResponse>(Assert.IsType<OkObjectResult>(controller.EvictionScanStatus().Result).Value);
+        EvictionScanStatusResponse response = EvictionAndDetectionMessageJsonTests.ReadScanStatus(
+            service, (IUnifiedOperationTracker)(object)tracker);
         Assert.Equal(OperationStatus.Running, response.Status);
         Assert.Equal(operation.Id, response.OperationId);
         var wire = JsonSerializer.SerializeToElement(response, WireOptions);

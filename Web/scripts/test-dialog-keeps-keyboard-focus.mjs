@@ -19,6 +19,7 @@ import {
   closeMenu,
   isFocused,
   openTab,
+  waitFor,
   waitForDialogClosed,
   waitGone
 } from './tab-page.mjs';
@@ -429,7 +430,10 @@ if (!PLAYWRIGHT_PATH) {
           const { context, page, opener, sent } = await openPrefillSignIn(browser, 'steam');
           try {
             await submitSteamPhoneStep(page);
-            await page.waitForTimeout(200);
+            await waitFor(
+              async () => (await activeDialogIndex(page)).isBox,
+              'expected focus on dialog box'
+            );
             const before = await activeDialogIndex(page);
             assert.equal(
               before.isBox,
@@ -474,7 +478,10 @@ if (!PLAYWRIGHT_PATH) {
               .press('Enter');
             await page.getByText('ABCD-1234').first().waitFor();
             await page.evaluate(settle);
-            await page.waitForTimeout(200);
+            await waitFor(
+              async () => (await activeDialogIndex(page)).isBox,
+              'expected focus on dialog box'
+            );
             const before = await activeDialogIndex(page);
             assert.equal(
               before.isBox,
@@ -514,7 +521,10 @@ if (!PLAYWRIGHT_PATH) {
           const { context, page, sent } = await openScheduledSignIn(browser);
           try {
             await submitSteamPhoneStep(page);
-            await page.waitForTimeout(200);
+            await waitFor(async () => {
+              const state = await activeDialogIndex(page);
+              return state.count === 2 && state.isBox && state.index === 1;
+            }, 'expected focus on upper dialog box');
             const before = await activeDialogIndex(page);
             assert.equal(before.count, 2);
             assert.equal(
@@ -564,7 +574,10 @@ if (!PLAYWRIGHT_PATH) {
           try {
             await page.locator('[role="dialog"] input[type="password"]').last().focus();
             await page.mouse.click(12, 500);
-            await page.waitForTimeout(200);
+            await waitFor(async () => {
+              const state = await activeDialogIndex(page);
+              return state.count === 2 && state.isBox && state.index === 1;
+            }, 'expected focus on upper dialog box');
             const before = await activeDialogIndex(page);
             assert.equal(before.count, 2);
             assert.equal(
@@ -726,6 +739,10 @@ if (!PLAYWRIGHT_PATH) {
               globalThis.focusHistory = [];
             });
             await triggerCause(page, 'a', 'autofocus');
+            await waitFor(
+              async () => (await readFocusTag(page)) === 'fresh in lower',
+              'expected autofocus input to receive focus'
+            );
             await page.waitForTimeout(200);
             assert.equal(await readFocusTag(page), 'fresh in lower');
             const history = await page.evaluate(() => globalThis.focusHistory);

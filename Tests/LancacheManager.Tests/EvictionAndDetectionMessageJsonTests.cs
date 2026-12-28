@@ -34,7 +34,8 @@ public sealed class EvictionAndDetectionMessageJsonTests(ITestOutputHelper outpu
     {
         await using CacheScanDetectionPhaseTests.RepairRun run =
             await CacheScanDetectionPhaseTests.RepairRun.CreateAsync(("default", ["access.log"], false));
-        CreateDetectorBinary(run.Root);
+        CacheScanDetectionPhaseTests.CreateMissingProgram(
+            new CacheScanDetectionPhaseTests.TempDirPathResolver(run.Root).GetRustGameDetectorPath());
 
         var firstWalkSent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var heldTickSent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -66,11 +67,15 @@ public sealed class EvictionAndDetectionMessageJsonTests(ITestOutputHelper outpu
             }
         };
 
-        var detectionRust = new ScriptedDetectionRust(
-            run.Root,
-            run.Tracker,
-            async (progressFile, onProgressEvent, cancellationToken) =>
+        var detectionRust = new UnmappedFileRemovalTests.ScriptedRust(
+            new CacheScanDetectionPhaseTests.TempDirPathResolver(run.Root),
+            run.Tracker)
+        {
+            OnRun = async (process, _, cancellationToken, onProgressEvent) =>
             {
+                Match match = Regex.Match(process.Arguments, "--progress-file \"([^\"]+)\"");
+                Assert.True(match.Success, $"Missing --progress-file argument: {process.Arguments}");
+                string progressFile = match.Groups[1].Value;
                 await File.WriteAllTextAsync(
                     progressFile,
                     """{"status":"scanning","stageKey":"signalr.gameDetect.scan.counting","context":{"filesScanned":1234,"gbScanned":5.6,"bytesScanned":6012954214},"percentComplete":5.0}""",
@@ -89,12 +94,11 @@ public sealed class EvictionAndDetectionMessageJsonTests(ITestOutputHelper outpu
                 await heldTickSent.Task.WaitAsync(TimeSpan.FromSeconds(15), cancellationToken);
 
                 throw new InvalidOperationException("Walk test stop");
-            });
+            }
+        };
         DetectionRustField.SetValue(run.Detection, detectionRust);
 
-        var scanRust = new CompletingEvictionScanRust(
-            run.Root,
-            run.Tracker,
+        var scanRust = new CacheScanDetectionPhaseTests.ScanResultRustProcessHelper(
             async (scanId, cancellationToken) =>
             {
                 await using AppDbContext db = run.Database.Factory.CreateDbContext();
@@ -102,8 +106,8 @@ public sealed class EvictionAndDetectionMessageJsonTests(ITestOutputHelper outpu
                     .SingleAsync(entry => entry.OperationId == scanId, cancellationToken);
                 checkpoint.FinalizedAtUtc = DateTime.UtcNow;
                 await db.SaveChangesAsync(cancellationToken);
-                return """{"success":true,"processed":2,"evicted":0,"unEvicted":0}""";
-            });
+            },
+            """{"success":true,"processed":2,"evicted":0,"unEvicted":0}""");
         CacheScanDetectionPhaseTests.PhaseContext.SetField(run.Scan, "_rustProcessHelper", scanRust);
 
         Guid scanId = run.Scan.RunManualAsync(new RunNotice(NotificationMode.All, RunTrigger.Manual))!.Value;
@@ -127,7 +131,8 @@ public sealed class EvictionAndDetectionMessageJsonTests(ITestOutputHelper outpu
     {
         await using CacheScanDetectionPhaseTests.RepairRun run =
             await CacheScanDetectionPhaseTests.RepairRun.CreateAsync(("default", ["access.log"], false));
-        CreateDetectorBinary(run.Root);
+        CacheScanDetectionPhaseTests.CreateMissingProgram(
+            new CacheScanDetectionPhaseTests.TempDirPathResolver(run.Root).GetRustGameDetectorPath());
 
         Guid scanId = Guid.Empty;
         var updatedWhileRunning = new List<OperationRun>();
@@ -142,20 +147,20 @@ public sealed class EvictionAndDetectionMessageJsonTests(ITestOutputHelper outpu
             }
         };
 
-        var detectionRust = new ScriptedDetectionRust(
-            run.Root,
-            run.Tracker,
-            (_, _, _) => timedOut
-                ? Task.FromException(new OperationCanceledException())
-                : Task.FromException(new InvalidOperationException("Cache index could not be read")));
+        var detectionRust = new UnmappedFileRemovalTests.ScriptedRust(
+            new CacheScanDetectionPhaseTests.TempDirPathResolver(run.Root),
+            run.Tracker)
+        {
+            OnRun = (_, _, _, _) => timedOut
+                ? Task.FromException<ProcessExecutionResult>(new OperationCanceledException())
+                : Task.FromException<ProcessExecutionResult>(new InvalidOperationException("Cache index could not be read"))
+        };
         DetectionRustField.SetValue(run.Detection, detectionRust);
 
         OperationRun? runningRow = null;
         EvictionScanStatusResponse? statusResponse = null;
         int updatedCountAtScanStart = 0;
-        var scanRust = new CompletingEvictionScanRust(
-            run.Root,
-            run.Tracker,
+        var scanRust = new CacheScanDetectionPhaseTests.ScanResultRustProcessHelper(
             async (id, cancellationToken) =>
             {
                 runningRow = run.Tracker.GetRuns().Runs.Single(item => item.OperationId == id);
@@ -170,8 +175,8 @@ public sealed class EvictionAndDetectionMessageJsonTests(ITestOutputHelper outpu
                 checkpoint.UnEvicted = 2;
                 checkpoint.FinalizedAtUtc = DateTime.UtcNow;
                 await db.SaveChangesAsync(cancellationToken);
-                return """{"success":true,"processed":4,"evicted":1,"unEvicted":2}""";
-            });
+            },
+            """{"success":true,"processed":4,"evicted":1,"unEvicted":2}""");
         CacheScanDetectionPhaseTests.PhaseContext.SetField(run.Scan, "_rustProcessHelper", scanRust);
 
         scanId = run.Scan.RunManualAsync(new RunNotice(NotificationMode.All, RunTrigger.Manual))!.Value;
@@ -245,7 +250,7 @@ public sealed class EvictionAndDetectionMessageJsonTests(ITestOutputHelper outpu
         CacheScanDetectionPhaseTests.PhaseContext.SetField(
             scan,
             "_rustProcessHelper",
-            new FailingOutputEvictionRust(
+            new CacheScanDetectionPhaseTests.EndingEvictionRust(
                 root,
                 exitCode: 1,
                 output: """{"success":false,"processed":0,"evicted":0,"unEvicted":0,"filesOnDisk":0,"error":"database connection lost"}""",
@@ -334,23 +339,24 @@ public sealed class EvictionAndDetectionMessageJsonTests(ITestOutputHelper outpu
     {
         await using CacheScanDetectionPhaseTests.RepairRun run =
             await CacheScanDetectionPhaseTests.RepairRun.CreateAsync(("default", ["access.log"], false));
-        CreateDetectorBinary(run.Root);
+        CacheScanDetectionPhaseTests.CreateMissingProgram(
+            new CacheScanDetectionPhaseTests.TempDirPathResolver(run.Root).GetRustGameDetectorPath());
 
-        var detectionRust = new ScriptedDetectionRust(
-            run.Root,
-            run.Tracker,
-            (_, _, _) => Task.FromException(new InvalidOperationException("Stopped before scan")));
+        var detectionRust = new UnmappedFileRemovalTests.ScriptedRust(
+            new CacheScanDetectionPhaseTests.TempDirPathResolver(run.Root),
+            run.Tracker)
+        {
+            OnRun = (_, _, _, _) => Task.FromException<ProcessExecutionResult>(new InvalidOperationException("Stopped before scan"))
+        };
         DetectionRustField.SetValue(run.Detection, detectionRust);
 
-        var scanRust = new CompletingEvictionScanRust(
-            run.Root,
-            run.Tracker,
+        var scanRust = new CacheScanDetectionPhaseTests.ScanResultRustProcessHelper(
             async (scanId, cancellationToken) =>
             {
                 run.Tracker.CancelOperation(scanId);
                 await Task.Delay(TimeSpan.FromSeconds(5), cancellationToken);
-                return """{"success":false,"processed":0,"evicted":0,"unEvicted":0}""";
-            });
+            },
+            """{"success":false,"processed":0,"evicted":0,"unEvicted":0}""");
         CacheScanDetectionPhaseTests.PhaseContext.SetField(run.Scan, "_rustProcessHelper", scanRust);
 
         Guid scanId = run.Scan.RunManualAsync(new RunNotice(NotificationMode.All, RunTrigger.Manual))!.Value;
@@ -576,105 +582,14 @@ public sealed class EvictionAndDetectionMessageJsonTests(ITestOutputHelper outpu
         }
     }
 
-    private static EvictionScanStatusResponse ReadScanStatus(
+    internal static EvictionScanStatusResponse ReadScanStatus(
         CacheReconciliationService scan,
         IUnifiedOperationTracker tracker)
     {
         var controller = (StatsController)RuntimeHelpers.GetUninitializedObject(typeof(StatsController));
-        typeof(StatsController).GetField("_reconciliationService", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .SetValue(controller, scan);
-        typeof(StatsController).GetField("_operationTracker", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .SetValue(controller, tracker);
+        SetField(controller, "_reconciliationService", scan);
+        SetField(controller, "_operationTracker", tracker);
         return Assert.IsType<EvictionScanStatusResponse>(
             Assert.IsType<OkObjectResult>(controller.EvictionScanStatus().Result).Value);
-    }
-
-    private static void CreateDetectorBinary(string root)
-    {
-        string detector = new CacheScanDetectionPhaseTests.TempDirPathResolver(root).GetRustGameDetectorPath();
-        Directory.CreateDirectory(Path.GetDirectoryName(detector)!);
-        File.WriteAllText(detector, string.Empty);
-    }
-
-    private sealed class ScriptedDetectionRust(
-        string root,
-        IUnifiedOperationTracker tracker,
-        Func<string, Func<RustProgressEvent, Task>?, CancellationToken, Task> run) : RustProcessHelper(
-        NullLogger<RustProcessHelper>.Instance,
-        new ProcessManager(NullLogger<ProcessManager>.Instance),
-        new CacheScanDetectionPhaseTests.TempDirPathResolver(root),
-        tracker)
-    {
-        public override async Task<ProcessExecutionResult> ExecuteTrackedProcessWithProgressEventsAsync(
-            System.Diagnostics.ProcessStartInfo process,
-            Guid? operationId,
-            Func<RustProgressEvent, Task>? onProgressEvent,
-            string processLabel = "rust",
-            CancellationToken cancellationToken = default)
-        {
-            Match match = Regex.Match(process.Arguments, "--progress-file \"([^\"]+)\"");
-            Assert.True(match.Success, $"Missing --progress-file argument: {process.Arguments}");
-            await run(match.Groups[1].Value, onProgressEvent, cancellationToken);
-            return new ProcessExecutionResult { ExitCode = 0 };
-        }
-    }
-
-    private sealed class CompletingEvictionScanRust(
-        string root,
-        IUnifiedOperationTracker tracker,
-        Func<Guid, CancellationToken, Task<string>> run) : RustProcessHelper(
-        NullLogger<RustProcessHelper>.Instance,
-        new ProcessManager(NullLogger<ProcessManager>.Instance),
-        new CacheScanDetectionPhaseTests.TempDirPathResolver(root),
-        tracker)
-    {
-        public override async Task<RustExecutionResult> RunEvictionScanAsync(
-            string datasourceConfigPath,
-            string? progressFile = null,
-            Guid? operationId = null,
-            Func<RustProgressEvent, Task>? onProgressEvent = null,
-            Guid? scanId = null,
-            string? repairPath = null,
-            CancellationToken cancellationToken = default)
-        {
-            string resultJson = await run(Assert.IsType<Guid>(scanId), cancellationToken);
-            return new RustExecutionResult
-            {
-                Success = true,
-                Data = resultJson
-            };
-        }
-    }
-
-    private sealed class FailingOutputEvictionRust : RustProcessHelper
-    {
-        private readonly ProcessExecutionResult _ending;
-
-        public FailingOutputEvictionRust(string root, int exitCode, string output, string error)
-            : base(
-                NullLogger<RustProcessHelper>.Instance,
-                new ProcessManager(NullLogger<ProcessManager>.Instance),
-                new CacheScanDetectionPhaseTests.TempDirPathResolver(root),
-                operationTracker: null!)
-        {
-            var paths = new CacheScanDetectionPhaseTests.TempDirPathResolver(root);
-            string binary = paths.GetRustEvictionScanPath();
-            Directory.CreateDirectory(Path.GetDirectoryName(binary)!);
-            File.WriteAllText(binary, string.Empty);
-            _ending = new ProcessExecutionResult
-            {
-                ExitCode = exitCode,
-                Output = output,
-                Error = error
-            };
-        }
-
-        public override Task<ProcessExecutionResult> ExecuteTrackedProcessWithProgressEventsAsync(
-            System.Diagnostics.ProcessStartInfo process,
-            Guid? operationId,
-            Func<RustProgressEvent, Task>? onProgressEvent,
-            string processLabel = "rust",
-            CancellationToken cancellationToken = default)
-            => Task.FromResult(_ending);
     }
 }

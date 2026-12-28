@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { downloadsRoute, iso } from './live-refetch-harness.mjs';
-import { openTab, readCutText, resize } from './tab-page.mjs';
+import { downloadRow, downloadsRoute, iso } from './live-refetch-harness.mjs';
+import { openTab, readCutText, resize, tenths } from './tab-page.mjs';
 import { withBrowser } from './transpile-module.mjs';
 
 // On the Downloads page in Cards view with "Banner only" on, a card without artwork shows its
@@ -23,31 +23,17 @@ const LINE_SLACK_PX = 0.1;
 
 const cardRow = (index, appName, overrides = {}) => {
   const end = iso(-3600 * index);
-  return {
+  return downloadRow(index, {
     id: `card-${index}`,
     startTimeUtc: end,
     endTimeUtc: end,
     lastStartTimeUtc: end,
-    depotId: 1000 + index,
-    depotIds: [1000 + index],
     appName,
-    hasRealGameName: true,
-    steamAppId: 100000 + index,
-    service: 'steam',
-    datasource: 'default',
-    clientIp: '10.0.0.5',
-    clientIps: ['10.0.0.5'],
-    averageBytesPerSecond: 20_000_000,
     cacheHitBytes: 7 * GB,
     cacheMissBytes: 3 * GB,
-    cacheHitPercent: 70,
     totalBytes: 10 * GB,
-    requestCount: 100,
-    downloadIds: [index],
-    isEvicted: false,
-    isPartiallyEvicted: false,
     ...overrides
-  };
+  });
 };
 
 const CARDS = [
@@ -64,28 +50,6 @@ const CARDS = [
     row: cardRow(6, 'Windows Update', { service: 'wsus', steamAppId: null, hasRealGameName: false })
   }
 ];
-
-const cardsRoute = () => {
-  const list = {
-    json: {
-      items: CARDS.map((entry) => entry.row),
-      totalItems: CARDS.length,
-      totalDownloads: CARDS.length,
-      totalPages: 1,
-      currentPage: 1,
-      pageSize: 100
-    }
-  };
-  const fallback = downloadsRoute({ '/api/state/get-evicted-data-mode': { mode: 'show' } });
-  return async (route) => {
-    const request = route.request();
-    const url = new URL(request.url());
-    if (request.method() === 'GET' && url.pathname === '/api/downloads/retro') {
-      return route.fulfill(list);
-    }
-    return fallback(route);
-  };
-};
 
 const readCards = () =>
   [...globalThis.document.querySelectorAll('.card-grid-item')].map((card) => {
@@ -105,13 +69,11 @@ const readCards = () =>
     const nameNodes = card.querySelectorAll('.card-grid-item-name');
     const nameNode = nameNodes[0] ?? null;
     const nameStyle = nameNode ? globalThis.getComputedStyle(nameNode) : null;
-    const bannerNode = card.querySelector('.card-grid-item-banner');
     return {
       ariaLabel: card.getAttribute('aria-label'),
       nameCount: nameNodes.length,
       nameText: nameNode?.textContent?.trim() ?? '',
       card: box(card),
-      banner: box(bannerNode),
       logo: box(logoNode),
       name: box(nameNode),
       lineHeight: nameStyle ? parseFloat(nameStyle.lineHeight) : 0,
@@ -119,14 +81,11 @@ const readCards = () =>
       scrollHeight: nameNode ? nameNode.scrollHeight : 0,
       clientHeight: nameNode ? nameNode.clientHeight : 0,
       textOverflow: nameStyle ? nameStyle.textOverflow : '',
-      display: nameStyle ? nameStyle.display : '',
       overflow: nameStyle ? nameStyle.overflow : '',
       docScrollWidth: globalThis.document.documentElement.scrollWidth,
       docClientWidth: globalThis.document.documentElement.clientWidth
     };
   });
-
-const tenths = (value) => Math.round(value * 10) / 10;
 
 test(
   'Banner only cards without artwork show their logo and game name cleanly across widths and sizes',
@@ -144,7 +103,11 @@ test(
             downloads_banner_only: 'true',
             lancache_downloads_card_size: size
           },
-          route: cardsRoute(),
+          route: downloadsRoute(
+            { '/api/state/get-evicted-data-mode': { mode: 'show' } },
+            CARDS.length,
+            CARDS.map(({ row }) => row)
+          ),
           tab: 'downloads',
           shown: '.card-grid-item'
         });

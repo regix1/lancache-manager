@@ -5,6 +5,7 @@ import {
   listRow,
   openClients,
   pickRow,
+  waitFor,
   watchPick,
   withLivingRoom
 } from './tab-page.mjs';
@@ -76,7 +77,10 @@ test(
           }
           await page.evaluate(watchPick);
           await listRow(page, nickname).click();
-          await page.waitForTimeout(1100);
+          await waitFor(
+            () => page.evaluate(() => globalThis.pickWatch.finished),
+            `the samples after ${nickname} did not finish`
+          );
           const watch = await page.evaluate(() => globalThis.pickWatch);
           if (!watch.finished) wrong.push(`the samples after ${nickname} did not finish`);
           if (watch.railFrames === 0 || watch.railMin <= 0) {

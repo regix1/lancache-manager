@@ -226,6 +226,12 @@ export const waitFor = async (check, message) => {
   assert.fail(message);
 };
 
+/** Waits until the page's next read of `path` has been answered with `status`. */
+export const nextRead = (page, path, status) =>
+  page.waitForResponse(
+    (response) => new URL(response.url()).pathname === path && response.status() === status
+  );
+
 /** Answers a request the way a server with a fault does. */
 export const failed = (route) => route.fulfill({ status: 500, json: {} });
 
@@ -823,6 +829,9 @@ export const pickRange = async (page, range) => {
     .filter({ hasText: t(`common.timeFilter.options.${range}.description`) })
     .click();
 };
+
+/** `value` with one digit after the point, for a size in a message. */
+export const tenths = (value) => Math.round(value * 10) / 10;
 
 /** The Management page's section ids, in the order its navigation lists them. */
 export const sectionIds = [

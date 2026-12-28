@@ -5,8 +5,6 @@ using LancacheManager.Core.Services;
 using LancacheManager.Core.Services.SteamKit2;
 using LancacheManager.Infrastructure.Services;
 using LancacheManager.Models;
-using LancacheManager.Security;
-using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Configuration;
@@ -288,7 +286,7 @@ public sealed class SteamAuthStatusTests
     private sealed class SteamFixture : IDisposable
     {
         private readonly string _root;
-        private readonly AuthCredentialFormatTests.TempDirPathResolver _paths;
+        private readonly IPathResolver _paths;
         private readonly SecureStateEncryptionService _encryption;
         private readonly List<IDisposable> _resources = [];
 
@@ -296,16 +294,7 @@ public sealed class SteamAuthStatusTests
         {
             _root = Path.Combine(Path.GetTempPath(), "lcm-steam-status-tests", Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(_root);
-            _paths = new AuthCredentialFormatTests.TempDirPathResolver(_root);
-            var apiKeyService = new ApiKeyService(
-                NullLogger<ApiKeyService>.Instance,
-                new ConfigurationBuilder().Build(),
-                _paths);
-            var protection = DataProtectionProvider.Create(new DirectoryInfo(Path.Combine(_root, "dp-keys")));
-            _encryption = new SecureStateEncryptionService(
-                protection,
-                apiKeyService,
-                NullLogger<SecureStateEncryptionService>.Instance);
+            (_paths, _encryption, _) = OperationRepairTests.StateParts(_root);
         }
 
         public string ActiveCredentialsPath =>

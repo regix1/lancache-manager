@@ -3,9 +3,6 @@ using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services.EpicMapping;
 using LancacheManager.Infrastructure.Services;
 using LancacheManager.Models;
-using LancacheManager.Security;
-using Microsoft.AspNetCore.DataProtection;
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -711,10 +708,7 @@ internal sealed class IntegrationFixture : IDisposable
     {
         Directory.CreateDirectory(_root);
         _paths = new AuthCredentialFormatTests.TempDirPathResolver(_root);
-        var keys = new ApiKeyService(NullLogger<ApiKeyService>.Instance, new ConfigurationBuilder().Build(), _paths);
-        _encryption = new SecureStateEncryptionService(
-            DataProtectionProvider.Create(new DirectoryInfo(Path.Combine(_root, "keys"))), keys,
-            NullLogger<SecureStateEncryptionService>.Instance);
+        (_, _encryption, _) = OperationRepairTests.StateParts(_root);
         Storage = new FailingStorage(_paths, _encryption);
         Epic = new EpicAuthStorageService(NullLogger<EpicAuthStorageService>.Instance, _paths, _encryption);
         Xbox = new XboxAuthStorageService(NullLogger<XboxAuthStorageService>.Instance, _paths, _encryption);
@@ -752,7 +746,7 @@ internal sealed class IntegrationFixture : IDisposable
 
         private readonly SaveBesideRead _besideRead = new();
 
-        public FailingStorage(AuthCredentialFormatTests.TempDirPathResolver paths, SecureStateEncryptionService encryption)
+        public FailingStorage(IPathResolver paths, SecureStateEncryptionService encryption)
             : base(NullLogger<SteamAuthStorageService>.Instance, paths, encryption) { }
 
         public Task SavedBesideRead => _besideRead.Saved;

@@ -360,9 +360,22 @@ test(
             previousValue: false
           });
           await page.waitForTimeout(500);
+          // SessionPreferencesContext sends its mount read and a reconnect readAgain chained behind
+          // it; only after the second answer does RefreshRateContext mount AppContent, which sends
+          // the theme hydration read (reloadThemeAfterAuth).
+          let answeredCount = 0;
           while (held.length > 0) {
             const route = newestFirst ? held.pop() : held.shift();
             await route.fulfill({ json: GUEST_ROW });
+            answeredCount += 1;
+            if (answeredCount === 1) {
+              await waitFor(() => held.length > 0, 'the reconnect preferences read never came');
+            } else if (answeredCount === 2) {
+              await waitFor(
+                () => held.length > 0,
+                'the theme hydration preferences read never came'
+              );
+            }
             await page.waitForTimeout(500);
           }
           const drawn = await page.evaluate(() => {

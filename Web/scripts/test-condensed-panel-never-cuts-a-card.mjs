@@ -96,13 +96,17 @@ test('the open condensed panel never cuts through a full card', runsIfPlaywright
           const strip = page.locator('.condensed-strip-line').first();
           if ((await strip.count()) === 0 || !(await strip.isVisible())) continue;
           await strip.click();
+          await page
+            .locator('.condensed-strip-panel:not(.is-closing)')
+            .first()
+            .waitFor({ state: 'visible' });
           await page.waitForTimeout(800);
           await page.evaluate(settle);
           const read = await page.evaluate(cutByPanel);
           if (read.panel) opened.push(width);
           for (const part of read.cut) wrong.push(`${queued} queued, ${width} px: ${part}`);
           await strip.click();
-          await page.waitForTimeout(800);
+          await page.locator('.condensed-strip-panel').waitFor({ state: 'detached' });
         }
         assert.ok(
           opened.includes(320) && opened.includes(390),

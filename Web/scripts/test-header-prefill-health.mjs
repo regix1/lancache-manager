@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { withBrowser, server, settle } from './transpile-module.mjs';
-import { desktopDots, openTab, readTooltipOnFocus } from './tab-page.mjs';
+import { desktopDots, openTab, readTooltipOnFocus, waitFor } from './tab-page.mjs';
 import { adminAnswers, dashboardBatch } from './live-refetch-harness.mjs';
 import { deferred } from './login-hook-drivers.mjs';
 import { sessionNamed } from './prefill-page.mjs';
@@ -137,6 +137,7 @@ test(
           fixedClock: true
         });
         await hub.handshakesReach(1);
+        await desktopDots(page).first().waitFor({ state: 'visible', timeout: 5000 });
         await page.evaluate(settle);
 
         assert.equal(await desktopDots(page).count(), 1);
@@ -222,6 +223,7 @@ test(
           fixedClock: true
         });
         await hub.handshakesReach(1);
+        await waitFor(() => activeRequests >= 1, 'read 1 of the active sessions never came');
         await page.evaluate(settle);
         const countAfterMount = activeRequests;
 
@@ -259,6 +261,7 @@ test(
           fixedClock: true
         });
         await hub.handshakesReach(1);
+        await waitFor(() => activeRequests >= 1, 'read 1 of the active sessions never came');
         await page.evaluate(settle);
         const before = activeRequests;
 
@@ -267,6 +270,7 @@ test(
           makeSession('hidden-other-user', { health: 'NeedsSignIn' })
         );
         await page.waitForFunction(() => true);
+        await waitFor(() => activeRequests >= before + 1, 'Created must refetch active sessions');
         await page.waitForTimeout(250);
         await page.evaluate(settle);
         assert.equal(activeRequests, before + 1, 'Created must refetch active sessions');
@@ -310,6 +314,7 @@ test(
           fixedClock: true
         });
         await hub.handshakesReach(1);
+        await waitFor(() => requestNum >= 1, 'read 1 of the active sessions never came');
         // Case 7a: Updated arrives during initial held GET for id not yet listed
         hub.send(
           'EpicDaemonSessionUpdated',
@@ -328,7 +333,7 @@ test(
           'DaemonSessionCreated',
           makeSession('s-created-then-updated', { platform: 'Steam', health: 'Running' })
         );
-        await page.waitForTimeout(100);
+        await waitFor(() => requestNum >= 2, 'read 2 of the active sessions never came');
         hub.send(
           'DaemonSessionUpdated',
           makeSession('s-created-then-updated', { platform: 'Steam', health: 'NeedsSignIn' })
@@ -337,7 +342,10 @@ test(
         heldGet.resolve([
           makeSession('s-created-then-updated', { platform: 'Steam', health: 'Running' })
         ]);
-        await page.evaluate(settle);
+        await page
+          .locator('header .hidden.md\\:flex')
+          .getByRole('img', { name: /Steam prefill: needs sign-in/ })
+          .waitFor({ timeout: 5000 });
         const textB = await readTooltipOnFocus(page, desktopDots(page).first());
         assert.match(textB, /Steam prefill: needs sign-in/);
         await context.close();
@@ -370,12 +378,15 @@ test(
           fixedClock: true
         });
         await hub.handshakesReach(1);
+        await waitFor(() => requestNum >= 1, 'read 1 of the active sessions never came');
         await page.evaluate(settle);
 
         hub.send('DaemonSessionCreated', makeSession('s-short-lived', { health: 'Stalled' }));
+        await waitFor(() => requestNum >= 2, 'read 2 of the active sessions never came');
         await page.waitForTimeout(100);
         assert.equal(requestNum, 2);
         hub.send('DaemonSessionTerminated', { sessionId: 's-short-lived', reason: 'stopped' });
+        await waitFor(() => requestNum >= 3, 'Terminated on held id must start a second fetch');
         await page.waitForTimeout(100);
         assert.equal(requestNum, 3, 'Terminated on held id must start a second fetch');
         heldSecond.resolve([makeSession('s-short-lived', { health: 'Stalled' })]);
@@ -425,6 +436,7 @@ test(
 
         // Start refetch via Created, then update s-keep to Stalled and terminate s-end while refetch is held
         hub.send('DaemonSessionCreated', makeSession('s-trigger', { health: 'Running' }));
+        await waitFor(() => requestNum >= 2, 'Created must refetch active sessions');
         await page.waitForTimeout(100);
         assert.equal(requestNum, 2);
         hub.send(
@@ -432,7 +444,8 @@ test(
           makeSession('s-keep', { platform: 'Steam', health: 'Stalled' })
         );
         hub.send('XboxDaemonSessionTerminated', { sessionId: 's-end', reason: 'stopped' });
-        await page.waitForTimeout(100);
+        await waitFor(() => requestNum >= 3, 'read 3 of the active sessions never came');
+        await desktopDots(page).first().waitFor({ state: 'detached', timeout: 5000 });
         // Release old refetch (request 2) that still listed s-end
         heldRefetch.resolve(initial);
         await page.evaluate(settle);
@@ -471,16 +484,22 @@ test(
           fixedClock: true
         });
         await hub.handshakesReach(1);
+        await waitFor(() => requestNum >= 1, 'read 1 of the active sessions never came');
         await page.evaluate(settle);
 
         hub.send('DaemonSessionCreated', makeSession('s-other', { health: 'Running' }));
-        await page.waitForTimeout(100);
+        await waitFor(() => requestNum >= 2, 'read 2 of the active sessions never came');
         hub.send(
           'DaemonSessionUpdated',
           makeSession('s-live', { platform: 'Steam', health: 'Stalled' })
         );
         await page.waitForTimeout(50);
+        const answered = page.waitForResponse(
+          (response) => new URL(response.url()).pathname === '/api/prefill-admin/sessions/active'
+        );
         heldRefetch.resolve([makeSession('s-live', { platform: 'Steam', health: 'Running' })]);
+        await answered;
+        await desktopDots(page).first().waitFor({ state: 'visible', timeout: 5000 });
         await page.evaluate(settle);
 
         assert.equal(await desktopDots(page).count(), 1);
@@ -517,6 +536,10 @@ test(
           fixedClock: true
         });
         await hub.handshakesReach(1);
+        await waitFor(
+          () => activeRequests >= 2,
+          'the header and the sessions section did not both read'
+        );
         await page.evaluate(settle);
         const before = activeRequests;
         assert.ok(
@@ -547,7 +570,10 @@ test(
               'header .hidden.md\\:flex .header-status-dot-trigger'
             ).length === 0
         );
-        await page.evaluate(settle);
+        await waitFor(
+          () => activeRequests >= beforeTerminate + 2,
+          'the header and the sessions section did not both read after Terminated'
+        );
         assert.ok(
           activeRequests >= beforeTerminate + 2,
           `expected both header and PrefillSessionsSection to refetch on Terminated, got ${activeRequests - beforeTerminate}`
@@ -593,6 +619,10 @@ test(
         hub.send(
           'DaemonSessionUpdated',
           makeSession('s-after-500', { platform: 'Steam', status: 'Failed', health: 'Failed' })
+        );
+        await waitFor(
+          () => requestNum >= 2,
+          'Updated push while error holds must start a second fetch'
         );
         await page.waitForTimeout(100);
         assert.equal(requestNum, 2, 'Updated push while error holds must start a second fetch');
@@ -647,6 +677,7 @@ test(
           fixedClock: true
         });
         await hub.handshakesReach(1);
+        await waitFor(() => requestNum >= 1, 'read 1 of the active sessions never came');
         await page.waitForTimeout(100);
         assert.equal(requestNum, 1);
 
@@ -655,6 +686,7 @@ test(
           'DaemonSessionCreated',
           makeSession('s-race', { platform: 'Steam', health: 'Running' })
         );
+        await waitFor(() => requestNum >= 2, 'read 2 of the active sessions never came');
         await page.waitForTimeout(100);
         assert.equal(requestNum, 2);
 

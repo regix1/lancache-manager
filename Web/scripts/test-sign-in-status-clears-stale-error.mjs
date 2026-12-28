@@ -4,6 +4,7 @@ import React from 'react';
 import { createComponent, hookStore, reactUrl, turn } from './component-hooks.mjs';
 import { elementsIn, retryOn, textsIn, withStubs } from './component-tree.mjs';
 import { failedAttempt } from './failure-attempt.mjs';
+import { waitFor } from './tab-page.mjs';
 import { compileToUrl, make, moduleUrl } from './transpile-module.mjs';
 
 /**
@@ -232,7 +233,10 @@ test('Xbox sign-in clears stale attemptExpired error on a later signed-in status
 
     // Deadline fires while status read fails -> hook sets attemptExpired.
     apiState.xboxStatusFail = true;
-    await new Promise((resolve) => setTimeout(resolve, 60));
+    await waitFor(
+      () => view.draw().state.error === 'errors.integration.attemptExpired',
+      'the expired Xbox attempt did not show attemptExpired'
+    );
     await turn();
     view.draw();
     assert.equal(view.draw().state.error, 'errors.integration.attemptExpired');
@@ -323,7 +327,10 @@ test('Steam sign-in clears stale attemptExpired error on signed-in status and pr
       view.draw();
       await turn();
       view.draw();
-      await new Promise((resolve) => setTimeout(resolve, 60));
+      await waitFor(
+        () => view.draw().state.error === 'errors.integration.attemptExpired',
+        'the expired Steam attempt did not show attemptExpired'
+      );
       await turn();
       view.draw();
       assert.equal(view.draw().state.error, 'errors.integration.attemptExpired');

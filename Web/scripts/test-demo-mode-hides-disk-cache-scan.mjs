@@ -2,7 +2,15 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { turnOnDemo } from './downloads-demo.mjs';
 import { schedulesAnswers } from './live-refetch-harness.mjs';
-import { answerGet, answers, openSection, openTab, savedScan, sectionToggle } from './tab-page.mjs';
+import {
+  answerGet,
+  answers,
+  openSection,
+  openTab,
+  savedScan,
+  sectionToggle,
+  waitFor
+} from './tab-page.mjs';
 import { ordersOf, server, settle, translator, withBrowser } from './transpile-module.mjs';
 
 /**
@@ -200,7 +208,9 @@ test(
             const usable = (await button.count()) > 0 && (await button.isEnabled());
             if (usable) {
               await button.click();
-              await page.evaluate(settle);
+              if (demo === 'off')
+                await waitFor(() => sent.length > 0, `"${t(control)}" sent nothing`);
+              else await page.evaluate(settle);
             }
             if (demo === 'off') {
               assert.ok(usable, `with Demo Mode off "${t(control)}" cannot be used`);

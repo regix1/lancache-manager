@@ -16,8 +16,6 @@ const runsIfPlaywright = { skip: !process.env.PLAYWRIGHT_PATH };
 const WIDTH = 1440;
 const SERVICE_KEY = 'wsus';
 const LABEL = 'Wsus';
-// How long the menu's entrance takes before it is read.
-const OPEN_WAIT_MS = 400;
 
 /**
  * Runs in the page: every drawn text node whose whole trimmed text spells the service key `key` in
@@ -70,7 +68,7 @@ test(
           }))
         );
         await page.locator(GEAR).first().click();
-        await page.waitForTimeout(OPEN_WAIT_MS);
+        await page.locator(POPUP).and(page.locator(':not([data-closing])')).first().waitFor();
         await page.evaluate(settle);
         seen.push(
           ...(await page.evaluate(serviceLabels, { key: SERVICE_KEY, within: POPUP })).map(

@@ -304,6 +304,7 @@ test(
         assert.equal(await dialog.locator('[role="alert"] button').count(), 0);
 
         await save.click();
+        await waitFor(() => sent.length >= 2, 'the second save was not sent');
         await page.waitForTimeout(300);
         assert.equal(sent.length, 2);
         assert.ok(sent[0].expected, 'first save sends expected');
@@ -710,6 +711,7 @@ test(
         assert.equal(await hourInput.inputValue(), '11');
         assert.equal(await save.isEnabled(), true);
         await save.click();
+        await waitFor(() => sent.length >= 2, 'the second save was not sent');
         await page.waitForTimeout(300);
         assert.equal(sent.length, 2);
       } finally {
@@ -986,8 +988,12 @@ test(
       try {
         const every6 = t('management.schedules.intervals.every6Hours');
         await pickOption(page, serviceTrigger(page), every6);
-        await page.waitForTimeout(200);
+        await waitFor(() => puts.length >= 1, 'the service interval save was not sent');
         await pickOption(page, prefillRowTrigger(page), every6);
+        await waitFor(
+          () => puts.some((put) => put.url.endsWith('/timing')),
+          'the prefill interval save was not sent'
+        );
         await page.waitForTimeout(200);
 
         assert.ok(puts.length >= 2);

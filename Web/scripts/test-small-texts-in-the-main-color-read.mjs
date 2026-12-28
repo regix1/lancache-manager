@@ -4,12 +4,11 @@ import { measureHover, rgbText } from './hover-look.mjs';
 import {
   downloadsRoute,
   eventRow,
-  idleSpeeds,
   openPrefillDialog,
   schedulesAnswers,
   themeAnswers
 } from './live-refetch-harness.mjs';
-import { answers, expandAll, openTab } from './tab-page.mjs';
+import { answers, expandAll, openTab, pickRange } from './tab-page.mjs';
 import { browserTest, server, settle, translator } from './transpile-module.mjs';
 
 // Small texts of the built app (run `npm run build` first) that wear the theme's main color or sit
@@ -55,9 +54,7 @@ const signInFree = {
 const downloadsRetroTarget = (theme) => ({
   route: downloadsRoute({
     ...themeAnswers(theme),
-    '/api/events': events,
-    '/api/speeds/current': idleSpeeds,
-    '/api/game-images/available': { images: [] }
+    '/api/events': events
   }),
   stored: { lancache_downloads_view_mode: 'retro' },
   tab: 'downloads',
@@ -65,12 +62,7 @@ const downloadsRetroTarget = (theme) => ({
 });
 
 const openCustomRangeWithSelection = async (page) => {
-  await page.getByRole('button', { name: timeFilterTitle, exact: true }).first().click();
-  await page.evaluate(settle);
-  await page
-    .locator('.ed-option')
-    .filter({ hasText: t('common.timeFilter.options.custom.description') })
-    .click();
+  await pickRange(page, 'custom');
   await page.getByRole('button', { name: t('common.apply'), exact: true }).waitFor();
   const days = page.locator('.grid.grid-cols-7 button');
   await days.filter({ hasText: /^10$/ }).click();

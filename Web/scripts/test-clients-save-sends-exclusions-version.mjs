@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { answers, detail, openClients } from './tab-page.mjs';
+import { answers, detail, openClients, waitFor } from './tab-page.mjs';
 import { server, settle, withBrowser } from './transpile-module.mjs';
 
 // Opens the built app (run `npm run build` first) in Chromium with every API answer faked, goes to
@@ -101,6 +101,7 @@ test(
       const { context, page } = await openPrefillPane(browser, store);
       try {
         await pickAndSave(page, clients.modeHide);
+        await waitFor(() => store.sent.length >= 1, 'the save was not sent');
         await page.evaluate(settle);
         assert.equal(store.sent.length, 1, 'the save was sent');
         assert.equal(store.sent[0].version, 'v1', 'the save names the version it was built from');
@@ -123,6 +124,8 @@ test(
         store.write([...store.rules, DESK_RULE]);
         const readsBefore = store.reads;
         await pickAndSave(page, clients.modeHide);
+        await waitFor(() => store.sent.length >= 1, 'the save was not sent');
+        await detail(page).getByText(conflict, { exact: true }).waitFor();
         await page.evaluate(settle);
         assert.equal(store.sent.length, 1, 'the save was sent');
         assert.equal(
@@ -133,6 +136,8 @@ test(
         assert.ok(store.reads > readsBefore, 'the refused save reloaded the rules');
 
         await detail(page).getByRole('button', { name: english.common.retry, exact: true }).click();
+        await waitFor(() => store.sent.length >= 2, 'the retry save was not sent');
+        await detail(page).getByText(conflict, { exact: true }).waitFor({ state: 'hidden' });
         await page.evaluate(settle);
         assert.equal(store.sent.length, 2, 'the retry was sent');
         assert.equal(store.sent[1].version, 'v2', 'the retry names the reloaded version');
@@ -164,9 +169,14 @@ test(
         store.holdReads = true;
         await pickAndSave(page, clients.modeHide);
         // The first PUT answers at once; its reload stays held.
+        await waitFor(
+          () => store.sent.length >= 1 && store.heldReads.length >= 1,
+          'the first save or its reload never arrived'
+        );
         await new Promise((resolve) => setTimeout(resolve, 300));
         assert.equal(store.sent.length, 1, 'the first save was sent');
         await pickAndSave(page, clients.modeCount);
+        await waitFor(() => store.sent.length >= 2, 'the second save was not sent');
         await new Promise((resolve) => setTimeout(resolve, 300));
         store.releaseReads();
         await page.evaluate(settle);

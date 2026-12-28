@@ -58,6 +58,18 @@ export const signedInAnswer = (sessionId, authenticationEnabled) => ({
   incompleteLoginServices: []
 });
 
+/** The status answer for the main admin, signed in with authentication on. */
+export const ownerAnswer = { ...signedInAnswer('owner-session', true), isMainAdmin: true };
+
+/** The status answer once the window's session no longer exists. */
+export const signedOutAnswer = {
+  ...signedInAnswer('ended-session', true),
+  isAuthenticated: false,
+  sessionType: null,
+  sessionId: null,
+  accountId: null
+};
+
 export const SERVICES = ['steam', 'epic', 'battlenet', 'riot', 'xbox'];
 export const SESSION = 'guest-session';
 

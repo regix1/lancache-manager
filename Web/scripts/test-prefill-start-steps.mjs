@@ -4,8 +4,8 @@ import { resolve } from 'node:path';
 import test, { mock } from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import typescript from 'typescript';
 import { quietConsole } from './component-hooks.mjs';
+import { inert, passThrough } from './component-tree.mjs';
 import { deferred } from './login-hook-drivers.mjs';
 import {
   ACTIVITY_LOG_KEY,
@@ -14,60 +14,24 @@ import {
   mountPage,
   sessionNamed
 } from './prefill-page.mjs';
-import { bindLifted, liftHookCallback, compileToUrl, moduleUrl } from './transpile-module.mjs';
+import { bindLifted, declaredValue, liftHookCallback, make } from './transpile-module.mjs';
 
 const webRoot = resolve(import.meta.dirname, '..');
 const PANEL_PATH = resolve(webRoot, 'src/components/features/prefill/PrefillPanel.tsx');
-const LOADING_PATH = '../src/components/features/prefill/PrefillLoadingState.tsx';
-const NETWORK_PATH = '../src/components/features/prefill/NetworkStatusSection.tsx';
 
-globalThis.React = React;
-
-const stubComponent = (name) =>
-  moduleUrl(
-    `export const ${name} = (props) => React.createElement('div', { 'data-stub': ${JSON.stringify(name)}, className: props.className }, props.children);`
-  );
-
-const { PrefillLoadingState } = await import(
-  await compileToUrl(
-    LOADING_PATH,
-    {
-      react: import.meta.resolve('react'),
-      'react-i18next': moduleUrl(
-        `export const useTranslation = () => ({ t: (key, values) => values ? key + ':' + JSON.stringify(values) : key });`
-      ),
-      '../../ui/Card': moduleUrl(
-        `export const Card = (props) => React.createElement('div', { className: props.className }, props.children);
-         export const CardContent = (props) => React.createElement('div', { className: props.className }, props.children);`
-      ),
-      '@components/common/LoadingSpinner': moduleUrl(
-        `export default (props) => React.createElement('span', { className: props.className });`
-      ),
-      '@utils/formatters': moduleUrl(
-        `export const formatBytes = (bytes) => Math.round(bytes / 1024 / 1024) + ' MB';`
-      )
-    },
-    { jsx: typescript.JsxEmit.React }
-  )
-);
-
-const { NetworkStatusSection } = await import(
-  await compileToUrl(
-    NETWORK_PATH,
-    {
-      react: import.meta.resolve('react'),
-      'react-i18next': moduleUrl(`export const useTranslation = () => ({ t: (key) => key });`),
-      'lucide-react': moduleUrl(
-        `export const CheckCircle2 = () => null, XCircle = CheckCircle2, AlertTriangle = CheckCircle2, Info = CheckCircle2, ChevronDown = CheckCircle2;`
-      ),
-      '../../ui/Alert': stubComponent('Alert'),
-      '../../ui/Button': stubComponent('Button'),
-      '../../ui/CollapsibleRegion': stubComponent('CollapsibleRegion'),
-      '../../ui/HelpPopover': stubComponent('HelpPopover'),
-      '@utils/statusVariant': await compileToUrl('../src/utils/statusVariant.ts')
-    },
-    { jsx: typescript.JsxEmit.React }
-  )
+const PrefillLoadingState = make(
+  'src/components/features/prefill/PrefillLoadingState.tsx',
+  'PrefillLoadingState',
+  {
+    React,
+    Card: passThrough,
+    CardContent: passThrough,
+    LoadingSpinner: inert('LoadingSpinner'),
+    useTranslation: () => ({
+      t: (key, values) => (values ? `${key}:${JSON.stringify(values)}` : key)
+    }),
+    formatBytes: (bytes) => `${Math.round(bytes / 1024 / 1024)} MB`
+  }
 );
 
 const tick = async (page, ms) => {
@@ -503,22 +467,12 @@ test('reload whose first GetStart already names the session adopts immediately w
 
 test('a connection refused before the server answered anything ends the start at once', async () => {
   const server = createCustomHubServer((srv, _conn, _idx, method) => {
-    if (method === 'GetMySessions') return Promise.resolve([]);
+    // Fail the mount-time GetMySessions lookup so the connection is not in acceptedConnectionRef.
+    if (method === 'GetMySessions') return Promise.reject(new Error('not accepted'));
     if (method === 'OpenSessionAsync') return deferred().promise;
     if (method === 'GetStart') return deferred().promise;
     return Promise.resolve(undefined);
   });
-  // Fail the mount-time GetMySessions lookup so the connection is not in acceptedConnectionRef.
-  const baseBuild = server.build;
-  server.build = () => {
-    const connection = baseBuild();
-    const originalInvoke = connection.invoke;
-    connection.invoke = (method, ...args) => {
-      if (method === 'GetMySessions') return Promise.reject(new Error('not accepted'));
-      return originalInvoke(method, ...args);
-    };
-    return connection;
-  };
 
   const page = await mountPage(server);
   try {
@@ -536,23 +490,6 @@ test('a connection refused before the server answered anything ends the start at
   } finally {
     leavePage(page);
   }
-});
-
-test('NetworkStatusSection draws Checking the network without diagnostics', () => {
-  const html = renderToStaticMarkup(React.createElement(NetworkStatusSection, {}));
-  assert.match(
-    html,
-    /class="flex items-center gap-2 min-h-6 w-full sm:w-auto text-sm text-themed-muted"/
-  );
-  assert.match(
-    html,
-    /<span class="status-dot info" aria-hidden="true"><\/span>prefill\.network\.checking/
-  );
-  const panel = readFileSync(PANEL_PATH, 'utf8');
-  assert.match(
-    panel,
-    /\(signalR\.session\.networkDiagnostics \|\| signalR\.session\.status === 'Active'\) && \(\s*<NetworkStatusSection diagnostics=\{signalR\.session\.networkDiagnostics\} \/>/
-  );
 });
 
 test('PrefillPanel queues ClearCacheAsync and GetSelectedAppsStatusAsync on hubCommandTurnRef', () => {
@@ -829,11 +766,10 @@ test('refused starts show the reason to admins and guests once, with Retry only 
         setIsCreating: noop,
         setCreateSessionError: (message) => shown.push(message),
         setCreateSessionErrorRetryable: (value) => retryable.push(value),
-        NON_RETRYABLE_CREATE_STAGE_KEYS: new Set([
-          'errors.prefill.banned',
-          'errors.prefill.accessEnded',
-          'errors.prefill.sessionStopped'
-        ]),
+        NON_RETRYABLE_CREATE_STAGE_KEYS: declaredValue(
+          'src/components/features/prefill/hooks/usePrefillSignalR.ts',
+          'NON_RETRYABLE_CREATE_STAGE_KEYS'
+        ),
         setStart: noop,
         setStartResultLost: noop,
         startGenerationRef: { current: 0 },

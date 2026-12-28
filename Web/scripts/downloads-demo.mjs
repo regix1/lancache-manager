@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { answers, openTab, resize, showing, showTab, toolbarControls } from './tab-page.mjs';
+import { answers, openTab, POPUP, resize, showing, showTab, toolbarControls } from './tab-page.mjs';
 import { server, settle } from './transpile-module.mjs';
 
 // The app as a reader meets it, with its own Demo Mode data on (Management > Settings > Demo
@@ -69,8 +69,6 @@ export const openDemo = async (
 // The Dashboard Downloads card and the gear that opens its settings menu.
 export const CARD = '.recent-downloads-panel';
 export const GEAR = `${CARD} button[aria-expanded]`;
-// How long the menu's entrance takes before it is measured.
-const OPEN_WAIT_MS = 400;
 
 /** Opens the Dashboard in Demo Mode at `width` and opens the Downloads card's settings menu. */
 export const openSettingsMenu = async (browser, width) => {
@@ -81,7 +79,11 @@ export const openSettingsMenu = async (browser, width) => {
   );
   await resize(opened.page, width);
   await opened.page.locator(GEAR).first().click();
-  await opened.page.waitForTimeout(OPEN_WAIT_MS);
+  await opened.page
+    .locator(POPUP)
+    .and(opened.page.locator(':not([data-closing])'))
+    .first()
+    .waitFor();
   await opened.page.evaluate(settle);
   return opened;
 };

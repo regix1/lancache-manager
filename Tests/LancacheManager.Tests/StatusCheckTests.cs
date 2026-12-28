@@ -1494,10 +1494,10 @@ public class StatusCheckTests
     {
         using CancellationTokenSource timeoutCts = new();
         timeoutCts.CancelAfter(TimeSpan.FromSeconds(10));
-        using TcpListener listener = new(IPAddress.Loopback, 0);
-        listener.Start();
-        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
-        listener.Stop();
+        // Bound without listening: Linux refuses a connection to the port and gives the port to nobody else.
+        using Socket holder = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        holder.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+        int port = ((IPEndPoint)holder.LocalEndPoint!).Port;
         CapturingLogger<LancacheServerLocator> logger = new();
         LancacheServerLocator locator = CreateLocator(new PrefillNetworkOptions(), logger);
 

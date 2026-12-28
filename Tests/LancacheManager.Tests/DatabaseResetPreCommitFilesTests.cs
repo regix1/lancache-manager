@@ -4,8 +4,6 @@ using LancacheManager.Core.Services;
 using LancacheManager.Infrastructure.Data;
 using LancacheManager.Infrastructure.Services;
 using LancacheManager.Models;
-using LancacheManager.Security;
-using Microsoft.AspNetCore.DataProtection;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -50,7 +48,7 @@ public sealed class DatabaseResetPreCommitFilesTests
             }
 
             var configuration = BuildConfiguration(root);
-            var state = CreateStateService(root, configuration, paths);
+            var state = CreateStateService(root);
             state.SetLogPosition("alpha", 42);
             state.SetLogSourcePositions("alpha", new Dictionary<string, long> { ["access.log"] = 42 });
 
@@ -126,7 +124,7 @@ public sealed class DatabaseResetPreCommitFilesTests
             }
 
             var configuration = BuildConfiguration(root);
-            var state = CreateStateService(root, configuration, paths);
+            var state = CreateStateService(root);
             await using var harness = await OperationRepairTests.RepairHarness.CreateAsync(root, stateService: state);
             await using var resetServices = new ServiceCollection()
                 .AddSingleton(harness.Owner)
@@ -184,19 +182,11 @@ public sealed class DatabaseResetPreCommitFilesTests
             })
             .Build();
 
-    private static ScheduledPrefillServiceTests.TestStateService CreateStateService(
-        string root,
-        IConfiguration configuration,
-        IPathResolver paths)
+    private static ScheduledPrefillServiceTests.TestStateService CreateStateService(string root)
     {
-        var encryption = new SecureStateEncryptionService(
-            DataProtectionProvider.Create(new DirectoryInfo(Path.Combine(root, "dp-keys"))),
-            new ApiKeyService(NullLogger<ApiKeyService>.Instance, configuration, paths),
-            NullLogger<SecureStateEncryptionService>.Instance);
+        (IPathResolver paths, SecureStateEncryptionService encryption, SteamAuthStorageService steamAuth) =
+            OperationRepairTests.StateParts(root);
         return new ScheduledPrefillServiceTests.TestStateService(
-            NullLogger<StateService>.Instance,
-            paths,
-            encryption,
-            new SteamAuthStorageService(NullLogger<SteamAuthStorageService>.Instance, paths, encryption));
+            NullLogger<StateService>.Instance, paths, encryption, steamAuth);
     }
 }

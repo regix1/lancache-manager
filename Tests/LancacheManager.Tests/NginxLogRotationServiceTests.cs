@@ -55,15 +55,7 @@ public sealed class NginxLogRotationServiceTests
         service.ProcessResults.Enqueue(new ProcessCommandResult { ExitCode = 0, Output = "nginx-pid-owned\n" });
         service.ProcessResults.Enqueue(new ProcessCommandResult { ExitCode = 0, Output = "2|20\nnginx-master-scan-ok\n" });
         service.ProcessResults.Enqueue(new ProcessCommandResult { ExitCode = 0, Output = "nginx-pid-owned\n" });
-        var source = new ResolvedDatasource
-        {
-            Name = "alpha",
-            CachePath = root,
-            ConfiguredLogPath = logs,
-            LogPath = logs,
-            LogFilePath = target,
-            Enabled = true,
-        };
+        ResolvedDatasource source = CreateDatasource("alpha", root, logs, target);
 
         var error = await Assert.ThrowsAsync<ValidationException>(() =>
             service.PrepareReopenCheckAsync(new[] { source }, new[] { target }, expectsPublication: true));
@@ -105,15 +97,7 @@ public sealed class NginxLogRotationServiceTests
         service.ProcessResults.Enqueue(new ProcessCommandResult { ExitCode = 0, Output = InspectOutput(("alpha", [(logs, "/logs")])) });
         service.ProcessResults.Enqueue(new ProcessCommandResult { ExitCode = 0, Output = "1|10\nnginx-master-scan-ok\n" });
         service.ProcessResults.Enqueue(new ProcessCommandResult { ExitCode = 0, Output = "nginx-pid-owned\n" });
-        var source = new ResolvedDatasource
-        {
-            Name = "alpha",
-            CachePath = root,
-            ConfiguredLogPath = logs,
-            LogPath = logs,
-            LogFilePath = target,
-            Enabled = true,
-        };
+        ResolvedDatasource source = CreateDatasource("alpha", root, logs, target);
 
         var result = await service.GetNginxReopenAvailabilityAsync(source);
 

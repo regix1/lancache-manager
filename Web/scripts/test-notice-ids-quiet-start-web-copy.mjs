@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { ApiError, isAbortError, isUnansweredError } from './failure-attempt.mjs';
 import { LOST_ANSWERS, refusedChange } from './lost-answers.mjs';
-import { bindLifted, liftHookCallback } from './transpile-module.mjs';
+import { bindLifted, liftHookCallback, tWithValues, withTarget } from './transpile-module.mjs';
 
 /**
  * Three edges next to the notice, detection-start and stage-key gate paths: each notice id is its
@@ -42,11 +42,10 @@ test('two generic notices get two ids, so updating one never reaches the other',
 });
 
 test('a detection start says whether the server refused it or gave no answer', async () => {
-  const tWithValues = (key, values) => (values ? `${key} ${JSON.stringify(values)}` : key);
-  const quickTitle = tWithValues('common.notifications.runNameWithTarget', {
-    title: 'management.gameDetection.quick',
-    target: 'management.gameDetection.titleShort'
-  });
+  const quickTitle = withTarget(
+    'management.gameDetection.quick',
+    'management.gameDetection.titleShort'
+  );
   for (const [failure, shown] of [
     [refusedChange, ['management.gameDetection.errors.startFailed']],
     ...Object.values(LOST_ANSWERS).map((lost) => [

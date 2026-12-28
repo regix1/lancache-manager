@@ -18,6 +18,7 @@ import {
   englishI18n,
   make,
   moduleUrl,
+  tWithValues as t,
   translator
 } from './transpile-module.mjs';
 
@@ -50,7 +51,7 @@ const typeName = (element) =>
   typeof element.type === 'string' ? element.type : (element.type?.name ?? '');
 
 /** The page's translator: the key, then the values it was given. */
-export const t = (key, values) => (values ? `${key} ${JSON.stringify(values)}` : key);
+export { t };
 
 /** The byte formatter, without the app's translations module the harness does not load. */
 export const formatBytes = (bytes) => `${bytes} B`;

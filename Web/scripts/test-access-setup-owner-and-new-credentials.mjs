@@ -7,7 +7,8 @@ import {
   press,
   sentLogin,
   showOptional,
-  typeCredentials
+  typeCredentials,
+  typeInstallationKey
 } from './access-settings-page.mjs';
 import { waitFor } from './tab-page.mjs';
 import { browserTest, settle, translator } from './transpile-module.mjs';
@@ -68,7 +69,7 @@ const ownerPassword = (page) => page.locator(`${FORM} input[autocomplete="curren
 /** Types the owner's three fields and presses the sign-in button of the form. */
 const signInOnTheForm = async (page) => {
   const form = page.locator(FORM);
-  await form.locator('input[name="installation-key"]').fill('installation-key');
+  await typeInstallationKey(page);
   await form.locator('input[autocomplete="username"]').fill('someone');
   await ownerPassword(page).fill('Correct-horse-7');
   const answered = page.waitForEvent('requestfinished', {
@@ -133,7 +134,7 @@ browserTest('the owner form says why another account cannot go on with a waiting
       signIn: signsIn(OTHER_ADMIN)
     },
     async (page) => {
-      await page.locator(`${FORM} input[name="installation-key"]`).fill('installation-key');
+      await typeInstallationKey(page);
       await press(page, 'accessSetup.testConnection');
       await signInOnTheForm(page);
       await saysWhy(page);
@@ -172,8 +173,6 @@ const googleHttpsNote = () =>
   t('accessSetup.ssoRequiresHttps', { name: t('accessSetup.services.google.title') });
 const ownerSignInButton = (page) =>
   page.getByRole('button', { name: t('accessSetup.ownerSignInButton'), exact: true });
-const typeInstallationKey = (page) =>
-  page.locator(`${FORM} input[name="installation-key"]`).fill('installation-key');
 
 for (const [label, loginServices] of [
   ['mode oidc with no service', []],

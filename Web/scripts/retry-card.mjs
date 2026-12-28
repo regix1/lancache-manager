@@ -483,6 +483,7 @@ export const checkRetryKeepsHeight = async (
       const sent = reads;
       await watch();
       await start();
+      await waitFor(() => reads >= sent + 1, `${name} sent no read`);
       await page.waitForTimeout(400);
       assert.equal(reads, sent + 1, `${name} sent no read`);
       await picture(page, `${name}-${ending}`);
@@ -505,8 +506,18 @@ export const checkRetryKeepsHeight = async (
         await menuGone();
       }
       await watch();
+      const failureAnswered =
+        ending === 'fails'
+          ? page.waitForResponse((response) => {
+              const asked = new URL(response.url());
+              const posted =
+                response.request().method() === 'POST' && asked.pathname === menu?.posts;
+              return posted || asked.pathname === url || asked.href === url;
+            })
+          : null;
       read.resolve(ending === 'fails' ? failing : works);
       if (ending === 'works') await page.getByText(loaded, { exact: true }).first().waitFor();
+      else await failureAnswered;
       await page.waitForTimeout(400);
       assert.equal(await box.isVisible(), ending === 'fails');
       const answered = await stop();
@@ -526,6 +537,10 @@ export const checkRetryKeepsHeight = async (
       read = deferred();
       const sent = reads;
       await pressMenu();
+      await waitFor(async () => {
+        const state = await buttons();
+        return state.length === idle.length && state.every(({ busy }) => busy);
+      }, 'while the menu reads a loaded card again, not every box looks busy');
       await page.waitForTimeout(400);
       assert.deepEqual(
         (await buttons()).map(({ busy }) => busy),

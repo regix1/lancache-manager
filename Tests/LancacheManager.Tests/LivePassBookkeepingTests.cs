@@ -246,7 +246,7 @@ public sealed class LivePassBookkeepingTests
             depotCount,
             StringComparison.Ordinal);
         Assert.InRange(depotCount - depotCondition, 1, 2_000);
-        Assert.Equal(2, Occurrences(source, "_stateService.RecordLogIngestPass("));
+        Assert.Equal(2, RustLogProcessorRefreshContractTests.CountOccurrences(source, "_stateService.RecordLogIngestPass("));
         Assert.DoesNotContain("_stateService.SetHasProcessedLogs(true)", source);
         Assert.DoesNotContain("SetLogTotalLines(datasourceName!", source);
 
@@ -256,9 +256,9 @@ public sealed class LivePassBookkeepingTests
         var partialEnd = source.IndexOf("return false;", partialStart, StringComparison.Ordinal);
         var partialBranch = source[partialStart..partialEnd];
         Assert.Contains("SetLogSourcePositions(", partialBranch);
-        Assert.Equal(2, Occurrences(source, "var mergedPositions = MergedSourcePositions("));
+        Assert.Equal(2, RustLogProcessorRefreshContractTests.CountOccurrences(source, "var mergedPositions = MergedSourcePositions("));
         Assert.DoesNotContain("_steamAppsWithoutName", source);
-        Assert.Equal(1, Occurrences(source, "Interlocked.Exchange(ref _epicRowsResolvedPending, 0)"));
+        Assert.Equal(1, RustLogProcessorRefreshContractTests.CountOccurrences(source, "Interlocked.Exchange(ref _epicRowsResolvedPending, 0)"));
         Assert.True(
             source.IndexOf("Interlocked.Exchange(ref _epicRowsResolvedPending, 0)", StringComparison.Ordinal)
             > source.IndexOf("_postPassLock.WaitAsync(0)", StringComparison.Ordinal));
@@ -323,18 +323,6 @@ public sealed class LivePassBookkeepingTests
     private static bool IsDownloadMaxRead(string command) =>
         command.Contains("\"Downloads\"", StringComparison.Ordinal)
         && command.Contains("max", StringComparison.OrdinalIgnoreCase);
-
-    private static int Occurrences(string source, string value)
-    {
-        var count = 0;
-        var position = 0;
-        while ((position = source.IndexOf(value, position, StringComparison.Ordinal)) >= 0)
-        {
-            count++;
-            position += value.Length;
-        }
-        return count;
-    }
 
     private static void SetField(object target, string name, object value)
     {

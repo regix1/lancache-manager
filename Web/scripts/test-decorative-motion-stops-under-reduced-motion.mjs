@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { openMinutesBox, openScheduleEditor } from './live-refetch-harness.mjs';
-import { answers, openTab } from './tab-page.mjs';
+import { answers, openTab, waitFor } from './tab-page.mjs';
 import { builtStyles, server, translator, withBrowser } from './transpile-module.mjs';
 
 // A reader who asks the system for reduced motion sees no decorative entrance, float or flourish
@@ -244,8 +244,12 @@ test(
         const trigger = tab.locator('.github-trigger').filter({ visible: true }).first();
         await tab.evaluate(watchFlourish);
         await trigger.click();
+        await waitFor(
+          () => tab.evaluate(() => globalThis.spinWatch.spun),
+          'the icon never started its first spin, so this check reads nothing'
+        );
         await tab.emulateMedia({ reducedMotion: 'reduce' });
-        await tab.waitForTimeout(FLOURISH_MS);
+        await tab.locator('.github-icon-container.spinning').waitFor({ state: 'detached' });
         const mid = await tab.evaluate(() => ({
           spun: globalThis.spinWatch.spun,
           spinning: globalThis.document.querySelector('.github-icon-container.spinning') !== null
@@ -261,7 +265,10 @@ test(
           globalThis.spinWatch.spun = false;
         });
         await trigger.click();
-        await tab.waitForTimeout(250);
+        await waitFor(
+          () => tab.evaluate(() => globalThis.spinWatch.spun),
+          'icon did not spin again after reduced motion turned off'
+        );
         const restarted = await tab.evaluate(() => globalThis.stopSpinWatch().spun);
         assert.equal(restarted, true, 'icon did not spin again after reduced motion turned off');
       } finally {

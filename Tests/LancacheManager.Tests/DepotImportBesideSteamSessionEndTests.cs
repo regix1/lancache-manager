@@ -61,7 +61,7 @@ public sealed class DepotImportBesideSteamSessionEndTests
                 .GetUninitializedObject(typeof(SteamUser.LoggedOffCallback));
             typeof(SteamUser.LoggedOffCallback).GetProperty(nameof(SteamUser.LoggedOffCallback.Result))!
                 .SetValue(callback, EResult.LogonSessionReplaced);
-            SteamSessionPolicyTests.Invoke(host.Service, "OnLoggedOff", callback);
+            DepotImportTests.Invoke(host.Service, "OnLoggedOff", callback);
         }
 
         host.ReadGate.Open();

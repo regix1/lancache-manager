@@ -836,11 +836,10 @@ test('a create the server refuses with a key shows that key translated with its 
     setIsCreating: noop,
     setCreateSessionError: (message) => shown.push(message),
     setCreateSessionErrorRetryable: noop,
-    NON_RETRYABLE_CREATE_STAGE_KEYS: new Set([
-      'errors.prefill.banned',
-      'errors.prefill.accessEnded',
-      'errors.prefill.sessionStopped'
-    ]),
+    NON_RETRYABLE_CREATE_STAGE_KEYS: declaredValue(
+      'src/components/features/prefill/hooks/usePrefillSignalR.ts',
+      'NON_RETRYABLE_CREATE_STAGE_KEYS'
+    ),
     setStart: noop,
     setStartResultLost: noop,
     startGenerationRef: { current: 0 },

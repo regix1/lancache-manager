@@ -658,6 +658,17 @@ public class GameDetectionVisibilityRaceTests
             return Repairs.Tracker.GetOperation(operationId)!;
         }
 
+        /// <summary>Waits until the task of the detection started last has ended, and returns that run's id.</summary>
+        public async Task<Guid> WaitForWorkerAsync()
+        {
+            (Guid OperationId, Task Worker)? detectionTask = ((Guid, Task)?)typeof(GameCacheDetectionService)
+                .GetField("_currentDetectionTask", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .GetValue(Detection);
+            Assert.NotNull(detectionTask);
+            await detectionTask.Value.Worker.WaitAsync(TimeSpan.FromSeconds(10));
+            return detectionTask.Value.OperationId;
+        }
+
         public async Task<OperationRepair> WaitForCompletedRepairAsync(Guid operationId)
         {
             for (var attempt = 0; attempt < 400; attempt++)

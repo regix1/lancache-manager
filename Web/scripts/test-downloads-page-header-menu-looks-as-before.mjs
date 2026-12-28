@@ -212,7 +212,7 @@ test(
             continue;
           }
           await page.locator(`[${MARK}="item-${settingsRow}"]`).click();
-          await page.waitForTimeout(OPEN_WAIT_MS);
+          await page.locator(`${PANEL}.is-open`).waitFor({ state: 'visible' });
           await page.evaluate(settle);
           const withPanel = await readToolbar(page, MARK);
           if (Math.abs(withPanel.toolbarHeight - OPEN_HEIGHT[width]) > SAME_PX) {
@@ -231,7 +231,7 @@ test(
           // Shut the panel the same way before the next width.
           const again = await openMore(page, withPanel.names.indexOf(t(MORE_KEY)));
           await page.locator(`[${MARK}="item-${settingsRow}"]`).click();
-          await page.waitForTimeout(OPEN_WAIT_MS);
+          await page.locator(`${PANEL}:not(.is-open)`).waitFor({ state: 'attached' });
           await page.evaluate(settle);
           assert.equal(again.menus, 1, `${where}: the menu did not open again to shut the panel`);
         }

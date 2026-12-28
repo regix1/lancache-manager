@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.Reflection;
 using LancacheManager.Core.Services;
 using LancacheManager.Hubs;
 using LancacheManager.Infrastructure.Data;
@@ -100,12 +99,7 @@ public sealed class ForceStoppedDetectionSummaryTests
             new RunNotice(NotificationMode.All, RunTrigger.Manual),
             incremental: true))!.Value;
 
-        (Guid OperationId, Task Worker)? detectionTask = ((Guid, Task)?)typeof(GameCacheDetectionService)
-            .GetField("_currentDetectionTask", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .GetValue(run.Detection);
-        Assert.NotNull(detectionTask);
-        Assert.Equal(id, detectionTask.Value.OperationId);
-        await detectionTask.Value.Worker.WaitAsync(Bound);
+        Assert.Equal(id, await run.WaitForWorkerAsync());
 
         Assert.True(intercepted);
         Assert.True(forceKilled);
@@ -198,12 +192,7 @@ public sealed class ForceStoppedDetectionSummaryTests
             new RunNotice(NotificationMode.All, RunTrigger.Manual),
             incremental: true))!.Value;
 
-        (Guid OperationId, Task Worker)? detectionTask = ((Guid, Task)?)typeof(GameCacheDetectionService)
-            .GetField("_currentDetectionTask", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .GetValue(run.Detection);
-        Assert.NotNull(detectionTask);
-        Assert.Equal(id, detectionTask.Value.OperationId);
-        await detectionTask.Value.Worker.WaitAsync(Bound);
+        Assert.Equal(id, await run.WaitForWorkerAsync());
 
         SignalRNotifications.GameDetectionComplete complete = await completedEvent.Task.WaitAsync(Bound);
         Assert.True(canceled);

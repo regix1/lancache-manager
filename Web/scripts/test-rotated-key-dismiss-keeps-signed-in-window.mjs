@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mountAuthWindow, signedInAnswer, unmountAuthWindow } from './auth-provider-window.mjs';
+import { mountAuthWindow, ownerAnswer, unmountAuthWindow } from './auth-provider-window.mjs';
 import { turn } from './component-hooks.mjs';
 import {
   ApiKeyRotatedModal,
@@ -22,7 +22,6 @@ import {
 
 test('closing the new key after a rotation that kept the sessions leaves a signed-in window without the sign-in dialog', async () => {
   try {
-    const ownerAnswer = { ...signedInAnswer('owner-session', true), isMainAdmin: true };
     const tab = await mountAuthWindow(ownerAnswer, 400);
     assert.equal(tab.auth().authMode, 'authenticated', 'the window does not start signed in');
 

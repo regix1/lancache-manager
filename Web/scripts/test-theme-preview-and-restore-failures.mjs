@@ -4,6 +4,7 @@ import React from 'react';
 import { hookStore, quietConsole, turns } from './component-hooks.mjs';
 import { elementsIn, passThrough, withStubs } from './component-tree.mjs';
 import { customTheme, mountEditorView } from './theme-page.mjs';
+import { waitFor } from './tab-page.mjs';
 import { loadThemeService, make, MemoryStorage, moduleUrl } from './transpile-module.mjs';
 
 /**
@@ -323,7 +324,10 @@ test('custom theme fetch failures during preview or editor cancel report i18n er
       try {
         draw(buildProps(true, baseDraft));
         draw(buildProps(true, editedDraft));
-        await new Promise((resolve) => setTimeout(resolve, 15));
+        await waitFor(
+          () => applied.at(-1) === 'theme-draft-preview',
+          'the draft preview was never applied'
+        );
         assert.equal(applied.at(-1), 'theme-draft-preview');
 
         const cancelUnhandled = await runObserved(unhandled, async () => {

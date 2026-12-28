@@ -268,15 +268,8 @@ public sealed class NginxWriterProofTests : IDisposable
             .ToArray();
         Assert.Equal(paths.Length, ports.Length);
         Assert.All(paths, path => Assert.True(new FileInfo(path).Length > 0));
-        var sources = paths.Select((path, index) => new ResolvedDatasource
-        {
-            Name = $"native-{caseName.ToLowerInvariant()}-{index}",
-            CachePath = _root,
-            ConfiguredLogPath = Path.GetDirectoryName(path)!,
-            LogPath = Path.GetDirectoryName(path)!,
-            LogFilePath = path,
-            Enabled = true,
-        }).ToList();
+        List<ResolvedDatasource> sources = paths.Select((path, index) => NginxLogRotationServiceTests.CreateDatasource(
+            $"native-{caseName.ToLowerInvariant()}-{index}", _root, Path.GetDirectoryName(path)!, path)).ToList();
         var service = CreateService();
         await using var check = await service.PrepareReopenCheckAsync(
             sources,
@@ -323,15 +316,8 @@ public sealed class NginxWriterProofTests : IDisposable
         var replacement = path + ".reopen-new-" + Guid.NewGuid().ToString("N");
         await File.WriteAllTextAsync(replacement, string.Empty);
         File.Move(replacement, path, overwrite: true);
-        var source = new ResolvedDatasource
-        {
-            Name = "native-retry",
-            CachePath = _root,
-            ConfiguredLogPath = Path.GetDirectoryName(path)!,
-            LogPath = Path.GetDirectoryName(path)!,
-            LogFilePath = path,
-            Enabled = true,
-        };
+        ResolvedDatasource source = NginxLogRotationServiceTests.CreateDatasource(
+            "native-retry", _root, Path.GetDirectoryName(path)!, path);
         var service = CreateService();
         await using var check = await service.PrepareReopenCheckAsync(
             new[] { source },
@@ -367,15 +353,8 @@ public sealed class NginxWriterProofTests : IDisposable
         var replacement = path + ".reopen-new-" + Guid.NewGuid().ToString("N");
         await File.WriteAllTextAsync(replacement, string.Empty);
         File.Move(replacement, path, overwrite: true);
-        var source = new ResolvedDatasource
-        {
-            Name = "native-alias-retry",
-            CachePath = _root,
-            ConfiguredLogPath = Path.GetDirectoryName(path)!,
-            LogPath = Path.GetDirectoryName(path)!,
-            LogFilePath = path,
-            Enabled = true,
-        };
+        ResolvedDatasource source = NginxLogRotationServiceTests.CreateDatasource(
+            "native-alias-retry", _root, Path.GetDirectoryName(path)!, path);
         var service = CreateService();
         await using var check = await service.PrepareReopenCheckAsync(
             new[] { source },
@@ -472,15 +451,7 @@ public sealed class NginxWriterProofTests : IDisposable
         var input = Path.Combine(_root, "purge-input.json");
         var output = Path.Combine(_root, "purge-output.json");
         await File.WriteAllTextAsync(input, "{\"urls\":[\"/remove\"],\"depot_ids\":[]}");
-        var source = new ResolvedDatasource
-        {
-            Name = "windows-static",
-            CachePath = _root,
-            ConfiguredLogPath = logs,
-            LogPath = logs,
-            LogFilePath = target,
-            Enabled = true,
-        };
+        ResolvedDatasource source = NginxLogRotationServiceTests.CreateDatasource("windows-static", _root, logs, target);
         var service = CreateService();
         await using var check = await service.PrepareReopenCheckAsync(
             new[] { source },
@@ -604,15 +575,7 @@ public sealed class NginxWriterProofTests : IDisposable
             scanStarted);
         var evidencePath = Path.Combine(_root, "corruption-evidence.json");
         await CorruptionEvidenceFile.WriteAsync(evidencePath, report, 4, "repeated_miss", "alpha", scanStarted);
-        var source = new ResolvedDatasource
-        {
-            Name = "alpha",
-            CachePath = cache,
-            ConfiguredLogPath = logs,
-            LogPath = logs,
-            LogFilePath = target,
-            Enabled = true,
-        };
+        ResolvedDatasource source = NginxLogRotationServiceTests.CreateDatasource("alpha", cache, logs, target);
         var service = CreateService();
         await using var check = await service.PrepareReopenCheckAsync(
             new[] { source },
@@ -673,15 +636,8 @@ public sealed class NginxWriterProofTests : IDisposable
                 Microsoft.Extensions.Logging.Abstractions.NullLogger<
                     LancacheManager.Infrastructure.Utilities.ProcessManager>.Instance),
             resolver);
-        var source = new ResolvedDatasource
-        {
-            Name = "alpha",
-            CachePath = _root,
-            ConfiguredLogPath = _root,
-            LogPath = _root,
-            LogFilePath = Path.Combine(_root, "access.log"),
-            Enabled = true
-        };
+        ResolvedDatasource source = NginxLogRotationServiceTests.CreateDatasource(
+            "alpha", _root, _root, Path.Combine(_root, "access.log"));
 
         Exception? thrown = await Record.ExceptionAsync(() =>
             service.PrepareReopenCheckAsync([source], Array.Empty<string>(), expectsPublication: true, request.Token));

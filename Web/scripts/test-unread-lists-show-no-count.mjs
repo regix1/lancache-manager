@@ -10,6 +10,7 @@ import {
   lateServer,
   listRow,
   managementCard,
+  nextRead,
   openClients,
   openTab,
   pickFilter,
@@ -193,11 +194,6 @@ for (const [when, routeOf] of [
 const CLIENT_FILTERS = ['all', 'named', 'unnamed', 'notCounted'].map(
   (name) => `${CLIENTS}.filters.${name}`
 );
-/** Waits until the page's next read of `path` has been answered with `status`. */
-const nextRead = (page, path, status) =>
-  page.waitForResponse(
-    (response) => new URL(response.url()).pathname === path && response.status() === status
-  );
 /** Has the page read its nicknames and addresses again, as after a change in another window. */
 const changedElsewhere = async ({ page, hub }, status) => {
   const read = nextRead(page, KNOWN, status);

@@ -108,7 +108,7 @@ public sealed class SignInRaceTests : IDisposable
         (SignInModeScene scene, UserAccount owner, UserAccount member) = await SceneAsync();
         await using SignInModeScene installation = scene;
         if (dueForRewrite)
-            await StoreMemberHashAsync(scene, member, AccountLoginTests.NewHasher(1_000).HashPassword(member, MemberPassword));
+            await StoreMemberHashAsync(scene.Database.Factory, member.Id, AccountLoginTests.NewHasher(1_000).HashPassword(member, MemberPassword));
         UserSession saving = (await scene.Sessions.CreateAccountSessionAsync(new DefaultHttpContext(), owner)).Session;
         (string heldToken, _) = await scene.Sessions.CreateAccountSessionAsync(new DefaultHttpContext(), owner);
         var request = new DefaultHttpContext();
@@ -148,7 +148,7 @@ public sealed class SignInRaceTests : IDisposable
     {
         (SignInModeScene scene, UserAccount owner, UserAccount member) = await SceneAsync();
         await using SignInModeScene installation = scene;
-        await StoreMemberHashAsync(scene, member, AccountLoginTests.NewHasher(1_000).HashPassword(member, MemberPassword));
+        await StoreMemberHashAsync(scene.Database.Factory, member.Id, AccountLoginTests.NewHasher(1_000).HashPassword(member, MemberPassword));
         UserSession saving = (await scene.Sessions.CreateAccountSessionAsync(new DefaultHttpContext(), owner)).Session;
         string rewritten = new PasswordHasher<UserAccount>().HashPassword(member, MemberPassword);
 
@@ -156,7 +156,7 @@ public sealed class SignInRaceTests : IDisposable
         {
             if (change == "hash rewritten")
             {
-                await StoreMemberHashAsync(scene, member, rewritten);
+                await StoreMemberHashAsync(scene.Database.Factory, member.Id, rewritten);
                 return;
             }
             ActionResult<AccountResponse> edited = await scene.Controller<AccountsController>(saving)
@@ -192,7 +192,7 @@ public sealed class SignInRaceTests : IDisposable
             // Passes after the full second; a sign-in that does not wait ends long before it.
             await Task.WhenAny(signingIn, Task.Delay(TimeSpan.FromSeconds(1)));
             waited = !signingIn.IsCompleted;
-            await StoreMemberHashAsync(scene, member, new PasswordHasher<UserAccount>().HashPassword(member, NewMemberPassword));
+            await StoreMemberHashAsync(scene.Database.Factory, member.Id, new PasswordHasher<UserAccount>().HashPassword(member, NewMemberPassword));
         }
         finally
         {
@@ -350,11 +350,11 @@ public sealed class SignInRaceTests : IDisposable
         return await controller.LoginAsync(new LoginRequest { Username = member.Username, Password = MemberPassword });
     }
 
-    /// <summary>Stores the member's password hash as another request would, with no sign-in or edit around it.</summary>
-    private static async Task StoreMemberHashAsync(SignInModeScene scene, UserAccount member, string hash)
+    /// <summary>Stores the account's password hash as another request would, with no sign-in or edit around it.</summary>
+    internal static async Task StoreMemberHashAsync(IDbContextFactory<AppDbContext> contexts, Guid accountId, string hash)
     {
-        await using AppDbContext context = await scene.Database.Factory.CreateDbContextAsync();
-        await context.UserAccounts.Where(account => account.Id == member.Id)
+        await using AppDbContext context = await contexts.CreateDbContextAsync();
+        await context.UserAccounts.Where(account => account.Id == accountId)
             .ExecuteUpdateAsync(update => update.SetProperty(account => account.PasswordHash, hash));
     }
 

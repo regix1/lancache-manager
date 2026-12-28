@@ -278,6 +278,7 @@ test(
 
         await page.mouse.move(20, 300);
         await page.mouse.wheel(0, -900);
+        await page.locator('.am-dropdown').waitFor({ state: 'detached' });
         await page.waitForTimeout(1500);
 
         const after = await readState(page, gearSelector, '.am-dropdown');
@@ -314,6 +315,7 @@ test(
 
         await page.mouse.move(20, 600);
         await page.mouse.wheel(0, 900);
+        await page.locator('.ed-dropdown').waitFor({ state: 'detached' });
         await page.waitForTimeout(1500);
 
         const after = await readState(page, timeSelector, '.ed-dropdown');
@@ -359,6 +361,7 @@ test(
 
         await page.mouse.move(40, 150);
         await page.mouse.wheel(0, 900);
+        await page.locator('.ed-dropdown').waitFor({ state: 'detached' });
         await page.waitForTimeout(1500);
 
         const after = await readState(
@@ -426,6 +429,7 @@ test(
         });
 
         await page.keyboard.press('Escape');
+        await page.locator('.am-dropdown').waitFor({ state: 'detached' });
         await page.waitForTimeout(1500);
 
         const sawClosing = await page.evaluate(() => globalThis.__sawClosing);
@@ -459,6 +463,7 @@ test(
         await watchClosingAndInsert(page, '.ed-dropdown', 'header', 'beforebegin', 1500);
 
         await page.keyboard.press('Escape');
+        await page.locator('.ed-dropdown').waitFor({ state: 'detached' });
         await page.waitForTimeout(1500);
 
         const sawClosing = await page.evaluate(() => globalThis.__sawClosing);
@@ -508,6 +513,7 @@ test(
         );
 
         await page.keyboard.press('Escape');
+        await page.locator('.ed-dropdown').waitFor({ state: 'detached' });
         await page.waitForTimeout(1500);
 
         const sawClosing = await page.evaluate(() => globalThis.__sawClosing);
@@ -559,6 +565,7 @@ test(
           if (!triggerBox) throw new Error('missing action menu trigger box');
           triggerBox.style.display = 'none';
         }, gearSelector);
+        await page.locator('.am-dropdown').waitFor({ state: 'detached' });
         await page.waitForTimeout(1500);
 
         const after = await readState(page, gearSelector, '.am-dropdown');
@@ -599,6 +606,7 @@ test(
             button.style.display = 'none';
           }
         }, timeSelector);
+        await page.locator('.ed-dropdown').waitFor({ state: 'detached' });
         await page.waitForTimeout(1500);
 
         const after = await readState(page, timeSelector, '.ed-dropdown');
@@ -646,6 +654,7 @@ test(
         await trigger.evaluate((element) => {
           element.style.display = 'none';
         });
+        await page.locator('.ed-dropdown').waitFor({ state: 'detached' });
         await page.waitForTimeout(1500);
 
         const after = await readState(

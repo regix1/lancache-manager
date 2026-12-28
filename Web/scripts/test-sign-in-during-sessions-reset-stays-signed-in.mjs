@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mountAuthWindow, signedInAnswer, unmountAuthWindow } from './auth-provider-window.mjs';
+import {
+  mountAuthWindow,
+  signedInAnswer,
+  signedOutAnswer,
+  unmountAuthWindow
+} from './auth-provider-window.mjs';
 import { turn } from './component-hooks.mjs';
 
 /**
@@ -31,15 +36,6 @@ const RESET_SENT = {
   clearCookies: true,
   sessionIds: [DELETED_SESSION],
   timestamp: '2026-11-14T10:00:00Z'
-};
-
-/** The status answer once the reset has deleted the window's earlier session. */
-const signedOutAnswer = {
-  ...signedInAnswer(DELETED_SESSION, true),
-  isAuthenticated: false,
-  sessionType: null,
-  sessionId: null,
-  accountId: null
 };
 
 /**

@@ -170,7 +170,7 @@ public sealed class RetroRequestCancellationTests
         ILogger<DownloadsController> logger,
         CancellationToken cancellationToken)
     {
-        var state = DispatchProxy.Create<IStateService, TestStateProxy>();
+        IStateService state = DispatchProxy.Create<IStateService, RetroStateProxy>();
         var controller = new DownloadsController(
             context,
             state,
@@ -204,19 +204,6 @@ public sealed class RetroRequestCancellationTests
         CacheMissBytes = 100,
         IsActive = false
     };
-
-    private class TestStateProxy : DispatchProxy
-    {
-        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args) =>
-            targetMethod?.Name switch
-            {
-                nameof(IStateService.GetHiddenClientIps) => new List<string>(),
-                "GetEvictedDataMode" => EvictedDataMode.Show.ToWireString(),
-                nameof(IStateService.GetHiddenPrefillRules) => new List<ClientExclusionRule>(),
-                nameof(IStateService.GetPrefillRules) => new List<ClientExclusionRule>(),
-                _ => throw new NotSupportedException(targetMethod?.Name)
-            };
-    }
 
     private sealed class RecordingLogger<T> : ILogger<T>
     {

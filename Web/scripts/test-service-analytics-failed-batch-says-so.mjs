@@ -47,6 +47,12 @@ test('a failed batch never leaves Service Analytics empty under its title', runs
       shown: CARD
     });
     try {
+      await page
+        .getByRole('alert')
+        .filter({ hasText: en('dashboard.errors.loadFailed') })
+        .getByRole('button', { name: en('common.retry') })
+        .first()
+        .waitFor({ state: 'visible' });
       await page.waitForTimeout(1500);
       const wrong = [];
       for (const width of WIDTHS) {

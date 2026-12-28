@@ -7,6 +7,7 @@ import { passThrough, withStubs } from './component-tree.mjs';
 import { slot } from './failure-attempt.mjs';
 import { LoadingSpinner } from './markup-shape.mjs';
 import { dialogAttributes, shippedProps } from './source-contracts.mjs';
+import { waitFor } from './tab-page.mjs';
 import { bindLifted, liftHookCallback, make, parseSource } from './transpile-module.mjs';
 
 /**
@@ -202,7 +203,9 @@ for (const { name, open, attributes, Dialog, startName } of dialogs) {
       );
 
       start.reject(new Error('start refused'));
-      await quietConsole(() => new Promise((resolve) => setTimeout(resolve, 20)));
+      await quietConsole(() =>
+        waitFor(() => !retryDisabled(drawn()), 'Retry stays disabled after its start answered')
+      );
       assert.equal(retryDisabled(drawn()), false, 'Retry stays disabled after its start answered');
     } finally {
       stop();

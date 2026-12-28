@@ -192,6 +192,10 @@ const openDashboard = async (browser, width, detailed) => {
     `${width} px: the Dashboard never drew the Downloads rows`
   );
   await resize(opened.page, width);
+  await opened.page
+    .locator(`${OTHER_ROWS['Service Analytics']}, ${OTHER_ROWS['Top Clients']}`)
+    .first()
+    .waitFor({ state: 'visible' });
   await opened.page.waitForTimeout(DRAW_WAIT_MS);
   await opened.page.evaluate(settle);
   return opened;
@@ -243,6 +247,11 @@ test(
             assert.ok(recent.length > 1, `${where}: the Recent tab drew fewer than two rows`);
             wrong.push(...tabFaults({ where: `${where}, Recent tab`, rows: recent, scale, width }));
             await showCardTab(page, CARD, 'dashboard.downloadsPanel.active');
+            await page
+              .locator(`${CARD} .rdl-row:not([aria-hidden="true"]) .rdl-row-counts span`)
+              .filter({ hasText: /^\d+ req$/ })
+              .first()
+              .waitFor({ state: 'visible' });
             await page.waitForTimeout(TAB_WAIT_MS);
             await page.evaluate(settle);
             const active = await page.evaluate(readRows, [CARD, CARD, FIGURE_KINDS]);

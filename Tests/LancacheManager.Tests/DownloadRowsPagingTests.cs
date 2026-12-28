@@ -150,7 +150,7 @@ public class DownloadRowsPagingTests
             await seed.SaveChangesAsync();
         }
 
-        return new DownloadRowsController(new AppDbContext(options), stateService ?? DispatchProxy.Create<IStateService, NothingHiddenState>())
+        return new DownloadRowsController(new AppDbContext(options), stateService ?? DispatchProxy.Create<IStateService, RetroStateProxy>())
         {
             ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
         };
@@ -178,21 +178,4 @@ public class DownloadRowsPagingTests
         CacheMissBytes = 0,
         IsActive = false
     };
-
-    /// <summary>
-    /// The two stored settings this route reads: no client is hidden, and evicted rows are shown,
-    /// so every seeded row is visible and the page boundary is the only thing under test.
-    /// </summary>
-    public class NothingHiddenState : DispatchProxy
-    {
-        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
-            => targetMethod!.Name switch
-            {
-                nameof(IStateService.GetHiddenClientIps) => new List<string>(),
-                nameof(IStateService.GetEvictedDataMode) => "show",
-                nameof(IStateService.GetHiddenPrefillRules) => new List<ClientExclusionRule>(),
-                nameof(IStateService.GetPrefillRules) => new List<ClientExclusionRule>(),
-                _ => null
-            };
-    }
 }

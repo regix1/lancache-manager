@@ -13,7 +13,7 @@ public sealed class SteamKit2ServiceWaitCancelTests
         var source = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var cancel = new CancellationTokenSource();
 
-        Task waitTask = (Task)SteamSessionPolicyTests.Invoke(
+        Task waitTask = (Task)DepotImportTests.Invoke(
             harness.Service, "WaitWithTimeoutAsync", source, TimeSpan.FromSeconds(30), cancel.Token, "Steam connect")!;
         await cancel.CancelAsync();
 
@@ -32,7 +32,7 @@ public sealed class SteamKit2ServiceWaitCancelTests
         var source = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var cancel = new CancellationTokenSource();
 
-        Task waitTask = (Task)SteamSessionPolicyTests.Invoke(
+        Task waitTask = (Task)DepotImportTests.Invoke(
             harness.Service, "WaitWithTimeoutAsync", source, TimeSpan.FromMilliseconds(50), cancel.Token, "Steam connect")!;
 
         await Assert.ThrowsAsync<TimeoutException>(() => waitTask);

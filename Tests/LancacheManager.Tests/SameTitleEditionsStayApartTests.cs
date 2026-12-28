@@ -185,13 +185,7 @@ public sealed class SameTitleEditionsStayApartTests
             await seed.SaveChangesAsync();
         }
 
-        var stateService = CreateProxy<IStateService>((method, _) => method.Name switch
-        {
-            nameof(IStateService.GetHiddenClientIps) => new List<string>(),
-            nameof(IStateService.GetEvictedDataMode) => "show",
-            nameof(IStateService.GetHiddenPrefillRules) => new List<ClientExclusionRule>(),
-            _ => DefaultReturn(method.ReturnType)
-        });
+        IStateService stateService = DispatchProxy.Create<IStateService, RetroStateProxy>();
 
         var controller = new DownloadsController(
             new AppDbContext(options),

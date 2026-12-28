@@ -10,8 +10,6 @@ using LancacheManager.Infrastructure.Data;
 using LancacheManager.Infrastructure.Services;
 using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Models;
-using LancacheManager.Security;
-using Microsoft.AspNetCore.DataProtection;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -271,7 +269,7 @@ public sealed class CacheRepairNativeTests
                 Assert.True(receipt.RootElement.GetProperty("hadCacheFiles").GetBoolean());
             }
 
-            var state = CreateState(root, configuration, pathResolver);
+            StateService state = StateTestMethods.CreateStateService(root);
             state.SetSetupCompleted(true);
             state.SaveOperationRepairs(
             [
@@ -419,7 +417,7 @@ public sealed class CacheRepairNativeTests
             firstHost.Dispose();
             firstHost = null;
 
-            var secondState = CreateState(root, configuration, pathResolver);
+            StateService secondState = StateTestMethods.CreateStateService(root);
             secondState.SetSetupCompleted(true);
             var secondNotifications = DispatchProxy.Create<ISignalRNotificationService, NotificationSink>();
             var secondSink = (NotificationSink)(object)secondNotifications;
@@ -473,31 +471,6 @@ public sealed class CacheRepairNativeTests
                 Directory.Delete(root, recursive: true);
             }
         }
-    }
-
-    private static StateService CreateState(
-        string root,
-        IConfiguration configuration,
-        IPathResolver pathResolver)
-    {
-        var protection = DataProtectionProvider.Create(new DirectoryInfo(Path.Combine(root, "dp-keys")));
-        var apiKeys = new ApiKeyService(
-            NullLogger<ApiKeyService>.Instance,
-            configuration,
-            pathResolver);
-        var encryption = new SecureStateEncryptionService(
-            protection,
-            apiKeys,
-            NullLogger<SecureStateEncryptionService>.Instance);
-        var steam = new SteamAuthStorageService(
-            NullLogger<SteamAuthStorageService>.Instance,
-            pathResolver,
-            encryption);
-        return new StateService(
-            NullLogger<StateService>.Instance,
-            pathResolver,
-            encryption,
-            steam);
     }
 
     private static IHost CreateHost(

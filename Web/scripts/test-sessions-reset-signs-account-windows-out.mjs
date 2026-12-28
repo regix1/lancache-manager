@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import React from 'react';
-import { signedInAnswer } from './auth-provider-window.mjs';
+import { signedInAnswer, signedOutAnswer } from './auth-provider-window.mjs';
 import { hookStore, quietConsole, turn } from './component-hooks.mjs';
 import { inert as stub, withStubs } from './component-tree.mjs';
 import { bareAnswer, loadAuthService } from './sign-out-auth-service.mjs';
@@ -29,15 +29,6 @@ import { make } from './transpile-module.mjs';
 const AUTH_CONTEXT = 'src/contexts/AuthContext.tsx';
 const AUTH_STATE_CHANGED = 'auth-state-changed';
 const AUTH_SESSION_UPDATED = 'auth-session-updated';
-
-/** What the server answers a status read once the reset has deleted the window's session. */
-const signedOutAnswer = {
-  ...signedInAnswer('deleted-session', true),
-  isAuthenticated: false,
-  sessionType: null,
-  sessionId: null,
-  accountId: null
-};
 
 /**
  * One window signed in as `sessionType` on an install with sign-in on.

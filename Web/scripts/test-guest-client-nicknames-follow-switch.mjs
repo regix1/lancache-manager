@@ -108,9 +108,20 @@ test(
         assert.equal(state.held.length, 1, 'turning the switch on sent a nickname read');
         // The read answers with the nicknames the server held when it arrived.
         state.nicknames = false;
+        // Turning the switch off aborts the held read, so wait for either its failure or a response.
+        const settledRead = Promise.race([
+          page.waitForResponse(
+            (response) => new URL(response.url()).pathname === '/api/client-groups'
+          ),
+          page.waitForEvent(
+            'requestfailed',
+            (request) => new URL(request.url()).pathname === '/api/client-groups'
+          )
+        ]);
         hub.send('DefaultGuestPreferencesChanged', switchPush(false));
         await new Promise((resolve) => setTimeout(resolve, 300));
         state.releaseGroups();
+        await settledRead;
         await new Promise((resolve) => setTimeout(resolve, 1500));
         assert.ok(await shows(page, DESK, 'hidden'), 'the late answer shows no nickname');
         assert.ok(await shows(page, DESK_IP, 'visible'), 'the row names its client by address');

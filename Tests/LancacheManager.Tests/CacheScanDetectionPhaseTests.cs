@@ -5918,7 +5918,7 @@ public sealed partial class CacheScanDetectionPhaseTests
     /// The real eviction scan launcher with only the child's ending supplied: its exit code, the
     /// stdout line the reader kept and its stderr.
     /// </summary>
-    private sealed class EndingEvictionRust : RustProcessHelper
+    internal sealed class EndingEvictionRust : RustProcessHelper
     {
         private readonly ProcessExecutionResult _ending;
 

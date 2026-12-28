@@ -18,7 +18,9 @@ import {
   liftConstArrow,
   liftHookCallback,
   moduleUrl,
-  parseSource
+  parseSource,
+  tWithValues,
+  withTarget
 } from './transpile-module.mjs';
 import { changeFailure, failedAttempt, failedWith, shownText, slot } from './failure-attempt.mjs';
 import { english, openForm } from './lifted-handlers.mjs';
@@ -2037,9 +2039,6 @@ test('scheduled prefill schedule: after a timed-out create, the next Save update
 
 test('non-dialog schedule timing timeouts report common.errors.changeNoAnswer', async () => {
   const timeout = new DOMException('timed out', 'TimeoutError');
-  const tWithValues = (key, values) => (values ? `${key} ${JSON.stringify(values)}` : key);
-  const withTarget = (title, target) =>
-    tWithValues('common.notifications.runNameWithTarget', { title, target });
   const intervalNotices = [];
   const flushTurns = async () => {
     for (let i = 0; i < 6; i += 1) await Promise.resolve();

@@ -7,6 +7,7 @@ import {
   openUsers,
   pickRow,
   sharpCornersRow,
+  waitFor,
   watchPick,
   withGuest
 } from './tab-page.mjs';
@@ -99,7 +100,10 @@ test(
         reads.mode = 'late';
         await page.evaluate(watchPick);
         await listRow(page, GUEST).click();
-        await page.waitForTimeout(1100);
+        await waitFor(
+          () => page.evaluate(() => globalThis.pickWatch.finished),
+          `the samples after ${GUEST} did not finish`
+        );
         const watch = await page.evaluate(() => globalThis.pickWatch);
         assert.ok(
           watch.loadingFrames > 0,

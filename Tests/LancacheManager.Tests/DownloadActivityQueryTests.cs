@@ -166,28 +166,10 @@ public sealed class DownloadActivityQueryTests
             .UseInMemoryDatabase($"activity-query-{suffix}-{Guid.NewGuid():N}")
             .Options;
 
-    private static IStateService State()
-    {
-        var state = DispatchProxy.Create<IStateService, StateProxy>();
-        return state;
-    }
+    private static IStateService State() => DispatchProxy.Create<IStateService, RetroStateProxy>();
 
     private static void SetField(object target, string name, object value) =>
         target.GetType()
             .GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!
             .SetValue(target, value);
-
-    private class StateProxy : DispatchProxy
-    {
-        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args) =>
-            targetMethod?.Name switch
-            {
-                nameof(IStateService.GetHiddenClientIps) => new List<string>(),
-                nameof(IStateService.GetStatsExcludedOnlyClientIps) => new List<string>(),
-                nameof(IStateService.GetHiddenPrefillRules) => new List<ClientExclusionRule>(),
-                nameof(IStateService.GetPrefillRules) => new List<ClientExclusionRule>(),
-                _ when targetMethod?.ReturnType == typeof(string) => "show",
-                _ => throw new NotSupportedException(targetMethod?.Name)
-            };
-    }
 }

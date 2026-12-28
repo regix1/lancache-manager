@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { setTimeout as sleep } from 'node:timers/promises';
-import test from 'node:test';
+import test, { mock } from 'node:test';
 import ts from 'typescript';
 import { transpile } from './transpile-module.mjs';
 
@@ -108,39 +107,49 @@ const { useTimeoutCallback } = loadHook('../src/hooks/useTimeoutCallback.ts', {
   react: reactRefCallbackEffect
 });
 
-test('useTimeoutCallback: a second schedule cancels the first, so only the second delay counts', async () => {
-  const schedule = useTimeoutCallback(60);
-  let firings = 0;
-  schedule(() => firings++);
-  await sleep(30); // well inside the 60ms window
-  schedule(() => firings++); // reschedule - must cancel the pending one above
-  await sleep(45); // 75ms since the FIRST call, but only 45ms since the second: not due yet
-  assert.equal(firings, 0, 'the first schedule should have been canceled, not fired early');
-  await sleep(30); // now 75ms since the second call, past its 60ms delay
-  assert.equal(firings, 1, 'exactly the second schedule should fire, exactly once');
+test('useTimeoutCallback: a second schedule cancels the first, so only the second delay counts', () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const schedule = useTimeoutCallback(60);
+    let firings = 0;
+    schedule(() => firings++);
+    mock.timers.tick(30); // well inside the 60ms window
+    schedule(() => firings++); // reschedule - must cancel the pending one above
+    mock.timers.tick(45); // 75ms since the FIRST call, but only 45ms since the second: not due yet
+    assert.equal(firings, 0, 'the first schedule should have been canceled, not fired early');
+    mock.timers.tick(30); // now 75ms since the second call, past its 60ms delay
+    assert.equal(firings, 1, 'exactly the second schedule should fire, exactly once');
+  } finally {
+    mock.timers.reset();
+  }
 });
 
-test('useCopyFeedback: copying twice inside the window keeps the confirmation for a fresh window after the second copy', async () => {
-  const { useState, box } = fakeUseState(false);
-  const { useCopyFeedback } = loadHook('../src/hooks/useCopyFeedback.ts', {
-    react: { useState, useCallback: reactRefCallbackEffect.useCallback },
-    './useTimeoutCallback': { useTimeoutCallback }
-  });
+test('useCopyFeedback: copying twice inside the window keeps the confirmation for a fresh window after the second copy', () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const { useState, box } = fakeUseState(false);
+    const { useCopyFeedback } = loadHook('../src/hooks/useCopyFeedback.ts', {
+      react: { useState, useCallback: reactRefCallbackEffect.useCallback },
+      './useTimeoutCallback': { useTimeoutCallback }
+    });
 
-  const [, markCopied] = useCopyFeedback(false, 60);
+    const [, markCopied] = useCopyFeedback(false, 60);
 
-  markCopied(true);
-  await sleep(30); // less than 60ms since the first copy
-  assert.equal(box.current, true, 'the first copy should still be showing');
+    markCopied(true);
+    mock.timers.tick(30); // less than 60ms since the first copy
+    assert.equal(box.current, true, 'the first copy should still be showing');
 
-  markCopied(true); // a second click inside the window - the confirmation must not cut short
-  await sleep(45); // 75ms since the FIRST click, only 45ms since the second
-  assert.equal(
-    box.current,
-    true,
-    'the second click reschedules the clear - it must not have been cut off by the first timer'
-  );
+    markCopied(true); // a second click inside the window - the confirmation must not cut short
+    mock.timers.tick(45); // 75ms since the FIRST click, only 45ms since the second
+    assert.equal(
+      box.current,
+      true,
+      'the second click reschedules the clear - it must not have been cut off by the first timer'
+    );
 
-  await sleep(30); // now past 60ms since the second click
-  assert.equal(box.current, false, 'the confirmation clears a full window after the LAST click');
+    mock.timers.tick(30); // now past 60ms since the second click
+    assert.equal(box.current, false, 'the confirmation clears a full window after the LAST click');
+  } finally {
+    mock.timers.reset();
+  }
 });

@@ -2,7 +2,14 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { openDemo } from './downloads-demo.mjs';
 import { dashboardServiceIcons } from './service-icons.mjs';
-import { measureTaps, openTooltip, POPUP, showCardTab, touchBrowser } from './tab-page.mjs';
+import {
+  measureTaps,
+  openTooltip,
+  POPUP,
+  showCardTab,
+  touchBrowser,
+  waitFor
+} from './tab-page.mjs';
 import { settle, translator, withBrowser } from './transpile-module.mjs';
 
 // The Dashboard Downloads card of the built app (run `npm run build` first), filled by the app's
@@ -26,9 +33,8 @@ const LIVE_ROWS = `${ROWS}:not(.rdl-row-clickable)`;
 const HIT_BAR = '.rdl-row-hit .hit-bar';
 // The smallest tap a phone control takes (design floor, C549).
 const TAP_FLOOR_PX = 44;
-// How long a menu's entrance takes, how long a clicked tooltip takes to show, and how long a
-// tapped tooltip must still be on screen after the tap.
-const OPEN_WAIT_MS = 400;
+// How long a clicked tooltip takes to show, and how long a tapped tooltip must still be on screen
+// after the tap.
 const TOOLTIP_WAIT_MS = 800;
 const TOOLTIP_STAYS_MS = 500;
 
@@ -66,14 +72,19 @@ test(
           'dashboard.downloadsPanel.clientLabel'
         ]) {
           await page.locator(CARD_GEAR).first().click();
-          await page.waitForTimeout(OPEN_WAIT_MS);
+          await page.locator(POPUP).and(page.locator(':not([data-closing])')).first().waitFor();
+          const chips = page.locator(`${CARD} .rdl-filter-chips .ip-chip`);
+          const chipsBefore = await chips.count();
           await page
             .locator(POPUP)
             .getByRole('group', { name: t(key), exact: true })
             .getByRole('button', { pressed: false })
             .first()
             .click();
-          await page.waitForTimeout(OPEN_WAIT_MS);
+          await waitFor(
+            async () => (await chips.count()) > chipsBefore,
+            `picking ${key} never drew its chip`
+          );
           await page.evaluate(settle);
         }
         const clears = await measureTaps(page.locator(`${CARD} .rdl-filter-chips .ip-chip button`));
@@ -109,6 +120,15 @@ test(
           assert.ok(points, 'the card drew no finished row with a hit bar');
           await page.evaluate(settle);
           await page.touchscreen.tap(points[spot].x, points[spot].y);
+          if (spot === 'figure') {
+            await page.locator(CARD).waitFor({ state: 'detached' });
+          } else {
+            await page
+              .locator('.tooltip-edge, .tooltip-overlay')
+              .locator('visible=true')
+              .first()
+              .waitFor();
+          }
           await page.waitForTimeout(TOOLTIP_STAYS_MS);
           const cardStays = await page.locator(CARD).isVisible();
           if (spot === 'figure') {
@@ -155,6 +175,11 @@ test(
           assert.ok((await cell.count()) > 0, `the ${t(tab)} tab drew no running row`);
           await cell.first().scrollIntoViewIfNeeded();
           await cell.first().click();
+          await page
+            .locator('.tooltip-edge, .tooltip-overlay')
+            .locator('visible=true')
+            .first()
+            .waitFor();
           await page.waitForTimeout(TOOLTIP_WAIT_MS);
           await page.evaluate(settle);
           if (!(await page.locator(CARD).isVisible())) {

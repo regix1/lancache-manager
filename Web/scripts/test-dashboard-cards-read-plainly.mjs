@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { openDemo } from './downloads-demo.mjs';
 import { brightnessAt } from './hover-look.mjs';
-import { POPUP, showTab } from './tab-page.mjs';
+import { POPUP, showTab, waitFor } from './tab-page.mjs';
 import { settle, translator, withBrowser } from './transpile-module.mjs';
 
 // The Dashboard's Service Analytics and Downloads cards in the built app (run `npm run build`
@@ -372,7 +372,12 @@ test(
         assert.ok(count > 0, `${width}: the Downloads card has a filter control`);
         const nested = [];
         for (let index = 0; index < count; index += 1) {
-          await triggers.nth(index).click();
+          const trigger = triggers.nth(index);
+          await trigger.click();
+          await waitFor(
+            async () => (await trigger.getAttribute('aria-expanded')) === 'true',
+            `${width}: filter control ${index} never opened`
+          );
           await page.waitForTimeout(400);
           nested.push(
             ...(await page.evaluate((selector) => {

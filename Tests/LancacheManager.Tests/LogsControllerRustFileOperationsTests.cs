@@ -11,8 +11,6 @@ using LancacheManager.Infrastructure.Services;
 using LancacheManager.Infrastructure.Utilities;
 using LancacheManager.Middleware;
 using LancacheManager.Models;
-using LancacheManager.Security;
-using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Configuration;
@@ -2658,7 +2656,7 @@ public sealed class LogsControllerRustFileOperationsTests
 
             State = _keepRoot
                 ? StateTestMethods.CreateStateService(_root)
-                : CreateStateService(_root, configuration, pathResolver);
+                : CreateStateService(_root);
             Datasources = ResolveDatasources(configuration, pathResolver, State);
             RustHelper = new FakeRustProcessHelper(pathResolver, rustLogger);
 
@@ -2803,32 +2801,17 @@ public sealed class LogsControllerRustFileOperationsTests
             return services.GetRequiredService<DatasourceService>();
         }
 
-        private static WriteFailingStateService CreateStateService(
-            string root,
-            IConfiguration configuration,
-            IPathResolver pathResolver)
+        private static WriteFailingStateService CreateStateService(string root)
         {
-            var dataProtection = DataProtectionProvider.Create(
-                new DirectoryInfo(Path.Combine(root, "dp-keys")));
-            var apiKeyService = new ApiKeyService(
-                NullLogger<ApiKeyService>.Instance,
-                configuration,
-                pathResolver);
-            var encryption = new SecureStateEncryptionService(
-                dataProtection,
-                apiKeyService,
-                NullLogger<SecureStateEncryptionService>.Instance);
-            var steamAuthStorage = new SteamAuthStorageService(
-                NullLogger<SteamAuthStorageService>.Instance,
-                pathResolver,
-                encryption);
-            var state = new WriteFailingStateService(
+            (IPathResolver pathResolver, SecureStateEncryptionService encryption, SteamAuthStorageService steamAuthStorage) =
+                OperationRepairTests.StateParts(root);
+            WriteFailingStateService state = new(
                 NullLogger<StateService>.Instance,
                 pathResolver,
                 encryption,
                 steamAuthStorage);
 
-            var cachedState = typeof(StateService).GetField(
+            FieldInfo cachedState = typeof(StateService).GetField(
                 "_cachedState",
                 BindingFlags.Instance | BindingFlags.NonPublic)!;
             cachedState.SetValue(state, new AppState { SetupCompleted = true });

@@ -8,7 +8,7 @@ import {
   idleSpeeds,
   openEmptyDashboard
 } from './live-refetch-harness.mjs';
-import { openTab, resize, showCardTab } from './tab-page.mjs';
+import { openTab, resize, showCardTab, tenths } from './tab-page.mjs';
 import { server, settle, withBrowser } from './transpile-module.mjs';
 
 // The Dashboard with no downloads to show, in the built app (run `npm run build` first) with every
@@ -68,8 +68,6 @@ const emptyWell = ({ card, empty }) => {
     space: Math.min(contentBottom, ...below) - wellBox.bottom
   };
 };
-
-const tenths = (value) => Math.round(value * 10) / 10;
 
 /**
  * What is wrong with the Downloads card's empty state `read` against the model `model`: open space

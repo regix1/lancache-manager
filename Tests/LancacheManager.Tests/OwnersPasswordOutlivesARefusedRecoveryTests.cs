@@ -1,13 +1,11 @@
 using System.Data.Common;
 using LancacheManager.Controllers;
-using LancacheManager.Infrastructure.Data;
 using LancacheManager.Middleware;
 using LancacheManager.Models;
 using LancacheManager.Security;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace LancacheManager.Tests;
@@ -48,7 +46,8 @@ public sealed class OwnersPasswordOutlivesARefusedRecoveryTests
         {
             recovering = RecoverAsync(scene, owner, stops);
             await accountRead.Task.WaitAsync(TimeSpan.FromSeconds(30));
-            await SetPasswordAsync(scene, owner);
+            await SignInRaceTests.StoreMemberHashAsync(
+                scene.Database.Factory, owner.Id, new PasswordHasher<UserAccount>().HashPassword(owner, OwnersNew));
         }
         finally
         {
@@ -70,7 +69,8 @@ public sealed class OwnersPasswordOutlivesARefusedRecoveryTests
         {
             if (ownersSession is not null || !command.CommandText.Contains("INSERT INTO \"UserSessions\"", StringComparison.Ordinal))
                 return;
-            await SetPasswordAsync(scene, owner);
+            await SignInRaceTests.StoreMemberHashAsync(
+                scene.Database.Factory, owner.Id, new PasswordHasher<UserAccount>().HashPassword(owner, OwnersNew));
             ownersSession = (await scene.Sessions.CreateAccountSessionAsync(new DefaultHttpContext(), owner)).RawToken;
             scene.ApiKey.RegenerateApiKey();
         }
@@ -96,14 +96,6 @@ public sealed class OwnersPasswordOutlivesARefusedRecoveryTests
             ActivatorUtilities.CreateInstance<SessionService>(scene.App, contexts),
             scene.App.GetRequiredService<AccountLockout>());
         return (answer.Result as ObjectResult)?.StatusCode;
-    }
-
-    private static async Task SetPasswordAsync(SignInModeScene scene, UserAccount owner)
-    {
-        string hash = new PasswordHasher<UserAccount>().HashPassword(owner, OwnersNew);
-        await using AppDbContext context = await scene.Database.Factory.CreateDbContextAsync();
-        await context.UserAccounts.Where(account => account.Id == owner.Id)
-            .ExecuteUpdateAsync(update => update.SetProperty(account => account.PasswordHash, hash));
     }
 
     private static async Task AssertOwnersPasswordOpensAsync(SignInModeScene scene)

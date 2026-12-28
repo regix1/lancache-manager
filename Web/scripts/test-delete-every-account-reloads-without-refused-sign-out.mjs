@@ -2,12 +2,13 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   mountAuthWindow,
+  ownerAnswer,
   signOutNotice,
-  signedInAnswer,
+  signedOutAnswer,
   unmountAuthWindow
 } from './auth-provider-window.mjs';
 import { turn, turns } from './component-hooks.mjs';
-import { elementsIn, inert as stub } from './component-tree.mjs';
+import { elementsIn, ofType, inert as stub } from './component-tree.mjs';
 import { mountSignInPane } from './sign-in-pane.mjs';
 import { translator } from './transpile-module.mjs';
 
@@ -30,16 +31,6 @@ const WIPE_URL = '/api/accounts/wipe';
 const LOGOUT_URL = '/api/auth/logout';
 
 const ConfirmationModal = stub('ConfirmationModal');
-const Alert = stub('Alert');
-
-const ownerStatus = () => ({ ...signedInAnswer('owner-session', true), isMainAdmin: true });
-const signedOutStatus = () => ({
-  ...signedInAnswer('owner-session', true),
-  isAuthenticated: false,
-  sessionType: null,
-  sessionId: null,
-  accountId: null
-});
 
 /**
  * The shipped pane, reading the provider through `auth`.
@@ -51,7 +42,6 @@ const signedOutStatus = () => ({
 const mountPane = (auth) => {
   const { drawOnce, unmount } = mountSignInPane(auth, {
     ConfirmationModal,
-    Alert,
     useTranslation: () => ({ t: translator('en') }),
     ApiService: {
       getJsonFetchOptions: (_body, init) => init,
@@ -73,17 +63,9 @@ const mountPane = (auth) => {
   return { wipeDialog, unmount };
 };
 
-const alertTexts = (dialog) =>
-  elementsIn(dialog.children)
-    .filter((element) => element.type === Alert)
-    .map((element) => element.props.children);
-
 test('deleting every account with authentication on reloads the page without a refused sign-out toast', async () => {
   try {
-    const tab = await mountAuthWindow(
-      { ...signedInAnswer('owner-session', true), isMainAdmin: true },
-      400
-    );
+    const tab = await mountAuthWindow(ownerAnswer, 400);
     assert.equal(tab.auth().authMode, 'authenticated', 'the window does not start signed in');
 
     const requests = [];
@@ -131,7 +113,7 @@ for (const ending of ['UserSessionRevoked', '401 signed-out status']) {
   test(`wipe keeps the signed-in view and shows kept sessions and failed services when ${ending} arrives before the answer`, async () => {
     let pane = null;
     try {
-      const tab = await mountAuthWindow(ownerStatus(), 400);
+      const tab = await mountAuthWindow(ownerAnswer, 400);
       let resolveWipe = null;
       const windowFetch = globalThis.fetch;
       globalThis.fetch = (url, init) => {
@@ -160,12 +142,12 @@ for (const ending of ['UserSessionRevoked', '401 signed-out status']) {
         });
         await turns(6);
       } else {
-        while (tab.statusReads.length > 0) tab.statusReads.shift()(ownerStatus());
+        while (tab.statusReads.length > 0) tab.statusReads.shift()(ownerAnswer);
         await turns(4);
         globalThis.window.dispatchEvent(new globalThis.Event('auth-state-changed'));
         await turn();
         assert.ok(tab.statusReads.length > 0, '401 did not trigger a status read');
-        while (tab.statusReads.length > 0) tab.statusReads.shift()(signedOutStatus());
+        while (tab.statusReads.length > 0) tab.statusReads.shift()(signedOutAnswer);
         await turns(6);
       }
 
@@ -197,7 +179,7 @@ for (const ending of ['UserSessionRevoked', '401 signed-out status']) {
       const dialog = pane.wipeDialog();
       assert.equal(dialog.confirmDisabled, true, 'confirm stayed enabled after kept items');
       assert.equal(reloads, 0, 'the page reloaded over the kept-items alerts');
-      const alerts = alertTexts(dialog);
+      const alerts = ofType(dialog.children, 'Alert').map((element) => element.props.children);
       assert.equal(alerts.length, 2, `expected two alerts, got ${JSON.stringify(alerts)}`);
       assert.equal(alerts[0], translator('en')('management.auth.wipe.sessionsKept'));
       assert.ok(
@@ -218,7 +200,7 @@ for (const ending of ['UserSessionRevoked', '401 signed-out status']) {
 test('a failed wipe releases the hold and reads status again', async () => {
   let pane = null;
   try {
-    const tab = await mountAuthWindow(ownerStatus(), 400);
+    const tab = await mountAuthWindow(ownerAnswer, 400);
     const windowFetch = globalThis.fetch;
     globalThis.fetch = async (url, init) => {
       if (url.endsWith(WIPE_URL)) {
@@ -236,7 +218,7 @@ test('a failed wipe releases the hold and reads status again', async () => {
     await pane.wipeDialog().onConfirm();
     await turn();
     assert.ok(tab.statusReads.length > 0, 'a failed wipe did not read status again');
-    while (tab.statusReads.length > 0) tab.statusReads.shift()(signedOutStatus());
+    while (tab.statusReads.length > 0) tab.statusReads.shift()(signedOutAnswer);
     await turns(6);
 
     assert.equal(
