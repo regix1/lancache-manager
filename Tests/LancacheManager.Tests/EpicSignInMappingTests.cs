@@ -12,6 +12,7 @@ using LancacheManager.Middleware;
 using LancacheManager.Models;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -993,7 +994,10 @@ public sealed class EpicSignInMappingTests
             _http = new HttpClient(Handler) { Timeout = httpTimeout ?? TimeSpan.FromMinutes(5) };
             Tracker = new UnifiedOperationTracker(
                 new ProcessManager(NullLogger<ProcessManager>.Instance), NullLogger<UnifiedOperationTracker>.Instance);
-            _services = new ServiceCollection().AddSingleton<IOperationConflictChecker>(OperationConflictTestServices.Create(Tracker, NullLogger<OperationConflictChecker>.Instance)).BuildServiceProvider();
+            _services = new ServiceCollection()
+                .AddSingleton<IOperationConflictChecker>(OperationConflictTestServices.Create(Tracker, NullLogger<OperationConflictChecker>.Instance))
+                .AddSingleton<IHostApplicationLifetime>(new OperationRepairTests.HostLifetime())
+                .BuildServiceProvider();
             Databases = new TestDbContextFactory(new DbContextOptionsBuilder<AppDbContext>()
                 .UseInMemoryDatabase($"epic_sign_in_mapping_{Guid.NewGuid():N}").Options);
             Service = Create(state?.Invoke(this) ?? DispatchProxy.Create<IStateService, NullReturningProxy>());

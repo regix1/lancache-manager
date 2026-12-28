@@ -11,6 +11,7 @@ using LancacheManager.Security;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace LancacheManager.Tests;
@@ -259,7 +260,9 @@ public sealed class EpicIntegrationOwnershipTests
         private readonly AuthCredentialFormatTests.TempDirPathResolver _paths;
         private readonly SecureStateEncryptionService _encryption;
         private readonly HttpClient _http;
-        private readonly ServiceProvider _services = new ServiceCollection().BuildServiceProvider();
+        private readonly ServiceProvider _services = new ServiceCollection()
+            .AddSingleton<IHostApplicationLifetime>(new OperationRepairTests.HostLifetime())
+            .BuildServiceProvider();
         public IntegrationCaller Owner { get; } = new(Guid.NewGuid(), Guid.NewGuid(), true);
         public IntegrationCaller Other { get; } = new(Guid.NewGuid(), Guid.NewGuid(), true, true);
         public Handler Handler { get; } = new();

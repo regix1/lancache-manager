@@ -15,6 +15,7 @@ using Microsoft.AspNetCore.DataProtection;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace LancacheManager.Tests;
@@ -63,7 +64,9 @@ public sealed class RefusedLoginInRefusedFolderTests
             RecordingNotificationProxy recorder = (RecordingNotificationProxy)(object)notifications;
             TestDbContextFactory databases = new(new DbContextOptionsBuilder<AppDbContext>()
                 .UseInMemoryDatabase($"epic_refused_delete_{Guid.NewGuid():N}").Options);
-            using ServiceProvider services = new ServiceCollection().BuildServiceProvider();
+            using ServiceProvider services = new ServiceCollection()
+                .AddSingleton<IHostApplicationLifetime>(new OperationRepairTests.HostLifetime())
+                .BuildServiceProvider();
             using EpicMappingService service = new(
                 NullLogger<EpicMappingService>.Instance,
                 new EpicApiDirectClient(http, NullLogger<EpicApiDirectClient>.Instance),

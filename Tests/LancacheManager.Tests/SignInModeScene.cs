@@ -17,6 +17,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
@@ -342,7 +343,9 @@ internal sealed class SignedOutProcesses : IDisposable
 {
     private readonly IntegrationFixture _logins = new();
     // Its scopes resolve no prefill daemon, so the Steam sign-out ends no prefill session.
-    private readonly ServiceProvider _services = new ServiceCollection().BuildServiceProvider();
+    private readonly ServiceProvider _services = new ServiceCollection()
+        .AddSingleton<IHostApplicationLifetime>(new OperationRepairTests.HostLifetime())
+        .BuildServiceProvider();
     private readonly HttpClient _http;
     private readonly ISignalRNotificationService _notifications;
     private readonly IDbContextFactory<AppDbContext> _database;

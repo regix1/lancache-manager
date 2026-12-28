@@ -401,6 +401,7 @@ public sealed class KeyedFailureStageKeyTests
 
         var services = new ServiceCollection();
         services.AddSingleton<IOperationConflictChecker>(checker);
+        services.AddSingleton<IHostApplicationLifetime>(new OperationRepairTests.HostLifetime());
         await using ServiceProvider container = services.BuildServiceProvider();
 
         var databases = new TestDbContextFactory(new DbContextOptionsBuilder<AppDbContext>()
