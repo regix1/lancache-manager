@@ -2149,8 +2149,7 @@ public abstract partial class PrefillDaemonServiceBase
         {
             // A container recreated while Steam is unreachable or refuses the saved log-on (after a reboot, an error
             // or an image update during a retry) keeps trying its saved login on the same waits as a dropped sign-in.
-            LastHeadlessSelfAuthAttempt = InvokeSafeAsync(
-                () => SignInWithSavedLoginAsync(session), nameof(AttemptHeadlessPersistentSelfAuthAsync));
+            SignInWithSavedLoginInBackground(session);
         }
 
         return session;

@@ -688,15 +688,16 @@ public class UnifiedOperationTracker : IUnifiedOperationTracker
         return _operations.TryGetValue(operationId, out var operation) ? operation : null;
     }
 
-    public OperationStatus? GetReapedStatus(Guid operationId)
-        => _reapedStatuses.TryGetValue(operationId, out (OperationStatus Status, SessionAudience? Audience, DateTime ReapedAtUtc) reaped) && DateTime.UtcNow - reaped.ReapedAtUtc <= _reapedStatusRetention
-            ? reaped.Status
-            : null;
+    public OperationStatus? GetReapedStatus(Guid operationId) => FindReaped(operationId)?.Status;
 
-    public SessionAudience? GetReapedAudience(Guid operationId)
-        => _reapedStatuses.TryGetValue(operationId, out (OperationStatus Status, SessionAudience? Audience, DateTime ReapedAtUtc) reaped) && DateTime.UtcNow - reaped.ReapedAtUtc <= _reapedStatusRetention
-            ? reaped.Audience
-            : null;
+    public SessionAudience? GetReapedAudience(Guid operationId) => FindReaped(operationId)?.Audience;
+
+    /// <summary>The kept entry of an ended run, or null when there is none or its time is over.</summary>
+    private (OperationStatus Status, SessionAudience? Audience, DateTime ReapedAtUtc)? FindReaped(Guid operationId)
+        => _reapedStatuses.TryGetValue(operationId, out (OperationStatus Status, SessionAudience? Audience, DateTime ReapedAtUtc) reaped)
+            && DateTime.UtcNow - reaped.ReapedAtUtc <= _reapedStatusRetention
+                ? reaped
+                : null;
 
     public IEnumerable<OperationInfo> GetActiveOperations(OperationType? filterType = null)
     {

@@ -1,13 +1,11 @@
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
-using LancacheManager.Infrastructure.Data;
 using LancacheManager.Infrastructure.Services;
 using LancacheManager.Middleware;
 using LancacheManager.Models;
 using LancacheManager.Security;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.EntityFrameworkCore;
 
 namespace LancacheManager.Controllers;
 
@@ -315,9 +313,8 @@ public class OperationsController : ControllerBase
             return (caller, default);
         }
 
-        IDbContextFactory<AppDbContext> dbContexts = HttpContext.RequestServices.GetRequiredService<IDbContextFactory<AppDbContext>>();
-        await using AppDbContext context = await dbContexts.CreateDbContextAsync(cancellationToken);
-        return (caller, await MainAdminVisibility.VisibleAccountsAsync(context, HttpContext.GetUserSession(), cancellationToken));
+        SessionService sessions = HttpContext.RequestServices.GetRequiredService<SessionService>();
+        return (caller, await sessions.VisibleAccountsAsync(HttpContext.GetUserSession(), cancellationToken));
     }
 
     private async Task<bool> HiddenFromCallerAsync(Guid id) =>

@@ -258,9 +258,7 @@ public abstract partial class PrefillDaemonServiceBase
                         // read comes from a restarted daemon or the prompt's own time has passed.
                         else if (previousAuthState != DaemonAuthState.NotAuthenticated
                             || signOutCount is null
-                            || (status.DaemonInstanceId is { } readInstance
-                                && session.Capabilities?.DaemonInstanceId is { } knownInstance
-                                && readInstance != knownInstance))
+                            || differentInstance)
                         {
                             ClearPendingLoginChallenge(session);
                         }
@@ -1104,6 +1102,11 @@ public abstract partial class PrefillDaemonServiceBase
         }
     }
 
+    /// <summary>Starts a sign-in with the saved login that nobody waits for; <see cref="LastHeadlessSelfAuthAttempt"/> holds it.</summary>
+    private void SignInWithSavedLoginInBackground(DaemonSession session)
+        => LastHeadlessSelfAuthAttempt = InvokeSafeAsync(
+            () => SignInWithSavedLoginAsync(session), nameof(AttemptHeadlessPersistentSelfAuthAsync));
+
     /// <summary>
     /// Brings the session's runs in line with a status the daemon answered: ends runs of an old daemon instance, adopts
     /// operations it runs that no run here knows, tells it to stop runs already ended here, and reads every other run,
@@ -1147,8 +1150,7 @@ public abstract partial class PrefillDaemonServiceBase
                 }
                 if (startSavedSignIn)
                 {
-                    LastHeadlessSelfAuthAttempt = InvokeSafeAsync(
-                        () => SignInWithSavedLoginAsync(session), nameof(AttemptHeadlessPersistentSelfAuthAsync));
+                    SignInWithSavedLoginInBackground(session);
                 }
                 var nonConcurrentNowUtc = CacheStatusClock.GetUtcNow().UtcDateTime;
                 if (RefreshStalled(session, nonConcurrentNowUtc))
@@ -1174,8 +1176,7 @@ public abstract partial class PrefillDaemonServiceBase
             }
             if (startConcurrentSavedSignIn)
             {
-                LastHeadlessSelfAuthAttempt = InvokeSafeAsync(
-                    () => SignInWithSavedLoginAsync(session), nameof(AttemptHeadlessPersistentSelfAuthAsync));
+                SignInWithSavedLoginInBackground(session);
             }
             var inventory = status.ActiveOperations!.Concat(status.RecentOperations!).ToArray();
             foreach (var snapshot in inventory)
