@@ -3,7 +3,6 @@ using LancacheManager.Infrastructure.Services;
 using LancacheManager.Models;
 using LancacheManager.Security;
 using Microsoft.AspNetCore.DataProtection;
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace LancacheManager.Tests;
@@ -22,15 +21,10 @@ public sealed class SavedLoginReEncryptionFailureTests : IDisposable
     public void SavedLoginReEncryptionFailure_KeepsReadableLoginAndRetriesOnNextStart()
     {
         Directory.CreateDirectory(_root);
-        var configuration = new ConfigurationBuilder().Build();
-        (LancacheManager.Core.Interfaces.IPathResolver resolver, _, _) = OperationRepairTests.StateParts(_root);
+        (LancacheManager.Core.Interfaces.IPathResolver resolver, SecureStateEncryptionService encryption, _) =
+            OperationRepairTests.StateParts(_root);
         IDataProtectionProvider protection = DataProtectionProvider.Create(
             new DirectoryInfo(Path.Combine(_root, "dp-keys")));
-        var apiKeys = new ApiKeyService(NullLogger<ApiKeyService>.Instance, configuration, resolver);
-        var encryption = new SecureStateEncryptionService(
-            protection,
-            apiKeys,
-            NullLogger<SecureStateEncryptionService>.Instance);
 
         Guid accountId = Guid.NewGuid();
         var storage = new IntegrationFixture.FailingStorage(resolver, encryption)
