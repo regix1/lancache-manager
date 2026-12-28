@@ -343,11 +343,12 @@ public sealed class AccountWipeClearsGameLoginsTests
         Assert.Equal(0, daemons.DestructiveCallCount);
     }
 
-    private static DaemonSet CreateSignedInDaemons(
+    internal static DaemonSet CreateSignedInDaemons(
         IDbContextFactory<AppDbContext> database,
         PrefillContainerOrchestrationTests orchestration,
         Func<CancellationToken, Task<bool>>? epicLogout = null,
-        Action<PrefillPlatform>? onLogout = null)
+        Action<PrefillPlatform>? onLogout = null,
+        bool dockerAvailable = true)
     {
         var sessionService = new PrefillSessionService(database, Microsoft.Extensions.Logging.Abstractions.NullLogger<PrefillSessionService>.Instance);
         ScheduledPrefillConfigDto config = PrefillContainerOrchestrationTests.Config(PersistenceMode.FullPersistence, steamEnabled: true);
@@ -355,7 +356,10 @@ public sealed class AccountWipeClearsGameLoginsTests
 
         foreach (PrefillPlatform platform in new[] { PrefillPlatform.Steam, PrefillPlatform.Epic, PrefillPlatform.Xbox })
         {
-            var gateway = new RecordingContainerGateway();
+            var gateway = new RecordingContainerGateway(available: dockerAvailable)
+            {
+                HoldGetVersion = !dockerAvailable
+            };
             PrefillPlatform currentPlatform = platform;
             var client = new FakeReconnectDaemonClient
             {
@@ -400,7 +404,7 @@ public sealed class AccountWipeClearsGameLoginsTests
         return new DaemonSet(entries);
     }
 
-    private sealed class DaemonSet : IDisposable
+    internal sealed class DaemonSet : IDisposable
     {
         private readonly Dictionary<PrefillPlatform, (PrefillDaemonServiceBase Daemon, RecordingContainerGateway Gateway, FakeReconnectDaemonClient Client, IStateService State)> _entries;
 
@@ -429,7 +433,7 @@ public sealed class AccountWipeClearsGameLoginsTests
         }
     }
 
-    private sealed class WipeServices : IServiceProvider
+    internal sealed class WipeServices : IServiceProvider
     {
         private readonly IServiceProvider _inner;
         private readonly Func<Type, object?> _override;

@@ -611,24 +611,27 @@ public class AccountsController : ControllerBase
         Exception? deleteFailure = null;
         try
         {
-            wiped = await _accessService.DeleteEveryAccountAsync(callerId, session?.Id, HttpContext.RequestServices);
-            accountsGone = true;
+            wiped = await _accessService.DeleteEveryAccountAsync(
+                callerId, session?.Id, HttpContext.RequestServices, () => accountsGone = true);
         }
         catch (Exception ex)
         {
             deleteFailure = ex;
-            try
+            if (!accountsGone)
             {
-                await using AppDbContext checkContext = await _dbContextFactory.CreateDbContextAsync();
-                accountsGone = !await checkContext.UserAccounts.AnyAsync(account => account.Id == callerId);
-            }
-            catch (Exception checkEx)
-            {
-                _logger.LogWarning(
-                    checkEx,
-                    "Could not check whether account {AccountId} was deleted after wiping accounts failed",
-                    callerId);
-                accountsGone = false;
+                try
+                {
+                    await using AppDbContext checkContext = await _dbContextFactory.CreateDbContextAsync();
+                    accountsGone = !await checkContext.UserAccounts.AnyAsync(account => account.Id == callerId);
+                }
+                catch (Exception checkEx)
+                {
+                    _logger.LogWarning(
+                        checkEx,
+                        "Could not check whether account {AccountId} was deleted after wiping accounts failed",
+                        callerId);
+                    accountsGone = false;
+                }
             }
         }
 

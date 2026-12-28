@@ -482,11 +482,12 @@ public sealed class AccessService
     /// the rows are gone. A null performer is a start-up deletion that no person asked for.
     /// </remarks>
     public async Task<AccountWipeResult> DeleteEveryAccountAsync(
-        Guid? performedByAccountId, Guid? performedBySessionId, IServiceProvider services)
+        Guid? performedByAccountId, Guid? performedBySessionId, IServiceProvider services, Action? deleted = null)
     {
         await using var context = await _dbContextFactory.CreateDbContextAsync();
         HashSet<Guid> ids = await DeleteAccountsAsync(
             context, lateOnly: false, performedByAccountId, performedBySessionId, services, CancellationToken.None);
+        deleted?.Invoke();
         // An account that a first sign-in or a create saved after the load above still found the main administrator.
         // It goes before the first-admin claim opens, or it would be the only account and block that claim. Its
         // person had no account before, so they stay on the list and sign in once there is a main administrator.
