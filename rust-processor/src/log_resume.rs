@@ -531,28 +531,23 @@ pub fn proven_deleted_records(
     deleted_records(entry, &marks_of_logs(entry, files, refused))
 }
 
-/// The first mark whose log is left. A log that gave no records does not show which are gone.
-fn first_left(entry: &StemResume, named: &[Option<usize>]) -> Option<usize> {
-    let last = entry.older_files.len();
-    named
-        .iter()
-        .flatten()
-        .copied()
-        .filter(|mark| *mark == last || entry.records(*mark) > 0)
-        .min()
+/// Saved marks that no listed log in `named` matched, including deleted logs and replaced middle
+/// logs whose bytes no longer match their saved mark.
+fn missing_marks(entry: &StemResume, named: &[Option<usize>]) -> Vec<usize> {
+    (0..=entry.older_files.len())
+        .filter(|mark| !named.contains(&Some(*mark)))
+        .collect()
 }
 
 /// `proven_deleted_records` for logs `marks_of_logs` already named.
 pub fn deleted_records(entry: &StemResume, named: &[Option<usize>]) -> Option<u64> {
-    let last = entry.older_files.len();
     named.iter().flatten().next()?;
-    let older = first_left(entry, named).unwrap_or(last);
-    let read_last = if named.contains(&Some(last)) {
-        0
-    } else {
-        entry.file_records
-    };
-    Some((0..older).map(|mark| entry.records(mark)).sum::<u64>() + read_last)
+    Some(
+        missing_marks(entry, named)
+            .into_iter()
+            .map(|mark| entry.records(mark))
+            .sum(),
+    )
 }
 
 /// The record after a purge took `removed` records off the position. `rewritten` holds, for each
@@ -566,13 +561,10 @@ pub fn entry_after_rewrite(
     let last = entry.older_files.len();
     let mut after = entry.clone();
     after.position = entry.position.saturating_sub(removed);
-    // The records of logs logrotate deleted leave the position with the first line the purge
-    // takes off it, so the next pass must not take them off again.
+    // The records of marks missing from the surviving series leave the position with the first
+    // read line the purge takes off it, so the next pass must not take them off again.
     let mut gone: Vec<usize> = if removed > 0 {
-        (0..first_left(entry, named).unwrap_or(last))
-            .chain([last])
-            .filter(|mark| !named.contains(&Some(*mark)))
-            .collect()
+        missing_marks(entry, named)
     } else {
         Vec::new()
     };
