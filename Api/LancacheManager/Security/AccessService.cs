@@ -583,6 +583,13 @@ public sealed class AccessService
                 TargetAccountId = account.Id,
                 PerformedAtUtc = now
             }));
+            if (!lateOnly)
+            {
+                context.DeletedAccounts.AddRange(accounts.Select(account => new DeletedAccount
+                {
+                    AccountId = account.Id
+                }));
+            }
             try
             {
                 await context.SaveChangesAsync(cancellationToken);
@@ -1216,9 +1223,45 @@ public sealed class AccessService
     /// </summary>
     public async Task ForgetDeletedAccountsAsync(IReadOnlyCollection<Guid> accountIds)
     {
-        ForgetAccounts(accountIds);
-        await using AppDbContext context = await _dbContextFactory.CreateDbContextAsync();
-        await context.UserAccounts.Where(account => accountIds.Contains(account.Id)).ExecuteDeleteAsync();
+        if (accountIds.Count > 0)
+        {
+            ForgetAccounts(accountIds);
+            await using AppDbContext context = await _dbContextFactory.CreateDbContextAsync();
+            await context.UserAccounts.Where(account => accountIds.Contains(account.Id)).ExecuteDeleteAsync();
+            await context.DeletedAccounts.Where(entry => accountIds.Contains(entry.AccountId)).ExecuteDeleteAsync();
+        }
+
+        await FinishOwedAccountForgetsAsync();
+    }
+
+    /// <summary>
+    /// Removes any deleted account whose <see cref="DeletedAccount"/> record is still stored and whose
+    /// <see cref="UserAccount"/> row is absent, then deletes the records it read. A record whose account
+    /// exists again keeps its sign-in links and only loses its record.
+    /// </summary>
+    internal async Task FinishOwedAccountForgetsAsync(CancellationToken cancellationToken = default)
+    {
+        await using AppDbContext context = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
+        List<DeletedAccount> rows = await context.DeletedAccounts.AsNoTracking().ToListAsync(cancellationToken);
+        if (rows.Count == 0)
+        {
+            return;
+        }
+
+        HashSet<Guid> recordedIds = rows.Select(row => row.AccountId).ToHashSet();
+        HashSet<Guid> existingIds = (await context.UserAccounts
+                .Where(account => recordedIds.Contains(account.Id))
+                .Select(account => account.Id)
+                .ToListAsync(cancellationToken))
+            .ToHashSet();
+        HashSet<Guid> missingIds = recordedIds.Where(id => !existingIds.Contains(id)).ToHashSet();
+        if (missingIds.Count > 0)
+        {
+            ForgetAccounts(missingIds);
+        }
+
+        List<long> rowIds = rows.Select(row => row.Id).ToList();
+        await context.DeletedAccounts.Where(row => rowIds.Contains(row.Id)).ExecuteDeleteAsync(cancellationToken);
     }
 
     /// <summary>

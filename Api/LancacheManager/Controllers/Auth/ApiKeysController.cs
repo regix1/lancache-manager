@@ -318,6 +318,19 @@ public class ApiKeysController : ControllerBase
                     removedIds = otherAccounts.Select(account => account.Id).ToHashSet();
                     await AccessService.ClearGameLoginsAsync(HttpContext.RequestServices, removedIds, CancellationToken.None);
                     accounts.UserAccounts.RemoveRange(otherAccounts);
+                    DateTime now = DateTime.UtcNow;
+                    accounts.IdentityAuditEntries.AddRange(otherAccounts.Select(account => new IdentityAuditEntry
+                    {
+                        Event = IdentityAuditEvent.AccountDeleted,
+                        PerformedByAccountId = session?.AccountId,
+                        PerformedBySessionId = session?.Id,
+                        TargetAccountId = account.Id,
+                        PerformedAtUtc = now
+                    }));
+                    accounts.DeletedAccounts.AddRange(otherAccounts.Select(account => new DeletedAccount
+                    {
+                        AccountId = account.Id
+                    }));
                     try
                     {
                         await accounts.SaveChangesAsync();
@@ -356,15 +369,6 @@ public class ApiKeysController : ControllerBase
                         _logger.LogError(ex, "Game logins were not all cleared after the other accounts were removed during API key rotation");
                     }
                 }
-
-                foreach (var removed in otherAccounts)
-                {
-                    await _identityAuditService.RecordAsync(
-                        IdentityAuditEvent.AccountDeleted,
-                        session?.AccountId,
-                        session?.Id,
-                        removed.Id);
-                }
             }
             catch (Exception ex)
             {
@@ -374,12 +378,12 @@ public class ApiKeysController : ControllerBase
                 if (removedAccounts == 0 && loginsKept)
                 {
                     response.StageKey = "management.auth.rotatedModal.loginsAndAccountsKept";
-                    response.Message = "API key regenerated, but the saved Steam, Epic or Xbox logins could not all be cleared and the other user accounts could not be removed. Sign out of the logins on the Management page and delete the accounts on the Users page, or regenerate the key again.";
+                    response.Message = "API key regenerated, but the saved Steam, Epic or Xbox logins could not all be cleared and the other user accounts may not have been removed and may still be able to sign in. Sign out of the logins on the Management page, check the Users page and delete any that remain, or regenerate the key again.";
                 }
                 else if (removedAccounts == 0)
                 {
                     response.StageKey = "management.auth.rotatedModal.accountsKept";
-                    response.Message = "API key regenerated, but the other user accounts could not be removed and can still sign in, and their saved Steam, Epic and Xbox logins may already be gone. Delete the accounts on the Users page, or regenerate the key again.";
+                    response.Message = "API key regenerated, but the other user accounts may not have been removed and may still be able to sign in. Their saved Steam, Epic and Xbox logins may already be gone. Check the Users page and delete any that remain, or regenerate the key again.";
                 }
             }
         }

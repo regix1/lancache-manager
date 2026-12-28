@@ -102,7 +102,7 @@ public sealed class DeletedPeopleLeaveTheAllowedListTests
     }
 
     /// <summary>The service sends the person back with this identity. Null when they are not on the list.</summary>
-    private static async Task<ExternalSignInResult?> SignInAsync(SignInModeScene scene, LoginKind kind, string issuer, string subject)
+    internal static async Task<ExternalSignInResult?> SignInAsync(SignInModeScene scene, LoginKind kind, string issuer, string subject)
     {
         OidcSettings login = LoginOf(scene, kind);
         return scene.Access.IdentityAllowed(login.Id, login.Revision, setup: false, ownerOnly: false, issuer, subject)

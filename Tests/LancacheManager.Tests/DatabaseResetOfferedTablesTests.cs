@@ -28,6 +28,8 @@ public sealed partial class DatabaseResetOfferedTablesTests
     {
         Assert.DoesNotContain("AccountResets", OfferedTableNames());
         Assert.Empty(DatabaseService.ResolveResetTables(["AccountResets"]));
+        Assert.DoesNotContain("DeletedAccounts", OfferedTableNames());
+        Assert.Empty(DatabaseService.ResolveResetTables(["DeletedAccounts"]));
     }
     [Theory]
     [InlineData("PrefillCachedApps", 0)]

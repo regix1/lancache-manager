@@ -46,8 +46,9 @@ public sealed class DatabaseResetFullWipeTablesTests
             .Distinct(StringComparer.Ordinal)
             .ToList();
 
-        // The reset journal prevents a later start from deleting accounts created after the reset.
-        Assert.Equal(["AccountResets", "UserAccounts"], mapped.Except(wiped, StringComparer.Ordinal).Order().ToList());
+        // The reset journal prevents a later start from deleting accounts created after the reset,
+        // and DeletedAccounts keeps unfinished sign-in link clean-ups until they finish.
+        Assert.Equal(["AccountResets", "DeletedAccounts", "UserAccounts"], mapped.Except(wiped, StringComparer.Ordinal).Order().ToList());
 
         foreach (var table in wiped)
         {

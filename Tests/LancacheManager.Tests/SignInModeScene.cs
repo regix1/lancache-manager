@@ -38,7 +38,8 @@ internal sealed class SignInModeScene : IAsyncDisposable
         TestDatabase database,
         IntegrationFixture logins,
         IReadOnlyDictionary<string, string?> settings,
-        bool ownsInstallation)
+        bool ownsInstallation,
+        Func<string, StateService>? createState = null)
     {
         Root = root;
         Database = database;
@@ -51,7 +52,8 @@ internal sealed class SignInModeScene : IAsyncDisposable
             ["Security:ApiKeyPath"] = Path.Combine(root, "api-key.txt")
         };
         IConfiguration configuration = new ConfigurationBuilder().AddInMemoryCollection(values).Build();
-        State = StateTestMethods.CreateStateService(Path.Combine(root, "state"));
+        string stateRoot = Path.Combine(root, "state");
+        State = createState?.Invoke(stateRoot) ?? StateTestMethods.CreateStateService(stateRoot);
         ApiKey = new ApiKeyService(NullLogger<ApiKeyService>.Instance, configuration, pathResolver: null!);
         var notifications = DispatchProxy.Create<ISignalRNotificationService, RecordingNotificationProxy>();
         var connections = new ConnectionTrackingService(NullLogger<ConnectionTrackingService>.Instance);
@@ -103,11 +105,13 @@ internal sealed class SignInModeScene : IAsyncDisposable
     /// state file starts with the access settings <paramref name="access"/> writes.
     /// </summary>
     public static async Task<SignInModeScene> CreateAsync(
-        IReadOnlyDictionary<string, string?> settings, Action<AccessSettings> access)
+        IReadOnlyDictionary<string, string?> settings,
+        Action<AccessSettings> access,
+        Func<string, StateService>? createState = null)
     {
         var root = Path.Combine(Path.GetTempPath(), $"lcm-sign-in-mode-{Guid.NewGuid():N}");
         Directory.CreateDirectory(root);
-        var scene = new SignInModeScene(root, await TestDatabase.CreateAsync(), new IntegrationFixture(), settings, ownsInstallation: true);
+        var scene = new SignInModeScene(root, await TestDatabase.CreateAsync(), new IntegrationFixture(), settings, ownsInstallation: true, createState);
         scene.State.UpdateAccess(access);
         return scene;
     }
@@ -124,7 +128,10 @@ internal sealed class SignInModeScene : IAsyncDisposable
     /// An installation in <paramref name="mode"/> with a finished setup and a GitHub login, which
     /// <paramref name="login"/> can change.
     /// </summary>
-    internal static Task<SignInModeScene> GitHubInstallationAsync(AccountMode mode, Action<OidcSettings>? login = null)
+    internal static Task<SignInModeScene> GitHubInstallationAsync(
+        AccountMode mode,
+        Action<OidcSettings>? login = null,
+        Func<string, StateService>? createState = null)
         => CreateAsync(
             new Dictionary<string, string?>(),
             access =>
@@ -141,7 +148,8 @@ internal sealed class SignInModeScene : IAsyncDisposable
                 access.Mode = mode;
                 access.SetupVersion = AccessSettings.RequiredSetupVersion;
                 access.Logins.Add(github);
-            });
+            },
+            createState);
 
     /// <summary>
     /// The same installation after the container restarts with <paramref name="settings"/>: the process

@@ -514,14 +514,25 @@ public class AccountsController : ControllerBase
             }
 
             context.UserAccounts.Remove(account);
+            context.IdentityAuditEntries.Add(new IdentityAuditEntry
+            {
+                Event = IdentityAuditEvent.AccountDeleted,
+                PerformedByAccountId = caller?.Id,
+                PerformedBySessionId = session?.Id,
+                TargetAccountId = account.Id,
+                PerformedAtUtc = DateTime.UtcNow
+            });
+            context.DeletedAccounts.Add(new DeletedAccount
+            {
+                AccountId = account.Id
+            });
             try
             {
                 await context.SaveChangesAsync();
             }
             catch (DbUpdateConcurrencyException)
             {
-                // Another writer deleted the row between the existence check and the save.
-                return NotFoundAccount();
+                // Another writer deleted the row, or the delete saved and its answer was lost.
             }
         }
         finally
@@ -531,9 +542,14 @@ public class AccountsController : ControllerBase
         try
         {
             // After the delete is saved, so a failed save leaves the account its sign-in links.
-            await _accessService.ForgetDeletedAccountsAsync(ids);
-
-            await _sessionService.RevokeAccountSessionsAsync(account.Id, HttpContext.RequestServices);
+            try
+            {
+                await _accessService.ForgetDeletedAccountsAsync(ids);
+            }
+            finally
+            {
+                await _sessionService.RevokeAccountSessionsAsync(account.Id, HttpContext.RequestServices);
+            }
         }
         finally
         {
@@ -548,8 +564,6 @@ public class AccountsController : ControllerBase
                 _logger.LogError(ex, "Game logins were not all cleared after account {AccountId} was deleted", account.Id);
             }
         }
-
-        await RecordAsync(IdentityAuditEvent.AccountDeleted, caller, session, account.Id);
 
         _logger.LogInformation("Account {AccountId} deleted", account.Id);
 
@@ -605,8 +619,8 @@ public class AccountsController : ControllerBase
         }
 
         Guid callerId = caller.Id;
-        List<PrefillDaemonServiceBase> ordered = PrefillDaemonServiceBase.OrderPersistentLoginClear(HttpContext.RequestServices);
-        bool accountsGone = false;
+        List<PrefillDaemonServiceBase> ordered = PrefillDaemonServiceBase.OrderPersistentLoginClear(HttpContext.RequestServices, callerId);
+        bool? accountsGone = false;
         AccountWipeResult? wiped = null;
         Exception? deleteFailure = null;
         try
@@ -617,7 +631,7 @@ public class AccountsController : ControllerBase
         catch (Exception ex)
         {
             deleteFailure = ex;
-            if (!accountsGone)
+            if (accountsGone != true)
             {
                 try
                 {
@@ -630,7 +644,7 @@ public class AccountsController : ControllerBase
                         checkEx,
                         "Could not check whether account {AccountId} was deleted after wiping accounts failed",
                         callerId);
-                    accountsGone = false;
+                    accountsGone = null;
                 }
             }
         }
@@ -638,7 +652,7 @@ public class AccountsController : ControllerBase
         var clearResults = new List<ClearPersistentLoginServiceResultDto>();
         try
         {
-            if (accountsGone)
+            if (accountsGone == true)
             {
                 using var clearLimit = new CancellationTokenSource(_persistentLoginClearLimit);
                 try
@@ -660,7 +674,8 @@ public class AccountsController : ControllerBase
         }
         finally
         {
-            PrefillDaemonServiceBase.SettlePersistentLoginClear(ordered, accountsGone);
+            PrefillDaemonServiceBase.SettlePersistentLoginClear(
+                ordered, accountsGone == true, accountsGone is null ? callerId : null);
         }
 
         if (deleteFailure is not null)

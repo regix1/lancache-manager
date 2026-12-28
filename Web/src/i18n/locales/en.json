@@ -4553,9 +4553,9 @@
         "messageSessionsKept": "This is the only time the app shows this key (it is also printed once to the server logs). Copy it now, because signing in again needs it.",
         "copied": "Copied!",
         "copyFailed": "This browser would not let the page copy for you. Select the key above and copy it by hand before closing.",
-        "accountsKept": "The other user accounts could not be removed, so they can still sign in, but their saved Steam, Epic and Xbox logins may already be gone. Delete the accounts on the Users page, or regenerate the key again.",
+        "accountsKept": "The other user accounts may not have been removed and may still be able to sign in. Their saved Steam, Epic and Xbox logins may already be gone. Check the Users page and delete any that remain, or regenerate the key again.",
         "loginsKept": "The saved Steam, Epic or Xbox logins could not all be cleared, so they are still stored. Sign out of them on the Management page, or regenerate the key again.",
-        "loginsAndAccountsKept": "The saved Steam, Epic or Xbox logins could not all be cleared, so they are still stored, and the other user accounts could not be removed, so they can still sign in. Sign out of the logins on the Management page and delete the accounts on the Users page, or regenerate the key again.",
+        "loginsAndAccountsKept": "The saved Steam, Epic or Xbox logins could not all be cleared, so they are still stored, and the other user accounts may not have been removed and may still be able to sign in. Sign out of the logins on the Management page, check the Users page and delete any that remain, or regenerate the key again.",
         "sessionsKept": "The signed-in sessions could not all be ended, so people who signed in before the change can stay signed in. Regenerate the key again."
       },
       "wipe": {

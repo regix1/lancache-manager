@@ -86,6 +86,7 @@ public class DatabaseService
     private static readonly HashSet<string> _fullResetExcludedTables =
     [
         "AccountResets",
+        "DeletedAccounts",
         "UserAccounts",
         "__EFMigrationsHistory"
     ];

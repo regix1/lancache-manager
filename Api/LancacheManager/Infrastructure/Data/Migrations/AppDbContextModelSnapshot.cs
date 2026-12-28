@@ -452,6 +452,22 @@ namespace LancacheManager.Infrastructure.Data.Migrations
                     b.ToTable("ClientGroupMembers");
                 });
 
+            modelBuilder.Entity("LancacheManager.Models.DeletedAccount", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<Guid>("AccountId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("DeletedAccounts");
+                });
+
             modelBuilder.Entity("LancacheManager.Models.Download", b =>
                 {
                     b.Property<long>("Id")

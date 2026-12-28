@@ -62,6 +62,16 @@ public class FirstAdminSessionResetService : IHostedService
             _logger.LogError(ex, "Game logins of deleted accounts were not all cleared at the start");
         }
 
+        try
+        {
+            await scope.ServiceProvider.GetRequiredService<AccessService>()
+                .FinishOwedAccountForgetsAsync(cancellationToken);
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            _logger.LogError(ex, "Sign-in links of deleted accounts were not all cleared at the start");
+        }
+
         if (!sessionService.IsAuthenticationEnabled())
         {
             // A finished setup with sign-in off keeps no accounts. Security__SignInMode turns sign-in off with

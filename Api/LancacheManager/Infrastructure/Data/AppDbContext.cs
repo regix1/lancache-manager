@@ -26,6 +26,7 @@ public class AppDbContext : DbContext
     public DbSet<CachedCorruptionDetection> CachedCorruptionDetections { get; set; }
     public DbSet<UserAccount> UserAccounts { get; set; }
     public DbSet<AccountReset> AccountResets { get; set; }
+    public DbSet<DeletedAccount> DeletedAccounts { get; set; }
     public DbSet<UserSession> UserSessions { get; set; }
     public DbSet<UserPreferences> UserPreferences { get; set; }
     public DbSet<IdentityAuditEntry> IdentityAuditEntries { get; set; }

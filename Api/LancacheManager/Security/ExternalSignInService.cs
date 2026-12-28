@@ -79,6 +79,15 @@ public sealed class ExternalSignInService
         if (owner && settings.OwnerAccountId is { } ownerAccountId)
         {
             account = await context.UserAccounts.SingleOrDefaultAsync(candidate => candidate.Id == ownerAccountId);
+            if (account is null && !setup)
+            {
+                await _accessService.FinishOwedAccountForgetsAsync();
+                if (!_accessService.IdentityStillAllowed(settings, issuer, subject, ownerAccountId))
+                {
+                    return null;
+                }
+                settings = _accessService.GetLoginSettings(settings.Id, setup: false) ?? settings;
+            }
         }
 
         if (owner && account is null)
@@ -158,6 +167,15 @@ public sealed class ExternalSignInService
             }
 
             account = await context.UserAccounts.SingleOrDefaultAsync(candidate => candidate.Id == accountId);
+            if (account is null)
+            {
+                await _accessService.FinishOwedAccountForgetsAsync();
+                if (!_accessService.IdentityStillAllowed(settings, issuer, subject, accountId))
+                {
+                    return null;
+                }
+                settings = _accessService.GetLoginSettings(settings.Id, setup: false) ?? settings;
+            }
         }
 
         // Stays set when another sign-in of the same person stores the account first; accountCreated does not.
@@ -241,7 +259,10 @@ public sealed class ExternalSignInService
             // The same look finds a person who was taken off the list, or whose account was deleted or disabled,
             // while this ran. Such a loss ends the sessions it finds afterwards, so one of the two always ends this one.
             bool signInOff = !setupStartedWithSignInOff && !_accessService.IsAuthenticationEnabled();
-            bool stillAllowed = setup || _accessService.IdentityStillAllowed(settings, issuer, subject, account.Id);
+            bool deleteRecordFound = accountMissing && !setup
+                && await context.DeletedAccounts.AnyAsync(entry => entry.AccountId == account.Id);
+            bool stillAllowed = setup
+                || (!deleteRecordFound && _accessService.IdentityStillAllowed(settings, issuer, subject, account.Id));
             // Asked for a new account only: a person who had one keeps it on an installation without a main administrator.
             bool ownerMissing = accountMissing
                 && !owner
@@ -262,6 +283,10 @@ public sealed class ExternalSignInService
                 if (accountMissing && (signInOff || !stillAllowed))
                 {
                     _accessService.ForgetAccounts([account.Id]);
+                    if (deleteRecordFound)
+                    {
+                        await context.DeletedAccounts.Where(entry => entry.AccountId == account.Id).ExecuteDeleteAsync();
+                    }
                 }
                 await _notifications.NotifyAllAsync(SignalREvents.AccountsChanged);
                 refused = true;
