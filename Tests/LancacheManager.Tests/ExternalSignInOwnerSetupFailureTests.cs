@@ -6,7 +6,6 @@ using LancacheManager.Models;
 using LancacheManager.Security;
 using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -66,7 +65,7 @@ public sealed class ExternalSignInOwnerSetupFailureTests
                     return Task.CompletedTask;
                 }
             };
-            var sessionSave = new SessionInsertedObserver(() =>
+            var sessionSave = new InsertGate<UserSession>(onSaved: () =>
             {
                 if (armAfterSessionInsert)
                 {
@@ -142,34 +141,6 @@ public sealed class ExternalSignInOwnerSetupFailureTests
             {
                 Directory.Delete(root, recursive: true);
             }
-        }
-    }
-
-    private sealed class SessionInsertedObserver(Action onSessionSaved) : SaveChangesInterceptor
-    {
-        private bool _sessionPending;
-
-        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
-            DbContextEventData saving,
-            InterceptionResult<int> result,
-            CancellationToken cancellationToken = default)
-        {
-            _sessionPending = saving.Context!.ChangeTracker.Entries<UserSession>()
-                .Any(entry => entry.State == EntityState.Added);
-            return ValueTask.FromResult(result);
-        }
-
-        public override ValueTask<int> SavedChangesAsync(
-            SaveChangesCompletedEventData saved,
-            int result,
-            CancellationToken cancellationToken = default)
-        {
-            if (_sessionPending)
-            {
-                _sessionPending = false;
-                onSessionSaved();
-            }
-            return ValueTask.FromResult(result);
         }
     }
 }

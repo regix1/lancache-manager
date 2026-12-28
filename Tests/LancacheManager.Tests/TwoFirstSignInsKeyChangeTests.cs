@@ -5,8 +5,6 @@ using LancacheManager.Models;
 using LancacheManager.Security;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -48,7 +46,7 @@ public sealed class TwoFirstSignInsKeyChangeTests
         int secondSaved = 0;
         ExternalSignInService firstSignIns = SignIns(
             scene,
-            new AccountInsertGate(onSaved: () => firstInsertedAccount.TrySetResult()),
+            new InsertGate<UserAccount>(onSaved: () => firstInsertedAccount.TrySetResult()),
             new CleanupCommandGate
             {
                 ReaderFinished = async (command, cancellationToken) =>
@@ -76,7 +74,7 @@ public sealed class TwoFirstSignInsKeyChangeTests
             });
         ExternalSignInService secondSignIns = SignIns(
             scene,
-            new AccountInsertGate(onSaving: () => firstInsertedAccount.Task.WaitAsync(_waitLimit)),
+            new InsertGate<UserAccount>(onSaving: () => firstInsertedAccount.Task.WaitAsync(_waitLimit)),
             new CleanupCommandGate
             {
                 ReaderFinished = async (command, cancellationToken) =>
@@ -170,7 +168,7 @@ public sealed class TwoFirstSignInsKeyChangeTests
         int secondAttemptedDelete = 0;
         ExternalSignInService firstSignIns = SignIns(
             scene,
-            new AccountInsertGate(onSaved: () => firstInsertedAccount.TrySetResult()),
+            new InsertGate<UserAccount>(onSaved: () => firstInsertedAccount.TrySetResult()),
             new CleanupCommandGate
             {
                 ReaderStarting = async (command, cancellationToken) =>
@@ -247,7 +245,7 @@ public sealed class TwoFirstSignInsKeyChangeTests
             });
         ExternalSignInService secondSignIns = SignIns(
             scene,
-            new AccountInsertGate(onSaving: () => firstInsertedAccount.Task.WaitAsync(_waitLimit)),
+            new InsertGate<UserAccount>(onSaving: () => firstInsertedAccount.Task.WaitAsync(_waitLimit)),
             new CleanupCommandGate
             {
                 ReaderStarting = async (command, cancellationToken) =>
@@ -380,7 +378,7 @@ public sealed class TwoFirstSignInsKeyChangeTests
         int secondSaved = 0;
         ExternalSignInService firstSignIns = SignIns(
             scene,
-            new AccountInsertGate(onSaved: () => firstInsertedAccount.TrySetResult()),
+            new InsertGate<UserAccount>(onSaved: () => firstInsertedAccount.TrySetResult()),
             new CleanupCommandGate
             {
                 ReaderFinished = async (command, cancellationToken) =>
@@ -408,7 +406,7 @@ public sealed class TwoFirstSignInsKeyChangeTests
             });
         ExternalSignInService secondSignIns = SignIns(
             scene,
-            new AccountInsertGate(),
+            new InsertGate<UserAccount>(),
             new CleanupCommandGate
             {
                 ReaderStarting = async (command, cancellationToken) =>
@@ -491,7 +489,7 @@ public sealed class TwoFirstSignInsKeyChangeTests
     }
 
     private static ExternalSignInService SignIns(
-        SignInModeScene scene, AccountInsertGate insertGate, CleanupCommandGate commandGate)
+        SignInModeScene scene, InsertGate<UserAccount> insertGate, CleanupCommandGate commandGate)
     {
         TestDbContextFactory contexts = SignInWhileItsAccountIsDeletedTests.Stopping(scene, insertGate, commandGate);
         ISignalRNotificationService notifications = scene.App.GetRequiredService<ISignalRNotificationService>();
@@ -535,31 +533,4 @@ public sealed class TwoFirstSignInsKeyChangeTests
 
     private static bool IsSessionUpdate(string commandText)
         => commandText.Contains("UPDATE \"UserSessions\"", StringComparison.Ordinal);
-
-    private sealed class AccountInsertGate(Func<Task>? onSaving = null, Action? onSaved = null) : SaveChangesInterceptor
-    {
-        private bool _added;
-
-        public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(
-            DbContextEventData saving, InterceptionResult<int> result, CancellationToken cancellationToken = default)
-        {
-            _added = saving.Context?.ChangeTracker.Entries<UserAccount>().Any(entry => entry.State == EntityState.Added) == true;
-            if (_added && onSaving is not null)
-            {
-                await onSaving();
-            }
-            return result;
-        }
-
-        public override ValueTask<int> SavedChangesAsync(
-            SaveChangesCompletedEventData saved, int result, CancellationToken cancellationToken = default)
-        {
-            if (_added)
-            {
-                _added = false;
-                onSaved?.Invoke();
-            }
-            return base.SavedChangesAsync(saved, result, cancellationToken);
-        }
-    }
 }
