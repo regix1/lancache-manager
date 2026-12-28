@@ -79,6 +79,32 @@ fn skip_permission_denied<T>(
     }
 }
 
+/// A repair receipt that cannot be stored because the cache disk or its quota is full is skipped
+/// so deletion can still free space; every other failure still stops the operation.
+fn skip_if_out_of_space<T>(
+    result: io::Result<T>,
+    receipt_root: &Path,
+    action: &str,
+) -> Result<Option<T>> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded
+            ) =>
+        {
+            eprintln!(
+                "Warning: skipping cache repair receipt under {} ({action}: {error})",
+                receipt_root.display()
+            );
+            Ok(None)
+        }
+        Err(error) => Err(error)
+            .with_context(|| format!("failed to {action} under {}", receipt_root.display())),
+    }
+}
+
 /// Returns the canonical root and whether every folder and entry below it could be read.
 fn walk_root<F>(cache_path: &Path, visit_file: F) -> Result<(PathBuf, bool)>
 where
@@ -230,49 +256,72 @@ pub fn prepare_receipt(cache_path: &Path, operation_id: Option<&str>) -> Result<
     };
     let encoded =
         serde_json::to_vec(&receipt).context("failed to serialize cache repair receipt")?;
-    let mut temporary = tempfile::Builder::new()
-        .prefix(RECEIPT_PREFIX)
-        .suffix(".tmp")
-        .tempfile_in(&receipt_root)
-        .with_context(|| {
-            format!(
-                "failed to create cache repair receipt under {}",
-                receipt_root.display()
-            )
-        })?;
-    temporary
-        .write_all(&encoded)
-        .context("failed to write cache repair receipt")?;
-    temporary
-        .as_file_mut()
-        .sync_all()
-        .context("failed to flush cache repair receipt")?;
+    let Some(mut temporary) = skip_if_out_of_space(
+        tempfile::Builder::new()
+            .prefix(RECEIPT_PREFIX)
+            .suffix(".tmp")
+            .tempfile_in(&receipt_root),
+        &receipt_root,
+        "create cache repair receipt",
+    )?
+    else {
+        return Ok(None);
+    };
+    if skip_if_out_of_space(
+        temporary.write_all(&encoded),
+        &receipt_root,
+        "write cache repair receipt",
+    )?
+    .is_none()
+    {
+        return Ok(None);
+    }
+    if skip_if_out_of_space(
+        temporary.as_file_mut().sync_all(),
+        &receipt_root,
+        "flush cache repair receipt",
+    )?
+    .is_none()
+    {
+        return Ok(None);
+    }
 
     match temporary.persist_noclobber(&path) {
         Ok(file) => {
-            file.sync_all()
-                .context("failed to flush persisted cache repair receipt")?;
+            if skip_if_out_of_space(
+                file.sync_all(),
+                &receipt_root,
+                "flush persisted cache repair receipt",
+            )?
+            .is_none()
+            {
+                return Ok(None);
+            }
         }
         Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
             validate_receipt(&receipt_root, operation_id)?;
             return Ok(Some(path));
         }
         Err(error) => {
-            return Err(error.error).with_context(|| {
-                format!("failed to persist cache repair receipt {}", path.display())
-            });
+            skip_if_out_of_space(
+                Err::<(), io::Error>(error.error),
+                &receipt_root,
+                "persist cache repair receipt",
+            )?;
+            return Ok(None);
         }
     }
 
     #[cfg(unix)]
-    std::fs::File::open(&receipt_root)
-        .and_then(|directory| directory.sync_all())
-        .with_context(|| {
-            format!(
-                "failed to flush cache repair receipt directory {}",
-                receipt_root.display()
-            )
-        })?;
+    if skip_if_out_of_space(
+        std::fs::File::open(&receipt_root).and_then(|directory| directory.sync_all()),
+        &receipt_root,
+        "flush cache repair receipt directory",
+    )?
+    .is_none()
+    {
+        return Ok(None);
+    }
 
     Ok(Some(path))
 }

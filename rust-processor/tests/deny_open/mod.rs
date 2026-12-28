@@ -15,6 +15,10 @@
 //! After `LANCACHE_TEST_TARGET_PATH` reaches EOF on read, the next `statx` on that path fails with EIO when
 //! `LANCACHE_TEST_FAIL_STATUS` is set or renames `LANCACHE_TEST_REPLACE_WITH` onto it right after the real
 //! `statx` succeeds.
+//! It can also fail one stage of creating a cache repair receipt inside `LANCACHE_TEST_RECEIPT_DIR`
+//! when `LANCACHE_TEST_RECEIPT_STAGE` is `create`, `write`, `sync`, or `dir_sync`, using
+//! `LANCACHE_TEST_RECEIPT_ERRNO` (`ENOSPC`, `EDQUOT`, or `EACCES`), and creates
+//! `LANCACHE_TEST_RECEIPT_HIT_FILE` when that injected failure fires.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -141,6 +145,181 @@ static void rename_after_read(int fd) {
     do_renames();
 }
 
+static __thread int in_receipt_hook;
+
+static int receipt_error_code(void) {
+    const char *name = getenv("LANCACHE_TEST_RECEIPT_ERRNO");
+    if (name == NULL) {
+        return 0;
+    }
+    if (strcmp(name, "ENOSPC") == 0) {
+        return ENOSPC;
+    }
+    if (strcmp(name, "EDQUOT") == 0) {
+        return EDQUOT;
+    }
+    if (strcmp(name, "EACCES") == 0) {
+        return EACCES;
+    }
+    return 0;
+}
+
+static void record_receipt_hit(void) {
+    const char *hit_file = getenv("LANCACHE_TEST_RECEIPT_HIT_FILE");
+    if (hit_file == NULL || *hit_file == '\0') {
+        return;
+    }
+    int (*raw_open)(const char *, int, ...) = dlsym(RTLD_NEXT, "open");
+    int fd = raw_open(hit_file, O_CREAT | O_WRONLY | O_TRUNC, 0644);
+    if (fd >= 0) {
+        close(fd);
+    }
+}
+
+static int resolve_path(int dirfd, const char *path, char *out, size_t out_size) {
+    if (path == NULL || *path == '\0') {
+        return 0;
+    }
+    if (*path == '/' || dirfd == AT_FDCWD) {
+        int written = snprintf(out, out_size, "%s", path);
+        return written > 0 && (size_t)written < out_size;
+    }
+    char folder_link[64];
+    char folder[PATH_MAX];
+    snprintf(folder_link, sizeof(folder_link), "/proc/self/fd/%d", dirfd);
+    ssize_t length = readlink(folder_link, folder, sizeof(folder) - 1);
+    if (length < 0) {
+        return 0;
+    }
+    folder[length] = '\0';
+    int written = snprintf(out, out_size, "%s/%s", folder, path);
+    return written > 0 && (size_t)written < out_size;
+}
+
+static int has_suffix(const char *value, const char *suffix) {
+    size_t value_len = strlen(value);
+    size_t suffix_len = strlen(suffix);
+    return value_len >= suffix_len && strcmp(value + value_len - suffix_len, suffix) == 0;
+}
+
+static int matches_receipt_prefix(const char *full, const char *dir) {
+    const char *prefix = "/.lancache-repair-";
+    size_t dir_len = strlen(dir);
+    return strncmp(full, dir, dir_len) == 0 &&
+           strncmp(full + dir_len, prefix, strlen(prefix)) == 0;
+}
+
+static int fd_path(int fd, char *out, size_t out_size) {
+    if (fd <= 2) {
+        return 0;
+    }
+    char link_path[64];
+    snprintf(link_path, sizeof(link_path), "/proc/self/fd/%d", fd);
+    ssize_t length = readlink(link_path, out, out_size - 1);
+    if (length < 0) {
+        return 0;
+    }
+    out[length] = '\0';
+    return 1;
+}
+
+static int receipt_stage_errno(const char *wanted_stage) {
+    const char *stage = getenv("LANCACHE_TEST_RECEIPT_STAGE");
+    const char *dir = getenv("LANCACHE_TEST_RECEIPT_DIR");
+    if (stage == NULL || dir == NULL || *dir == '\0' || strcmp(stage, wanted_stage) != 0) {
+        return 0;
+    }
+    return receipt_error_code();
+}
+
+static int receipt_open_errno(int dirfd, const char *pathname) {
+    if (in_receipt_hook) {
+        return 0;
+    }
+    int err = receipt_stage_errno("create");
+    if (err == 0) {
+        return 0;
+    }
+    in_receipt_hook = 1;
+    char full[PATH_MAX];
+    int hit = resolve_path(dirfd, pathname, full, sizeof(full)) &&
+              matches_receipt_prefix(full, getenv("LANCACHE_TEST_RECEIPT_DIR")) &&
+              has_suffix(full, ".tmp");
+    if (hit) {
+        record_receipt_hit();
+    }
+    in_receipt_hook = 0;
+    return hit ? err : 0;
+}
+
+static int receipt_sync_errno(int fd) {
+    if (in_receipt_hook) {
+        return 0;
+    }
+    int file_err = receipt_stage_errno("sync");
+    int dir_err = receipt_stage_errno("dir_sync");
+    if (file_err == 0 && dir_err == 0) {
+        return 0;
+    }
+    in_receipt_hook = 1;
+    char full[PATH_MAX];
+    const char *dir = getenv("LANCACHE_TEST_RECEIPT_DIR");
+    int err = 0;
+    if (fd_path(fd, full, sizeof(full))) {
+        if (file_err != 0 && matches_receipt_prefix(full, dir)) {
+            err = file_err;
+            record_receipt_hit();
+        } else if (dir_err != 0 && strcmp(full, dir) == 0) {
+            err = dir_err;
+            record_receipt_hit();
+        }
+    }
+    in_receipt_hook = 0;
+    return err;
+}
+
+ssize_t write(int fd, const void *buf, size_t count) {
+    ssize_t (*next)(int, const void *, size_t) = dlsym(RTLD_NEXT, "write");
+    if (!in_receipt_hook) {
+        int err = receipt_stage_errno("write");
+        if (err != 0) {
+            in_receipt_hook = 1;
+            char full[PATH_MAX];
+            int hit = fd_path(fd, full, sizeof(full)) &&
+                      matches_receipt_prefix(full, getenv("LANCACHE_TEST_RECEIPT_DIR"));
+            if (hit) {
+                record_receipt_hit();
+            }
+            in_receipt_hook = 0;
+            if (hit) {
+                errno = err;
+                return -1;
+            }
+        }
+    }
+    return next(fd, buf, count);
+}
+
+int fsync(int fd) {
+    int (*next)(int) = dlsym(RTLD_NEXT, "fsync");
+    int err = receipt_sync_errno(fd);
+    if (err != 0) {
+        errno = err;
+        return -1;
+    }
+    return next(fd);
+}
+
+int fdatasync(int fd) {
+    int (*next)(int) = dlsym(RTLD_NEXT, "fdatasync");
+    int err = receipt_sync_errno(fd);
+    if (err != 0) {
+        errno = err;
+        return -1;
+    }
+    return next(fd);
+}
+
 int rename(const char *from, const char *to) {
     static int renamed;
     const char *path = getenv("LANCACHE_TEST_RENAME_AFTER_REPLACE");
@@ -174,6 +353,9 @@ ssize_t read(int fd, void *buf, size_t count) {
 
 int open(const char *pathname, int flags, ...) {
     int open_errno = fail_open_errno(pathname);
+    if (open_errno == 0) {
+        open_errno = receipt_open_errno(AT_FDCWD, pathname);
+    }
     if (open_errno != 0) {
         errno = open_errno;
         return -1;
@@ -191,6 +373,9 @@ int open(const char *pathname, int flags, ...) {
 
 int open64(const char *pathname, int flags, ...) {
     int open_errno = fail_open_errno(pathname);
+    if (open_errno == 0) {
+        open_errno = receipt_open_errno(AT_FDCWD, pathname);
+    }
     if (open_errno != 0) {
         errno = open_errno;
         return -1;
@@ -208,6 +393,9 @@ int open64(const char *pathname, int flags, ...) {
 
 int openat(int dirfd, const char *pathname, int flags, ...) {
     int open_errno = fail_open_errno(pathname);
+    if (open_errno == 0) {
+        open_errno = receipt_open_errno(dirfd, pathname);
+    }
     if (open_errno != 0) {
         errno = open_errno;
         return -1;
@@ -225,6 +413,9 @@ int openat(int dirfd, const char *pathname, int flags, ...) {
 
 int openat64(int dirfd, const char *pathname, int flags, ...) {
     int open_errno = fail_open_errno(pathname);
+    if (open_errno == 0) {
+        open_errno = receipt_open_errno(dirfd, pathname);
+    }
     if (open_errno != 0) {
         errno = open_errno;
         return -1;
