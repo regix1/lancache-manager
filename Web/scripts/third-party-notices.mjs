@@ -2,8 +2,8 @@
 /**
  * third-party-notices.mjs
  *
- * Generates THIRD-PARTY-NOTICES.txt from the shipped NuGet, Rust, npm, and font
- * components, downloads the matching SteamKit2 source archive into
+ * Generates THIRD-PARTY-NOTICES.txt from the shipped NuGet, Rust, npm, font, and
+ * copied drawing components, downloads the matching SteamKit2 source archive into
  * third-party-source/ when missing, and checks in --check mode that both stay
  * current with the lock files and project file in git.
  *
@@ -367,6 +367,28 @@ export function dependencyList({ packageLock, cargoLock, project }) {
   }
 
   return entries.sort(compareText);
+}
+
+// Versions match the releases the copied drawings came from, not installed packages.
+function drawingParts() {
+  const octiconsBody = readStandardLicense('octicons');
+  const lucideBody = readStandardLicense('lucide');
+  return [
+    {
+      name: '@primer/octicons',
+      version: '19.44.0',
+      license: 'MIT',
+      copyright: extractCopyrightLines(octiconsBody).join('; '),
+      texts: [{ label: null, body: octiconsBody }]
+    },
+    {
+      name: 'lucide',
+      version: '0.542.0',
+      license: 'ISC',
+      copyright: extractCopyrightLines(lucideBody).join('; '),
+      texts: [{ label: null, body: lucideBody }]
+    }
+  ];
 }
 
 async function npmParts() {
@@ -811,6 +833,7 @@ function formatNotices({
   crates,
   npm,
   font,
+  drawings,
   dockerCliNotice,
   dockerComposeNotice
 }) {
@@ -831,7 +854,7 @@ function formatNotices({
     'Third-Party Notices for LANCache Manager',
     `${HASH_PREFIX}${depsHash}`,
     '',
-    'This file lists the software and font components by other authors included in',
+    'This file lists the software, font and icon components by other authors included in',
     'LANCache Manager and its Docker image, with their versions, licenses, copyright',
     'lines, and license texts. Where several components share the exact same text,',
     'that text appears once under the list of those components.',
@@ -854,6 +877,10 @@ function formatNotices({
     '',
     renderGroups(groupByText([font])),
     '',
+    '## Drawings copied into the app',
+    '',
+    renderGroups(groupByText(drawings)),
+    '',
     '## Other components in the Docker image',
     '',
     'The programs in `/app/rust-processor/` contain the Rust standard library, licensed under MIT or Apache-2.0: https://github.com/rust-lang/rust',
@@ -875,7 +902,7 @@ function formatNotices({
     separator,
     'The Ubuntu and PostgreSQL packages in the image are unchanged. Their licenses are in `/usr/share/doc/<package>/copyright`. Source: https://launchpad.net/ubuntu and https://apt.postgresql.org',
     '',
-    'The game pictures built into the app are described in NOTICE.md.',
+    'The game pictures and company logos in the app are described in NOTICE.md: https://github.com/regix1/lancache-manager/blob/HEAD/NOTICE.md',
     ''
   ];
   return lines.join('\n');
@@ -918,6 +945,14 @@ export function checkNotices(repoRoot = REPO_ROOT) {
     };
   }
 
+  const drawingsSection = renderGroups(groupByText(drawingParts()));
+  if (!noticesText.includes(drawingsSection)) {
+    return {
+      ok: false,
+      message: `${NOTICES_FILE} is missing or out of date in its copied drawings section. Run \`${REGENERATE_COMMAND}\` in Web/.`
+    };
+  }
+
   return {
     ok: true,
     message: `${NOTICES_FILE} and SteamKit2-${steamKitVersion}.tar.gz are current.`
@@ -945,6 +980,7 @@ async function writeNotices() {
     readFileSync(resolve(LICENSE_TEXTS_DIR, 'docker-compose-NOTICE.txt'), 'utf8')
   ).trimEnd();
 
+  const drawings = drawingParts();
   const content = formatNotices({
     depsHash,
     steamKit: nugetResult.steamKit,
@@ -952,6 +988,7 @@ async function writeNotices() {
     crates: crateResult.parts,
     npm: npmResult.parts,
     font: npmResult.font,
+    drawings,
     dockerCliNotice,
     dockerComposeNotice
   });
@@ -962,7 +999,7 @@ async function writeNotices() {
     `Wrote ${NOTICES_FILE} (${Buffer.byteLength(content, 'utf8')} bytes, sha256=${sha256Hex(content)})`
   );
   console.log(
-    `Parts: ${nugetResult.parts.length + 1} NuGet, ${crateResult.parts.length} Rust, ${npmResult.parts.length} npm, 1 font`
+    `Parts: ${nugetResult.parts.length + 1} NuGet, ${crateResult.parts.length} Rust, ${npmResult.parts.length} npm, 1 font, ${drawings.length} copied drawings`
   );
   console.log(
     `SteamKit2 source: ${sourceResult.path} (${sourceResult.downloaded ? 'downloaded' : 'already present'})`

@@ -123,6 +123,24 @@ test('checkNotices fails when the SteamKit2 source archive is missing', () => {
   }
 });
 
+test('checkNotices fails when the copied drawings section is changed', () => {
+  const snap = createSnapshotRepo();
+  try {
+    const notices = readFileSync(join(snap.root, 'THIRD-PARTY-NOTICES.txt'), 'utf8');
+    const changedNotices = notices.replace(
+      '- @primer/octicons 19.44.0 | MIT |',
+      '- @primer/octicons 19.43.0 | MIT |'
+    );
+    assert.notEqual(changedNotices, notices);
+    writeFileSync(join(snap.root, 'THIRD-PARTY-NOTICES.txt'), changedNotices, 'utf8');
+    const result = checkNotices(snap.root);
+    assert.equal(result.ok, false);
+    assert.match(result.message, /npm run notices/);
+  } finally {
+    rmSync(snap.root, { recursive: true, force: true });
+  }
+});
+
 test('checkNotices still passes when app version, typescript, or Roslynator.Analyzers change', () => {
   const snap = createSnapshotRepo();
   try {
