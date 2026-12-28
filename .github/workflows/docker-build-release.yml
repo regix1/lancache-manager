@@ -173,6 +173,9 @@ jobs:
             type=raw,value=${{ steps.version.outputs.VERSION }}${{ steps.variant.outputs.tag_suffix }}
           flavor: |
             suffix=-${{ matrix.platform == 'linux/amd64' && 'amd64' || 'arm64' }}
+          # The action would write the repository's license as GitHub names it, "AGPL-3.0".
+          labels: |
+            org.opencontainers.image.licenses=AGPL-3.0-only
 
       - name: Build and push Docker image
         uses: docker/build-push-action@v7
