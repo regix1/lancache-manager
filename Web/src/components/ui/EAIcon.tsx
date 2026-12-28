@@ -10,6 +10,8 @@ interface EAIconProps {
   style?: React.CSSProperties;
 }
 
+// Letters from the simple-icons package, version 16.42.0, slug `ea`, license CC0-1.0, scaled into a
+// plain circle. Trademark of Electronic Arts.
 export const EAIcon: React.FC<EAIconProps> = ({ size = 24, className = '', style = {} }) => (
   <svg
     viewBox="0 0 24 24"
@@ -20,12 +22,9 @@ export const EAIcon: React.FC<EAIconProps> = ({ size = 24, className = '', style
     style={style}
     fill="currentColor"
   >
-    <g transform="scale(1.15) translate(-1.565, -1.565)">
-      <path
-        d="m12 22.425c-5.748 0-10.425-4.677-10.425-10.425 0-5.749 4.677-10.425 10.425-10.425 5.748 0 10.425 4.676 10.425 10.425 0 5.748-4.677 10.425-10.425 10.425zm1.764-14.457h-5.893l-0.894 1.437h5.885zm1.204 0.014-3.602 5.735h-3.995l0.922-1.438h2.394l0.915-1.437h-5.536l-0.915 1.437h1.311l-1.819 2.871h7.593l2.805-4.423 1.023 1.552h-0.922l-0.873 1.438h2.731l0.948 1.433h1.742z"
-        clipRule="evenodd"
-        fillRule="evenodd"
-      />
-    </g>
+    <path
+      fillRule="evenodd"
+      d="M12 0a12 12 0 1 0 0 24 12 12 0 0 0 0-24zM15.415 7.263l-4.212 6.663H6.608l1.072 -1.634h2.859l1.047 -1.659H5.204L4.156 12.292h1.532L3.595 15.561h8.578l3.242 -5.158 1.174 1.89h-0.996l-1.047 1.634h3.089l1.047 1.634H20.649zm-8.144 0.076L6.224 8.998l6.765 -0.025 1.047 -1.634z"
+    />
   </svg>
 );

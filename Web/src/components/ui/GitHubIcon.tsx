@@ -10,6 +10,8 @@ interface GitHubIconProps {
 }
 
 /** The GitHub mark, drawn in the current text color as GitHub's logo guidance requires. */
+// Path from the @primer/octicons package, version 19.44.0, `mark-github-24`, license MIT, Copyright
+// (c) 2026 GitHub Inc. Trademark of GitHub.
 export const GitHubIcon: React.FC<GitHubIconProps> = ({ size = 24, className = '' }) => (
   <svg
     viewBox="0 0 24 24"
