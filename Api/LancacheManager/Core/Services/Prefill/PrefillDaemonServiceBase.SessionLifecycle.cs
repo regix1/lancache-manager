@@ -270,40 +270,14 @@ public abstract partial class PrefillDaemonServiceBase
             }
             else
             {
-                IList<ContainerListResponse> listed = await _containerGateway.ListContainersAsync(
-                    new ContainersListParameters
-                    {
-                        All = true,
-                        Filters = new Dictionary<string, IDictionary<string, bool>>
-                        {
-                            ["name"] = new Dictionary<string, bool> { [ContainerPrefix] = true }
-                        }
-                    },
-                    cancellationToken);
-                List<ContainerListResponse> matching = listed
-                    .Where(c => (c.Names ?? new List<string>()).Any(n => IsPersistentContainerNameForThisInstall(n.TrimStart('/'))))
-                    .ToList();
-                List<ContainerListResponse> owned = await FilterOwnedContainersAsync(matching, cancellationToken);
+                List<ContainerListResponse> owned = await ListOwnedPersistentContainersAsync(cancellationToken);
                 foreach (ContainerListResponse container in owned)
                 {
                     await RemoveContainerForceAsync(container.ID, cancellationToken);
                 }
             }
 
-            IList<ContainerListResponse> remainingListed = await _containerGateway.ListContainersAsync(
-                new ContainersListParameters
-                {
-                    All = true,
-                    Filters = new Dictionary<string, IDictionary<string, bool>>
-                    {
-                        ["name"] = new Dictionary<string, bool> { [ContainerPrefix] = true }
-                    }
-                },
-                cancellationToken);
-            List<ContainerListResponse> remainingMatching = remainingListed
-                .Where(c => (c.Names ?? new List<string>()).Any(n => IsPersistentContainerNameForThisInstall(n.TrimStart('/'))))
-                .ToList();
-            List<ContainerListResponse> remainingOwned = await FilterOwnedContainersAsync(remainingMatching, cancellationToken);
+            List<ContainerListResponse> remainingOwned = await ListOwnedPersistentContainersAsync(cancellationToken);
             if (remainingOwned.Count > 0)
             {
                 _logger.LogWarning(
@@ -349,6 +323,24 @@ public abstract partial class PrefillDaemonServiceBase
                 return false;
             }
         }
+    }
+
+    private async Task<List<ContainerListResponse>> ListOwnedPersistentContainersAsync(CancellationToken cancellationToken)
+    {
+        IList<ContainerListResponse> listed = await _containerGateway.ListContainersAsync(
+            new ContainersListParameters
+            {
+                All = true,
+                Filters = new Dictionary<string, IDictionary<string, bool>>
+                {
+                    ["name"] = new Dictionary<string, bool> { [ContainerPrefix] = true }
+                }
+            },
+            cancellationToken);
+        List<ContainerListResponse> matching = listed
+            .Where(c => (c.Names ?? new List<string>()).Any(n => IsPersistentContainerNameForThisInstall(n.TrimStart('/'))))
+            .ToList();
+        return await FilterOwnedContainersAsync(matching, cancellationToken);
     }
 
     /// <summary>
