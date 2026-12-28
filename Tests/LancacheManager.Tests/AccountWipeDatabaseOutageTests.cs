@@ -233,17 +233,16 @@ public sealed class AccountWipeDatabaseOutageTests
             firstState.SetScheduledPrefillConfig(config);
             string installId = firstState.GetOrCreatePrefillInstallId();
 
-            var wipeHeld = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var releaseWipe = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var pause = new ResetPause();
             var commandGate = new CleanupCommandGate
             {
                 NonQueryStarting = async (command, cancellationToken) =>
                 {
                     if (!accountsDeleted && command.CommandText.Contains("DELETE FROM \"UserAccounts\"", StringComparison.Ordinal))
                     {
-                        wipeHeld.TrySetResult();
+                        pause.Entered.TrySetResult();
                         // TaskCompletionSource.Task takes no token
-                        await releaseWipe.Task.WaitAsync(cancellationToken);
+                        await pause.Resume.Task.WaitAsync(cancellationToken);
                         throw OutageException();
                     }
                 },
@@ -251,17 +250,22 @@ public sealed class AccountWipeDatabaseOutageTests
                 {
                     if (!accountsDeleted && command.CommandText.Contains("DELETE FROM \"UserAccounts\"", StringComparison.Ordinal))
                     {
-                        wipeHeld.TrySetResult();
+                        pause.Entered.TrySetResult();
                         // TaskCompletionSource.Task takes no token
-                        await releaseWipe.Task.WaitAsync(cancellationToken);
+                        await pause.Resume.Task.WaitAsync(cancellationToken);
                         throw OutageException();
                     }
                 }
             };
-            var holdCommit = new HoldAfterCommit(() => accountsDeleted, wipeHeld, releaseWipe, throwAfterRelease: true);
+            List<IInterceptor> interceptors = [commandGate];
+            if (accountsDeleted)
+            {
+                interceptors.Add(pause);
+                interceptors.Add(new PrefillRunHistoryTests.LostCommitAnswer());
+            }
             DbContextOptions<AppDbContext> interceptedOptions = new DbContextOptionsBuilder<AppDbContext>()
                 .UseNpgsql(installation.Database.ConnectionString)
-                .AddInterceptors(commandGate, holdCommit)
+                .AddInterceptors(interceptors)
                 .Options;
             var interceptedContexts = new TestDbContextFactory(interceptedOptions);
             var interceptedAccess = new AccessService(
@@ -329,7 +333,7 @@ public sealed class AccountWipeDatabaseOutageTests
                     new AccountWipeClearsGameLoginsTests.WipeServices(installation.App, firstLookup.GetService);
 
                 Task wipeTask = controller.WipeAccountsAsync();
-                await wipeHeld.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                await pause.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
                 Assert.All(LoginPlatforms, platform => Assert.True(firstState.IsPersistentLoginClearOwed(platform)));
                 if (accountsDeleted)
@@ -376,7 +380,8 @@ public sealed class AccountWipeDatabaseOutageTests
                     {
                         if (accountsDeleted)
                         {
-                            Assert.True(IsCleared(secondDaemon, rig.Gateway, rig.ContainerId, rig.VolumeName, secondClient.LogoutCount, logoutsBefore: 0));
+                            Assert.True(PrefillContainerOrchestrationTests.IsOwedContainerSignedOutOrRemoved(
+                                rig.Gateway, rig.ContainerId, rig.VolumeName, secondClient, secondDaemon));
                         }
                         else
                         {
@@ -391,7 +396,7 @@ public sealed class AccountWipeDatabaseOutageTests
                 finally
                 {
                     PrefillDaemonServiceBase.BeginStopBudget(firstDaemons);
-                    releaseWipe.TrySetResult();
+                    pause.Resume.TrySetResult();
                     await Record.ExceptionAsync(() => wipeTask.WaitAsync(TimeSpan.FromSeconds(10)));
                     foreach ((_, PrefillDaemonServiceBase secondDaemon, _) in secondDaemons)
                     {
@@ -427,23 +432,12 @@ public sealed class AccountWipeDatabaseOutageTests
         await installation.SeedAsync(owner, member);
         UserSession ownerSession = (await installation.Sessions.CreateAccountSessionAsync(new DefaultHttpContext(), owner)).Session;
 
-        int outageStarted = 0;
         int databaseRestored = 0;
         int allowClear = 0;
-        bool IsDatabaseDown() => Volatile.Read(ref outageStarted) != 0 && Volatile.Read(ref databaseRestored) == 0;
-
-        var commitLanded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var releaseWipe = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var holdCommit = new HoldAfterCommit(
-            shouldHold: () =>
-            {
-                Volatile.Write(ref outageStarted, 1);
-                return !wipeEndsFirst;
-            },
-            entered: commitLanded,
-            release: releaseWipe,
-            throwAfterRelease: false);
+        var pause = new ResetPause();
         var lostCommit = new PrefillRunHistoryTests.LostCommitAnswer();
+        bool IsDatabaseDown() => (pause.Entered.Task.IsCompleted || lostCommit.Lost) && Volatile.Read(ref databaseRestored) == 0;
+
         var connectionRefusal = new ConnectionRefusal(IsDatabaseDown);
         var commandGate = new CleanupCommandGate
         {
@@ -465,9 +459,17 @@ public sealed class AccountWipeDatabaseOutageTests
             }
         };
 
+        List<IInterceptor> interceptors = [];
+        if (!wipeEndsFirst)
+        {
+            interceptors.Add(pause);
+        }
+        interceptors.Add(lostCommit);
+        interceptors.Add(connectionRefusal);
+        interceptors.Add(commandGate);
         DbContextOptions<AppDbContext> interceptedOptions = new DbContextOptionsBuilder<AppDbContext>()
             .UseNpgsql(installation.Database.ConnectionString)
-            .AddInterceptors(holdCommit, lostCommit, connectionRefusal, commandGate)
+            .AddInterceptors(interceptors)
             .Options;
         var interceptedContexts = new TestDbContextFactory(interceptedOptions);
         var interceptedAccess = new AccessService(
@@ -571,14 +573,14 @@ public sealed class AccountWipeDatabaseOutageTests
             else
             {
                 wipeTask = controller.WipeAccountsAsync();
-                await commitLanded.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                await pause.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
                 clearTask = PrefillDaemonServiceBase.ClearAllPersistentLoginsAsync(services, CancellationToken.None);
                 List<ClearPersistentLoginServiceResultDto> clearResults = await clearTask.WaitAsync(TimeSpan.FromSeconds(10));
                 Assert.Equal(3, clearResults.Count);
                 Assert.All(clearResults, result => Assert.False(result.Success));
 
-                releaseWipe.TrySetResult();
+                pause.Resume.TrySetResult();
                 Exception wipeFailure = await Assert.ThrowsAnyAsync<Exception>(() => wipeTask);
                 Assert.Contains("Connection lost", wipeFailure.ToString(), StringComparison.Ordinal);
             }
@@ -596,36 +598,20 @@ public sealed class AccountWipeDatabaseOutageTests
 
             foreach (ConcurrentPlatformRig rig in rigs)
             {
-                Assert.True(IsCleared(rig.Daemon, rig.Gateway, rig.ContainerId, rig.VolumeName, rig.Client.LogoutCount, logoutsBeforeRecovery[rig.Platform]));
+                Assert.True(PrefillContainerOrchestrationTests.IsOwedContainerSignedOutOrRemoved(
+                    rig.Gateway, rig.ContainerId, rig.VolumeName, rig.Client, rig.Daemon, logoutsBeforeRecovery[rig.Platform]));
                 Assert.False(rig.State.IsPersistentLoginClearOwed(rig.Platform));
             }
         }
         finally
         {
             releaseSteamLogout.TrySetResult();
-            releaseWipe.TrySetResult();
+            pause.Resume.TrySetResult();
             foreach (ConcurrentPlatformRig rig in rigs)
             {
                 rig.Daemon.Dispose();
             }
         }
-    }
-
-    private static bool IsCleared(
-        PrefillDaemonServiceBase daemon,
-        RecordingContainerGateway gateway,
-        string containerId,
-        string volumeName,
-        int logoutCount,
-        int logoutsBefore)
-    {
-        if (!gateway.ContainsContainer(containerId))
-        {
-            return !gateway.Volumes.Contains(volumeName);
-        }
-
-        DaemonSession? session = daemon.GetActivePersistentSession();
-        return logoutCount > logoutsBefore && session is { AuthState: not DaemonAuthState.Authenticated };
     }
 
     private static PostgresException OutageException()
@@ -645,32 +631,6 @@ public sealed class AccountWipeDatabaseOutageTests
         IStateService State,
         string ContainerId,
         string VolumeName);
-
-    private sealed class HoldAfterCommit(
-        Func<bool> shouldHold,
-        TaskCompletionSource entered,
-        TaskCompletionSource release,
-        bool throwAfterRelease) : DbTransactionInterceptor
-    {
-        private int _held;
-
-        public override async Task TransactionCommittedAsync(
-            DbTransaction transaction,
-            TransactionEndEventData evt,
-            CancellationToken cancellationToken = default)
-        {
-            if (shouldHold() && Interlocked.Exchange(ref _held, 1) == 0)
-            {
-                entered.TrySetResult();
-                // TaskCompletionSource.Task takes no token
-                await release.Task.WaitAsync(cancellationToken);
-                if (throwAfterRelease)
-                {
-                    throw OutageException();
-                }
-            }
-        }
-    }
 
     private sealed class ConnectionRefusal(Func<bool> isDown) : DbConnectionInterceptor
     {
