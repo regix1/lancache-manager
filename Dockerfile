@@ -130,7 +130,7 @@ LABEL org.opencontainers.image.description="Modern monitoring interface for LANC
 LABEL org.opencontainers.image.version="${VERSION}"
 LABEL org.opencontainers.image.vendor="LANCache Manager"
 LABEL org.opencontainers.image.source="https://github.com/regix1/lancache-manager"
-LABEL org.opencontainers.image.licenses="MIT"
+LABEL org.opencontainers.image.licenses="AGPL-3.0-only"
 LABEL io.lancache-manager.variant="${IMAGE_VARIANT}"
 
 # Set version as environment variable for runtime access
