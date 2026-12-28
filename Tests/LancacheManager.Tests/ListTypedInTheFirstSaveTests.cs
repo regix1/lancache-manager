@@ -57,7 +57,7 @@ public sealed class ListTypedInTheFirstSaveTests
             };
         Assert.IsType<OkObjectResult>((await scene.Controller<AccessController>(null).SetUpAsync(request)).Result);
         OidcSettings pending = Assert.IsType<OidcSettings>(scene.Access.GetLoginSettings("customOidc", setup: true));
-        HttpContext owner = await ReturnAsync(scene, pending.Revision, setup: true, "owner");
+        HttpContext owner = await ReturnAsync(scene, LoginKind.CustomOidc, pending.Revision, setup: true, "owner");
         Assert.Contains("loginTest=success", owner.Response.Headers.Location.ToString(), StringComparison.Ordinal);
 
         await using SignInModeScene restarted = scene.Restart(settings);
@@ -70,7 +70,7 @@ public sealed class ListTypedInTheFirstSaveTests
                 continue;
             }
             OidcSettings login = Assert.IsType<OidcSettings>(process.Access.GetLoginSettings("customOidc", setup: false));
-            HttpContext person = await ReturnAsync(process, login.Revision, setup: false, Member);
+            HttpContext person = await ReturnAsync(process, LoginKind.CustomOidc, login.Revision, setup: false, Member);
             if (!(await process.AuthenticateAsync(SetupSignInMeetsTheFirstAdministratorTests.SessionCookieOf(person))).Result.Succeeded)
                 wrong.Add($"{when} the person on the list ends at {person.Response.Headers.Location} without a session");
         }
@@ -78,12 +78,12 @@ public sealed class ListTypedInTheFirstSaveTests
     }
 
     /// <summary>The service sends the browser back with this identity.</summary>
-    private static Task<HttpContext> ReturnAsync(SignInModeScene scene, long revision, bool setup, string subject)
+    internal static Task<HttpContext> ReturnAsync(SignInModeScene scene, LoginKind kind, long revision, bool setup, string subject)
         => ExternalSignInDatabaseOutageTests.CallbackAsync(
-            LoginKind.CustomOidc,
+            kind,
             scene.Access,
             ActivatorUtilities.CreateInstance<ExternalSignInService>(scene.App),
-            ExternalSignInDatabaseOutageTests.Transaction("customOidc", revision, setup),
+            ExternalSignInDatabaseOutageTests.Transaction(AccessService.LoginId(kind), revision, setup),
             scene.App,
             cookie: null,
             subject: subject);

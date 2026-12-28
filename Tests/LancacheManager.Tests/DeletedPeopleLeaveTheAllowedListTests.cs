@@ -63,6 +63,8 @@ public sealed class DeletedPeopleLeaveTheAllowedListTests
         }
 
         var wrong = new List<string>();
+        if (LoginOf(scene, kind).AccountIds.ContainsValue(person.AccountId))
+            wrong.Add("the delete left the person's sign-in link in place");
         if (await SignInAsync(scene, kind, issuer, Deleted) is not null)
             wrong.Add("the deleted person signs in again with a new account");
         ExternalSignInResult? stayingAgain = await SignInAsync(scene, kind, issuer, Staying);

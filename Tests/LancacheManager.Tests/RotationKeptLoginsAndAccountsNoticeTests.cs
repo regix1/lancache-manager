@@ -30,7 +30,7 @@ public sealed class RotationKeptLoginsAndAccountsNoticeTests
         // A folder in place of the member's login file refuses the delete, while the delete of the missing active login succeeds.
         Directory.CreateDirectory(installation.Logins.SavedPath(memberId));
         IActionResult accountsKept = await installation.Rotation(ownerSession).RegenerateApiKeyAsync();
-        Assert.True(await MemberExistsAsync(installation, memberId), "the first rotation deleted the member, so it kept no accounts");
+        Assert.True(await installation.AccountExistsAsync(memberId), "the first rotation deleted the member, so it kept no accounts");
         var accountsKeptMessage = Assert.IsType<ApiKeyRegenerateResponse>(Assert.IsType<OkObjectResult>(accountsKept).Value).Message;
         Assert.Contains("Steam", accountsKeptMessage, StringComparison.Ordinal);
         Assert.Contains("Epic", accountsKeptMessage, StringComparison.Ordinal);
@@ -48,7 +48,7 @@ public sealed class RotationKeptLoginsAndAccountsNoticeTests
         // Both at once: the Steam login stays saved and the member comes back.
         await installation.SeedAsync(SignInModeScene.Account(memberId, "member", SessionType.User, mainAdmin: false));
         var bothKept = await RotateWithFailingDeletesAsync(installation, ownerSession);
-        Assert.True(File.Exists(credentials) && await MemberExistsAsync(installation, memberId), "the third rotation did not keep both, so it proves nothing");
+        Assert.True(File.Exists(credentials) && await installation.AccountExistsAsync(memberId), "the third rotation did not keep both, so it proves nothing");
 
         var accountsOnly = Notice(accountsKept);
         var loginsOnly = Notice(loginsKept);
@@ -111,12 +111,6 @@ public sealed class RotationKeptLoginsAndAccountsNoticeTests
         {
             installation.Logins.Storage.FailDelete = false;
         }
-    }
-
-    private static async Task<bool> MemberExistsAsync(SignInModeScene installation, Guid memberId)
-    {
-        await using var read = await installation.Database.Factory.CreateDbContextAsync();
-        return await read.UserAccounts.AnyAsync(account => account.Id == memberId);
     }
 
     /// <summary>The translated keys the dialog receives, in order.</summary>

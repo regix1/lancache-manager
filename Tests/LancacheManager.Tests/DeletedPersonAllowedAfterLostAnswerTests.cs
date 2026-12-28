@@ -41,8 +41,8 @@ public sealed class DeletedPersonAllowedAfterLostAnswerTests
 
         Assert.True(lost.Lost, "no commit lost its answer, so this test proves nothing");
         Assert.IsType<OkObjectResult>(answer);
-        Assert.False(await AccountExistsAsync(scene, deleted.AccountId), "the deleted person's account row still exists");
-        Assert.False(await AccountExistsAsync(scene, staying.AccountId), "the other deleted person's account row still exists");
+        Assert.False(await scene.AccountExistsAsync(deleted.AccountId), "the deleted person's account row still exists");
+        Assert.False(await scene.AccountExistsAsync(staying.AccountId), "the other deleted person's account row still exists");
 
         var wrong = new List<string>();
         if (await SignInGitHubAsync(scene, Deleted) is not null)
@@ -66,8 +66,8 @@ public sealed class DeletedPersonAllowedAfterLostAnswerTests
 
         Assert.True(lost.Lost, "no commit lost its answer, so this test proves nothing");
         Assert.IsType<OkObjectResult>(answer.Result);
-        Assert.False(await AccountExistsAsync(scene, deleted.AccountId), "the deleted person's account row still exists");
-        Assert.False(await AccountExistsAsync(scene, staying.AccountId), "the other deleted person's account row still exists");
+        Assert.False(await scene.AccountExistsAsync(deleted.AccountId), "the deleted person's account row still exists");
+        Assert.False(await scene.AccountExistsAsync(staying.AccountId), "the other deleted person's account row still exists");
         // An ordinary external sign-in is refused while no main administrator exists, so claim one first.
         Assert.True(await SetupSignInMeetsTheFirstAdministratorTests.CreateOwnerAsync(scene), "the new first administrator cannot be created");
 
@@ -113,7 +113,7 @@ public sealed class DeletedPersonAllowedAfterLostAnswerTests
         await scene.Controller<AccountsController>(ownerSession, contexts).DeleteAccountAsync(deleted.AccountId);
 
         Assert.True(lost.Lost || lostAutocommit, "no commit lost its answer, so this test proves nothing");
-        Assert.False(await AccountExistsAsync(scene, deleted.AccountId), "the deleted person's account row still exists");
+        Assert.False(await scene.AccountExistsAsync(deleted.AccountId), "the deleted person's account row still exists");
         Assert.Null(await SignInGitHubAsync(scene, Deleted));
     }
 
@@ -154,7 +154,7 @@ public sealed class DeletedPersonAllowedAfterLostAnswerTests
             failingState.FailStateWrites = false;
         }
 
-        Assert.False(await AccountExistsAsync(scene, deleted.AccountId), "the deleted person's account row still exists");
+        Assert.False(await scene.AccountExistsAsync(deleted.AccountId), "the deleted person's account row still exists");
 
         // Start a fresh set of services over the same database and state directory so startup reconciliation can run.
         await using SignInModeScene restarted = scene.Restart(new Dictionary<string, string?>());
@@ -262,7 +262,7 @@ public sealed class DeletedPersonAllowedAfterLostAnswerTests
             failingState.FailStateWrites = false;
         }
 
-        Assert.False(await AccountExistsAsync(scene, oldOwnerAccountId), "the old main administrator's account row still exists");
+        Assert.False(await scene.AccountExistsAsync(oldOwnerAccountId), "the old main administrator's account row still exists");
         Assert.True(
             await SetupSignInMeetsTheFirstAdministratorTests.CreateOwnerAsync(scene),
             "the new first administrator cannot be created");
@@ -304,7 +304,7 @@ public sealed class DeletedPersonAllowedAfterLostAnswerTests
             failingState.FailStateWrites = false;
         }
 
-        Assert.False(await AccountExistsAsync(scene, deleted.AccountId), "the deleted person's account row still exists");
+        Assert.False(await scene.AccountExistsAsync(deleted.AccountId), "the deleted person's account row still exists");
 
         await signIn.FinishAsync();
 
@@ -406,7 +406,7 @@ public sealed class DeletedPersonAllowedAfterLostAnswerTests
             // The deleted person's clean-up stays unfinished while state.json refuses writes.
         }
 
-        Assert.False(await AccountExistsAsync(scene, deleted.AccountId), "the deleted person's account row still exists");
+        Assert.False(await scene.AccountExistsAsync(deleted.AccountId), "the deleted person's account row still exists");
 
         UserSession? ownerAgain = await SignInViaGitHubCallbackAsync(scene, OwnerSubject);
         failingState.FailStateWrites = false;
@@ -434,7 +434,7 @@ public sealed class DeletedPersonAllowedAfterLostAnswerTests
             await TestDatabase.AllowWritesAsync(scene.Database.Factory);
         }
 
-        Assert.True(await AccountExistsAsync(scene, deleted.AccountId), "the failed delete removed the account row");
+        Assert.True(await scene.AccountExistsAsync(deleted.AccountId), "the failed delete removed the account row");
 
         ExternalSignInResult? beforeRestart = await SignInGitHubAsync(scene, Deleted);
         Assert.NotNull(beforeRestart);
@@ -460,14 +460,8 @@ public sealed class DeletedPersonAllowedAfterLostAnswerTests
     {
         string loginId = AccessService.LoginId(LoginKind.GitHub);
         OidcSettings login = Assert.IsType<OidcSettings>(scene.Access.GetLoginSettings(loginId, setup: false));
-        HttpContext callback = await ExternalSignInDatabaseOutageTests.CallbackAsync(
-            LoginKind.GitHub,
-            scene.Access,
-            ActivatorUtilities.CreateInstance<ExternalSignInService>(scene.App),
-            ExternalSignInDatabaseOutageTests.Transaction(loginId, login.Revision, setup: false),
-            scene.App,
-            cookie: null,
-            subject: subject);
+        HttpContext callback = await ListTypedInTheFirstSaveTests.ReturnAsync(
+            scene, LoginKind.GitHub, login.Revision, setup: false, subject);
         string cookie = SetupSignInMeetsTheFirstAdministratorTests.SessionCookieOf(callback);
         if (string.IsNullOrEmpty(cookie))
             return null;
@@ -491,10 +485,4 @@ public sealed class DeletedPersonAllowedAfterLostAnswerTests
 
     private static Task<ExternalSignInResult?> SignInGitHubAsync(SignInModeScene scene, string subject)
         => DeletedPeopleLeaveTheAllowedListTests.SignInAsync(scene, LoginKind.GitHub, GitHubEvents.Issuer, subject);
-
-    private static async Task<bool> AccountExistsAsync(SignInModeScene scene, Guid accountId)
-    {
-        await using AppDbContext context = await scene.Database.Factory.CreateDbContextAsync();
-        return await context.UserAccounts.AnyAsync(account => account.Id == accountId);
-    }
 }

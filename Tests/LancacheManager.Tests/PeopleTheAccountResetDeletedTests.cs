@@ -66,14 +66,8 @@ public sealed class PeopleTheAccountResetDeletedTests
         {
             return false;
         }
-        HttpContext callback = await ExternalSignInDatabaseOutageTests.CallbackAsync(
-            kind,
-            scene.Access,
-            ActivatorUtilities.CreateInstance<ExternalSignInService>(scene.App),
-            ExternalSignInDatabaseOutageTests.Transaction(login.Id, login.Revision, setup: false),
-            scene.App,
-            cookie: null,
-            subject: subject);
+        HttpContext callback = await ListTypedInTheFirstSaveTests.ReturnAsync(
+            scene, kind, login.Revision, setup: false, subject);
         return (await scene.AuthenticateAsync(SetupSignInMeetsTheFirstAdministratorTests.SessionCookieOf(callback))).Result.Succeeded;
     }
 }

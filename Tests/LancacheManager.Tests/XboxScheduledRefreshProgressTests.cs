@@ -1578,7 +1578,7 @@ public partial class XboxScheduledRefreshProgressTests
         /// <param name="createStorage">Makes the store of the saved login, so a test can make its read fail. Left null
         /// it is the app's own.</param>
         /// <param name="lifetime">The app's lifetime, for a test that stops the app; the service then runs one refresh as
-        /// soon as it is started. Left null none is registered.</param>
+        /// soon as it is started. Left null a default one is registered.</param>
         /// <param name="authTimeout">The limit of a request to Microsoft. Left null it is the client's own.</param>
         public Harness(
             HttpMessageHandler? catalogHandler = null,

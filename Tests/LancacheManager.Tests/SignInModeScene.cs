@@ -203,6 +203,13 @@ internal sealed class SignInModeScene : IAsyncDisposable
         return (usernames, liveSessions);
     }
 
+    /// <summary>Whether the account with <paramref name="accountId"/> exists.</summary>
+    internal async Task<bool> AccountExistsAsync(Guid accountId)
+    {
+        await using AppDbContext read = await Database.Factory.CreateDbContextAsync();
+        return await read.UserAccounts.AnyAsync(account => account.Id == accountId);
+    }
+
     /// <summary>The start-up step every start runs before the first request.</summary>
     public Task StartAsync()
         => new FirstAdminSessionResetService(
