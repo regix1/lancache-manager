@@ -5040,6 +5040,7 @@ public sealed class OperationRepairTests : IDisposable
                     .Options));
             services.AddSingleton(Datasources);
             services.AddSingleton(Capabilities);
+            services.AddSingleton(_ => Owner);
             services.AddSingleton<ISignalRNotificationService>(Notifications);
             services.AddSingleton(_detection);
             services.AddSingleton(_management);
