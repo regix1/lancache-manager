@@ -179,6 +179,22 @@ curl http://cache.lan:8080/api/system/setup
 
 预填充、缓存扫描和日志处理不会阻塞请求，而是立即返回操作 ID。可以轮询对应的状态端点，或订阅界面所使用的 SignalR hub。只带会话 Cookie 会被 hub 拒绝：每次连接前，请从 `GET /api/auth/hub-token` 读取 `token`，并通过 `X-Hub-Token` 请求头或地址中的 `access_token` 发送。
 
+## 2.0 中将移除的内容 { #going-away-in-20 }
+
+以下旧路由和字段目前仍然可用，将在 2.0.0 版本中一并移除。请在此之前更新使用它们的脚本。
+
+| 旧名称 | 位置 | 替代方案 |
+|---|---|---|
+| `PUT /api/epic/game-mappings/schedule/interval` | 路由 | `PUT /api/system/schedules/epicMapping`，请求体带 `intervalHours` 字段 |
+| `oidc` | `POST /api/auth/setup` 的请求体 | `login`，自定义服务的 `kind` 字段设为 `customOidc` |
+| `oidcDisplayName` | `GET /api/auth/status` 的响应 | `loginServices` 中的 `displayName`（仅包含可用的服务） |
+| `databaseError` | `GET /api/operations/{id}` 和 `GET /api/operations/runs` 的响应；实时消息 `LogProcessingComplete` 和 `OperationUpdated` | 无。错误记录在服务器日志中 |
+| `databaseRecordsDeleted` | 实时消息 `LogRemovalComplete` | 无 |
+| `servicesDetected` | 实时消息 `GameDetectionProgress` | `GameDetectionComplete` 中的 `totalServicesDetected` |
+| `datasourcesCleared` | 实时消息 `CacheClearingComplete` | 清理成功时取 `context` 中的 `count`。应用重启后才结束的清理不发送 `context` |
+| `reconnectAttempt`、`maxReconnectAttempts`、`processedMappings`、`mappingsApplied` | 实时消息 `DepotMappingProgress` 顶层字段 | `context` 中的同名字段 |
+| `downloadsUpdated` | 实时消息 `DepotMappingComplete` | `context` 中的 `mappingsApplied` |
+
 !!! note "API 不单独进行版本管理"
 
     端点会随功能增加，功能被替换时也会被移除。这里没有 `/v2`，也没有兼容性承诺，因此请固定所对接的镜像标签，并在升级后重新下载参考文件。

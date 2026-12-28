@@ -179,6 +179,22 @@ curl http://cache.lan:8080/api/system/setup
 
 Prefills, cache scans and log processing return an operation id immediately instead of blocking. Poll the matching status endpoint, or subscribe to the SignalR hubs the UI uses. A hub refuses the session cookie alone: before each connection, read `token` from `GET /api/auth/hub-token` and send it in the `X-Hub-Token` header, or as `access_token` in the address.
 
+## Going away in 2.0
+
+This route and these fields still work today and will be removed together in version 2.0.0. Update scripts that use them before upgrading.
+
+| Old | Where | Use instead |
+|---|---|---|
+| `PUT /api/epic/game-mappings/schedule/interval` | Route | `PUT /api/system/schedules/epicMapping` with `intervalHours` |
+| `oidc` | Body of `POST /api/auth/setup` | `login`, with `kind` set to `customOidc` for a custom service |
+| `oidcDisplayName` | Answer of `GET /api/auth/status` | `displayName` in `loginServices` (holds only services that can be used) |
+| `databaseError` | Answers of `GET /api/operations/{id}` and `GET /api/operations/runs`; live messages `LogProcessingComplete` and `OperationUpdated` | None. The server log has the error |
+| `databaseRecordsDeleted` | Live message `LogRemovalComplete` | None |
+| `servicesDetected` | Live message `GameDetectionProgress` | `totalServicesDetected` in `GameDetectionComplete` |
+| `datasourcesCleared` | Live message `CacheClearingComplete` | `count` in `context` when the clear succeeded. A clear that ends after a restart of the app sends no `context` |
+| `reconnectAttempt`, `maxReconnectAttempts`, `processedMappings`, `mappingsApplied` | Live message `DepotMappingProgress`, top level | The same names in `context` |
+| `downloadsUpdated` | Live message `DepotMappingComplete` | `mappingsApplied` in `context` |
+
 !!! note "The API is not separately versioned"
 
     Endpoints get added, and removed when a feature is replaced. There is no `/v2` and no compatibility promise, so pin the image tag you script against and re-download the reference after an upgrade.
