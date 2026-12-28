@@ -41,20 +41,12 @@ function Resolve-RepoPath([string]$Value)
 
 function Import-Roslyn
 {
-    $sdkLine = & dotnet --list-sdks | Select-Object -Last 1
-    if ($LASTEXITCODE -ne 0 -or $sdkLine -notmatch '^(\S+)\s+\[(.+)\]$')
-    {
-        throw 'Unable to locate a .NET SDK.'
-    }
-
-    $sdkPath = Join-Path $Matches[2] $Matches[1]
-    $roslynPath = Join-Path (Join-Path $sdkPath 'Roslyn') 'bincore'
     foreach ($assemblyName in @('Microsoft.CodeAnalysis.dll', 'Microsoft.CodeAnalysis.CSharp.dll'))
     {
-        $assemblyPath = Join-Path $roslynPath $assemblyName
+        $assemblyPath = Join-Path $PSHOME $assemblyName
         if (-not (Test-Path -LiteralPath $assemblyPath))
         {
-            throw "Unable to locate $assemblyName in $roslynPath."
+            throw "Unable to locate $assemblyName in $PSHOME."
         }
 
         [void][Reflection.Assembly]::LoadFrom($assemblyPath)

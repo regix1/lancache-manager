@@ -14,12 +14,8 @@ x86/
 bld/
 [Bb]in/
 [Oo]bj/
-[Ll]og/
-[Ll]ogs/
-
-# This source directory shares its name with runtime log directories.
-!Api/LancacheManager/Infrastructure/Services/Logs/
-!Api/LancacheManager/Infrastructure/Services/Logs/*.cs
+/[Ll]og/
+/[Ll]ogs/
 
 # Visual Studio cache/options
 .vs/
