@@ -30,8 +30,8 @@ Sign in, sessions, API keys, and per-user settings.
 
 Access: requires a signed-in session
 
-Lists the accounts the caller may see: every account for the owner, and only their own account
-for any other account holder.
+Lists the accounts the caller may see. The owner gets every account, an administrator gets
+every account but the owner's, and a user gets only their own.
 
 Response 200 (inline object): (no fields)
 
@@ -161,8 +161,8 @@ Response 200 (`AuthStatusResponse`): `isAuthenticated?: boolean`, `authenticatio
 
 Access: requires a signed-in session
 
-Lists sessions the caller may see: every session for the owner, and only their own sessions
-for any other account holder.
+Lists sessions the caller may see. The owner gets every session, an administrator gets every
+session but the owner's, and a user gets only their own.
 
 Parameters: `page`? (query): integer, `pageSize`? (query): integer
 Response 200 (`SessionListResponse`): `sessions?: SessionRecord[]`, `count?: integer`, `adminCount?: integer`, `userCount?: integer`, `guestCount?: integer`, `pagination: SessionListPage`, `historySessions?: SessionRecord[]`
@@ -222,8 +222,8 @@ Response 200 (`UserPreferencesDto`): `selectedTheme?: string?`, `sharpCorners?: 
 
 Access: requires a signed-in session
 
-Gets a session's preferences by ID. A session belonging to the owner answers as one that
-does not exist.
+Gets a session's preferences by ID. A session the caller may not see answers as one that does
+not exist.
 
 Parameters: `sessionId` (path): string
 Response 200 (`UserPreferencesDto`): `selectedTheme?: string?`, `sharpCorners?: boolean`, `disableFocusOutlines?: boolean`, `disableTooltips?: boolean`, `picsAlwaysVisible?: boolean`, `disableStickyNotifications?: boolean`, `useLocalTimezone?: boolean`, `useUtcTimezone?: boolean`, `use24HourFormat?: boolean`, `showDatasourceLabels?: boolean`, `refreshRate?: string?`, `refreshRateLocked?: boolean?`, `allowedTimeFormats?: array?`, `steamMaxThreadCount?: integer?`, `epicMaxThreadCount?: integer?`, `xboxMaxThreadCount?: integer?`, `battleNetMaxThreadCount?: integer?`, `riotMaxThreadCount?: integer?`
@@ -279,7 +279,7 @@ Access: requires a signed-in session
 Deletes every account, including the one that owns the installation, ends every session, and
 clears the game logins in the persistent prefill containers.
 
-Response 200 (`MessageResponse`): `success?: boolean`, `message?: string`
+Response 200 (`AccountWipeResponse`): `stageKey?: string?`, `failedLoginServices?: PrefillPlatform[]`, `success?: boolean`, `message?: string`
 
 ### POST /api/api-keys/regenerate
 
@@ -572,8 +572,8 @@ Response 200 (`MessageResponse`): `success?: boolean`, `message?: string`
 
 Access: requires a signed-in session
 
-Replaces a session's preferences by ID. A session belonging to the owner answers as one
-that does not exist, and a user-role account is refused any session its account does not hold.
+Replaces a session's preferences by ID. A session the caller may not see answers as one that
+does not exist.
 
 Parameters: `sessionId` (path): string
 Body (`UserPreferencesDto`): `selectedTheme?: string?`, `sharpCorners?: boolean`, `disableFocusOutlines?: boolean`, `disableTooltips?: boolean`, `picsAlwaysVisible?: boolean`, `disableStickyNotifications?: boolean`, `useLocalTimezone?: boolean`, `useUtcTimezone?: boolean`, `use24HourFormat?: boolean`, `showDatasourceLabels?: boolean`, `refreshRate?: string?`, `refreshRateLocked?: boolean?`, `allowedTimeFormats?: array?`, `steamMaxThreadCount?: integer?`, `epicMaxThreadCount?: integer?`, `xboxMaxThreadCount?: integer?`, `battleNetMaxThreadCount?: integer?`, `riotMaxThreadCount?: integer?`
@@ -593,8 +593,7 @@ Response 200 (`StateUpdateResponse`): `success?: boolean`
 
 Access: requires a signed-in session
 
-Revokes a session. A session belonging to the owner answers as one that does not exist, and a
-user-role account is refused any session its account does not hold.
+Revokes a session. A session the caller may not see answers as one that does not exist.
 
 Parameters: `id` (path): string
 Response 200 (`MessageResponse`): `success?: boolean`, `message?: string`
@@ -622,9 +621,9 @@ Response 200 (`MessageResponse`): `success?: boolean`, `message?: string`
 
 Access: requires a signed-in session
 
-Updates a single preference by key for a session by ID. A session belonging to the owner
-answers as one that does not exist, and a user-role account is refused any session its account
-does not hold or any admin-only key.
+Updates a single preference by key for a session by ID. A session the caller may not see
+answers as one that does not exist, and a user-role account is refused any admin-only key on
+its own session.
 
 Parameters: `sessionId` (path): string, `key` (path): string
 Body (`JsonElement`): (no fields)
@@ -651,8 +650,8 @@ Response 200: no body
 
 Access: requires a signed-in session
 
-Permanently deletes a session's row and history. A session belonging to the owner answers
-as one that does not exist, and a user-role account is refused any session its account does not hold.
+Permanently deletes a session's row and history. A session the caller may not see answers as
+one that does not exist.
 
 Parameters: `id` (path): string
 Response 200 (`MessageResponse`): `success?: boolean`, `message?: string`
@@ -1821,7 +1820,7 @@ Access: requires a signed-in session
 Reads the current credential challenge or login state, without waiting.
 
 Parameters: `sessionId` (path): string, `loginAttempt`? (query): integer
-Response 200 (`CredentialChallenge`): `type?: string`, `challengeId?: string`, `credentialType?: string`, `serverPublicKey?: string`, `email?: string?`, `authUrl?: string?`, `userCode?: string?`, `verificationUri?: string?`, `createdAt?: string`, `expiresAt?: string`, `duringPhoneApproval?: boolean`, `sessionId?: string?`, `operationId?: string?`, `loginAttempt?: integer?`
+Response 200 (`CredentialChallenge`): `type?: string`, `challengeId?: string`, `credentialType?: string`, `serverPublicKey?: string`, `email?: string?`, `authUrl?: string?`, `userCode?: string?`, `verificationUri?: string?`, `reasonCode?: string?`, `createdAt?: string`, `expiresAt?: string`, `duringPhoneApproval?: boolean`, `sessionId?: string?`, `operationId?: string?`, `loginAttempt?: integer?`
 
 ### GET /api/battlenet-daemon/sessions/{sessionId}/games
 
@@ -1854,7 +1853,7 @@ Access: requires a signed-in session
 Reads the current credential challenge or login state, without waiting.
 
 Parameters: `sessionId` (path): string, `loginAttempt`? (query): integer
-Response 200 (`CredentialChallenge`): `type?: string`, `challengeId?: string`, `credentialType?: string`, `serverPublicKey?: string`, `email?: string?`, `authUrl?: string?`, `userCode?: string?`, `verificationUri?: string?`, `createdAt?: string`, `expiresAt?: string`, `duringPhoneApproval?: boolean`, `sessionId?: string?`, `operationId?: string?`, `loginAttempt?: integer?`
+Response 200 (`CredentialChallenge`): `type?: string`, `challengeId?: string`, `credentialType?: string`, `serverPublicKey?: string`, `email?: string?`, `authUrl?: string?`, `userCode?: string?`, `verificationUri?: string?`, `reasonCode?: string?`, `createdAt?: string`, `expiresAt?: string`, `duringPhoneApproval?: boolean`, `sessionId?: string?`, `operationId?: string?`, `loginAttempt?: integer?`
 
 ### GET /api/epic-daemon/sessions/{sessionId}/games
 
@@ -1876,7 +1875,8 @@ Response 200 (inline object): (no fields)
 
 Access: requires a signed-in session
 
-Gets all active bans for the owner. Returns an empty list for the role "user".
+Gets all active bans. The owner gets every ban, an administrator gets every ban without the
+owner's acting session id, and a user gets an empty list.
 
 Parameters: `includeLifted`? (query): boolean
 Response 200 (inline object): (no fields)
@@ -1894,7 +1894,9 @@ Response 200 (inline object): (no fields)
 
 Access: requires a signed-in session
 
-Gets all prefill sessions (paginated), less the ones an account the caller may not see started.
+Gets all prefill sessions (paginated) the caller may see. The owner gets every session, an
+administrator gets every session but the owner's, and a user gets only their own plus
+always-on containers without the game account name.
 
 Parameters: `page`? (query): integer, `pageSize`? (query): integer, `status`? (query): string, `platform`? (query): string
 Response 200 (`PrefillSessionsResponse`): `sessions?: PrefillSessionDto[]`, `totalCount?: integer`, `page?: integer`, `pageSize?: integer`, `lastPrefillCacheIp?: string?`, `lastPrefillCacheIpSource?: string?`
@@ -1913,8 +1915,9 @@ Response 200 (inline object): (no fields)
 
 Access: requires a signed-in session
 
-Gets all currently active (in-memory) sessions, less the ones an account the caller may not see
-started.
+Gets all currently active (in-memory) sessions the caller may see. The owner gets every
+session, an administrator gets every session but the owner's, and a user gets only their own
+plus always-on containers without the game account name.
 
 Response 200 (inline object): (no fields)
 
@@ -1925,7 +1928,7 @@ Access: requires a signed-in session
 Reads the current credential challenge or login state, without waiting.
 
 Parameters: `sessionId` (path): string, `loginAttempt`? (query): integer
-Response 200 (`CredentialChallenge`): `type?: string`, `challengeId?: string`, `credentialType?: string`, `serverPublicKey?: string`, `email?: string?`, `authUrl?: string?`, `userCode?: string?`, `verificationUri?: string?`, `createdAt?: string`, `expiresAt?: string`, `duringPhoneApproval?: boolean`, `sessionId?: string?`, `operationId?: string?`, `loginAttempt?: integer?`
+Response 200 (`CredentialChallenge`): `type?: string`, `challengeId?: string`, `credentialType?: string`, `serverPublicKey?: string`, `email?: string?`, `authUrl?: string?`, `userCode?: string?`, `verificationUri?: string?`, `reasonCode?: string?`, `createdAt?: string`, `expiresAt?: string`, `duringPhoneApproval?: boolean`, `sessionId?: string?`, `operationId?: string?`, `loginAttempt?: integer?`
 
 ### GET /api/riot-daemon/sessions/{sessionId}/games
 
@@ -1958,7 +1961,7 @@ Access: requires a signed-in session
 Reads the current credential challenge or login state, without waiting.
 
 Parameters: `sessionId` (path): string, `loginAttempt`? (query): integer
-Response 200 (`CredentialChallenge`): `type?: string`, `challengeId?: string`, `credentialType?: string`, `serverPublicKey?: string`, `email?: string?`, `authUrl?: string?`, `userCode?: string?`, `verificationUri?: string?`, `createdAt?: string`, `expiresAt?: string`, `duringPhoneApproval?: boolean`, `sessionId?: string?`, `operationId?: string?`, `loginAttempt?: integer?`
+Response 200 (`CredentialChallenge`): `type?: string`, `challengeId?: string`, `credentialType?: string`, `serverPublicKey?: string`, `email?: string?`, `authUrl?: string?`, `userCode?: string?`, `verificationUri?: string?`, `reasonCode?: string?`, `createdAt?: string`, `expiresAt?: string`, `duringPhoneApproval?: boolean`, `sessionId?: string?`, `operationId?: string?`, `loginAttempt?: integer?`
 
 ### GET /api/steam-daemon/sessions/{sessionId}/games
 
@@ -1983,7 +1986,7 @@ Access: requires a signed-in session
 Reads the current credential challenge or login state, without waiting. A user-role account is refused.
 
 Parameters: `service`? (query): PrefillPlatform, `sessionId`? (query): string, `loginAttempt`? (query): integer
-Response 200 (`CredentialChallenge`): `type?: string`, `challengeId?: string`, `credentialType?: string`, `serverPublicKey?: string`, `email?: string?`, `authUrl?: string?`, `userCode?: string?`, `verificationUri?: string?`, `createdAt?: string`, `expiresAt?: string`, `duringPhoneApproval?: boolean`, `sessionId?: string?`, `operationId?: string?`, `loginAttempt?: integer?`
+Response 200 (`CredentialChallenge`): `type?: string`, `challengeId?: string`, `credentialType?: string`, `serverPublicKey?: string`, `email?: string?`, `authUrl?: string?`, `userCode?: string?`, `verificationUri?: string?`, `reasonCode?: string?`, `createdAt?: string`, `expiresAt?: string`, `duringPhoneApproval?: boolean`, `sessionId?: string?`, `operationId?: string?`, `loginAttempt?: integer?`
 
 ### GET /api/system/prefill/persistent/games
 
@@ -2105,7 +2108,7 @@ Access: requires a signed-in session
 Reads the current credential challenge or login state, without waiting.
 
 Parameters: `sessionId` (path): string, `loginAttempt`? (query): integer
-Response 200 (`CredentialChallenge`): `type?: string`, `challengeId?: string`, `credentialType?: string`, `serverPublicKey?: string`, `email?: string?`, `authUrl?: string?`, `userCode?: string?`, `verificationUri?: string?`, `createdAt?: string`, `expiresAt?: string`, `duringPhoneApproval?: boolean`, `sessionId?: string?`, `operationId?: string?`, `loginAttempt?: integer?`
+Response 200 (`CredentialChallenge`): `type?: string`, `challengeId?: string`, `credentialType?: string`, `serverPublicKey?: string`, `email?: string?`, `authUrl?: string?`, `userCode?: string?`, `verificationUri?: string?`, `reasonCode?: string?`, `createdAt?: string`, `expiresAt?: string`, `duringPhoneApproval?: boolean`, `sessionId?: string?`, `operationId?: string?`, `loginAttempt?: integer?`
 
 ### GET /api/xbox-daemon/sessions/{sessionId}/games
 
@@ -2161,7 +2164,7 @@ Starts or resumes the interactive login flow for the session.
 
 Parameters: `sessionId` (path): string
 Body (`SessionLoginRequest`): `loginId?: string?`
-Response 200 (`CredentialChallenge`): `type?: string`, `challengeId?: string`, `credentialType?: string`, `serverPublicKey?: string`, `email?: string?`, `authUrl?: string?`, `userCode?: string?`, `verificationUri?: string?`, `createdAt?: string`, `expiresAt?: string`, `duringPhoneApproval?: boolean`, `sessionId?: string?`, `operationId?: string?`, `loginAttempt?: integer?`
+Response 200 (`CredentialChallenge`): `type?: string`, `challengeId?: string`, `credentialType?: string`, `serverPublicKey?: string`, `email?: string?`, `authUrl?: string?`, `userCode?: string?`, `verificationUri?: string?`, `reasonCode?: string?`, `createdAt?: string`, `expiresAt?: string`, `duringPhoneApproval?: boolean`, `sessionId?: string?`, `operationId?: string?`, `loginAttempt?: integer?`
 
 ### POST /api/battlenet-daemon/sessions/{sessionId}/prefill
 
@@ -2237,7 +2240,7 @@ Starts or resumes the interactive login flow for the session.
 
 Parameters: `sessionId` (path): string
 Body (`SessionLoginRequest`): `loginId?: string?`
-Response 200 (`CredentialChallenge`): `type?: string`, `challengeId?: string`, `credentialType?: string`, `serverPublicKey?: string`, `email?: string?`, `authUrl?: string?`, `userCode?: string?`, `verificationUri?: string?`, `createdAt?: string`, `expiresAt?: string`, `duringPhoneApproval?: boolean`, `sessionId?: string?`, `operationId?: string?`, `loginAttempt?: integer?`
+Response 200 (`CredentialChallenge`): `type?: string`, `challengeId?: string`, `credentialType?: string`, `serverPublicKey?: string`, `email?: string?`, `authUrl?: string?`, `userCode?: string?`, `verificationUri?: string?`, `reasonCode?: string?`, `createdAt?: string`, `expiresAt?: string`, `duringPhoneApproval?: boolean`, `sessionId?: string?`, `operationId?: string?`, `loginAttempt?: integer?`
 
 ### POST /api/epic-daemon/sessions/{sessionId}/prefill
 
@@ -2360,7 +2363,7 @@ Starts or resumes the interactive login flow for the session.
 
 Parameters: `sessionId` (path): string
 Body (`SessionLoginRequest`): `loginId?: string?`
-Response 200 (`CredentialChallenge`): `type?: string`, `challengeId?: string`, `credentialType?: string`, `serverPublicKey?: string`, `email?: string?`, `authUrl?: string?`, `userCode?: string?`, `verificationUri?: string?`, `createdAt?: string`, `expiresAt?: string`, `duringPhoneApproval?: boolean`, `sessionId?: string?`, `operationId?: string?`, `loginAttempt?: integer?`
+Response 200 (`CredentialChallenge`): `type?: string`, `challengeId?: string`, `credentialType?: string`, `serverPublicKey?: string`, `email?: string?`, `authUrl?: string?`, `userCode?: string?`, `verificationUri?: string?`, `reasonCode?: string?`, `createdAt?: string`, `expiresAt?: string`, `duringPhoneApproval?: boolean`, `sessionId?: string?`, `operationId?: string?`, `loginAttempt?: integer?`
 
 ### POST /api/riot-daemon/sessions/{sessionId}/prefill
 
@@ -2436,7 +2439,7 @@ Starts or resumes the interactive login flow for the session.
 
 Parameters: `sessionId` (path): string
 Body (`SessionLoginRequest`): `loginId?: string?`
-Response 200 (`CredentialChallenge`): `type?: string`, `challengeId?: string`, `credentialType?: string`, `serverPublicKey?: string`, `email?: string?`, `authUrl?: string?`, `userCode?: string?`, `verificationUri?: string?`, `createdAt?: string`, `expiresAt?: string`, `duringPhoneApproval?: boolean`, `sessionId?: string?`, `operationId?: string?`, `loginAttempt?: integer?`
+Response 200 (`CredentialChallenge`): `type?: string`, `challengeId?: string`, `credentialType?: string`, `serverPublicKey?: string`, `email?: string?`, `authUrl?: string?`, `userCode?: string?`, `verificationUri?: string?`, `reasonCode?: string?`, `createdAt?: string`, `expiresAt?: string`, `duringPhoneApproval?: boolean`, `sessionId?: string?`, `operationId?: string?`, `loginAttempt?: integer?`
 
 ### POST /api/steam-daemon/sessions/{sessionId}/prefill
 
@@ -2496,7 +2499,7 @@ Response 200: no body
 
 Access: requires a signed-in session
 
-Clears logins for every registered service.
+Clears logins for every registered service that has one: Steam, Epic and Xbox.
 
 Response 200 (`ClearPersistentLoginsResponseDto`): `services: ClearPersistentLoginServiceResultDto[]`
 
@@ -2525,7 +2528,7 @@ Access: requires a signed-in session
 Starts or resumes the interactive login flow for the running persistent session.
 
 Body (`PersistentLoginRequest`): `service: PrefillPlatform`, `sessionId?: string?`, `reuseIntegration?: boolean`, `loginId?: string?`
-Response 200 (`CredentialChallenge`): `type?: string`, `challengeId?: string`, `credentialType?: string`, `serverPublicKey?: string`, `email?: string?`, `authUrl?: string?`, `userCode?: string?`, `verificationUri?: string?`, `createdAt?: string`, `expiresAt?: string`, `duringPhoneApproval?: boolean`, `sessionId?: string?`, `operationId?: string?`, `loginAttempt?: integer?`
+Response 200 (`CredentialChallenge`): `type?: string`, `challengeId?: string`, `credentialType?: string`, `serverPublicKey?: string`, `email?: string?`, `authUrl?: string?`, `userCode?: string?`, `verificationUri?: string?`, `reasonCode?: string?`, `createdAt?: string`, `expiresAt?: string`, `duringPhoneApproval?: boolean`, `sessionId?: string?`, `operationId?: string?`, `loginAttempt?: integer?`
 
 ### POST /api/system/prefill/persistent/logout
 
@@ -2600,7 +2603,7 @@ Response 200 (`ScheduledPrefillConfigDto`): `version: integer`, `maxServiceRunti
 
 Access: requires a signed-in session
 
-Runs one named platform's scheduled prefill immediately, leaving every other platform alone.
+Runs one schedule of the named platform immediately, leaving every other schedule alone.
 
 Parameters: `platform` (path): PrefillPlatform, `scheduleId` (path): string
 Response 202: no body
@@ -2643,7 +2646,7 @@ Starts or resumes the interactive login flow for the session.
 
 Parameters: `sessionId` (path): string
 Body (`SessionLoginRequest`): `loginId?: string?`
-Response 200 (`CredentialChallenge`): `type?: string`, `challengeId?: string`, `credentialType?: string`, `serverPublicKey?: string`, `email?: string?`, `authUrl?: string?`, `userCode?: string?`, `verificationUri?: string?`, `createdAt?: string`, `expiresAt?: string`, `duringPhoneApproval?: boolean`, `sessionId?: string?`, `operationId?: string?`, `loginAttempt?: integer?`
+Response 200 (`CredentialChallenge`): `type?: string`, `challengeId?: string`, `credentialType?: string`, `serverPublicKey?: string`, `email?: string?`, `authUrl?: string?`, `userCode?: string?`, `verificationUri?: string?`, `reasonCode?: string?`, `createdAt?: string`, `expiresAt?: string`, `duringPhoneApproval?: boolean`, `sessionId?: string?`, `operationId?: string?`, `loginAttempt?: integer?`
 
 ### POST /api/xbox-daemon/sessions/{sessionId}/prefill
 
