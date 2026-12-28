@@ -909,11 +909,16 @@ function formatNotices({
   return lines.join('\n');
 }
 
-export function checkNotices(repoRoot = REPO_ROOT) {
+function readDependencyChecksum(repoRoot) {
   const packageLock = readFileSync(resolve(repoRoot, PACKAGE_LOCK_FILE), 'utf8');
   const cargoLock = readFileSync(resolve(repoRoot, CARGO_LOCK_FILE), 'utf8');
   const project = readFileSync(resolve(repoRoot, PROJECT_FILE), 'utf8');
-  const expectedHash = sha256Hex(dependencyList({ packageLock, cargoLock, project }).join('\n'));
+  const depsHash = sha256Hex(dependencyList({ packageLock, cargoLock, project }).join('\n'));
+  return { project, depsHash };
+}
+
+export function checkNotices(repoRoot = REPO_ROOT) {
+  const { project, depsHash: expectedHash } = readDependencyChecksum(repoRoot);
 
   const noticesPath = resolve(repoRoot, NOTICES_FILE);
   if (!existsSync(noticesPath)) {
@@ -961,10 +966,7 @@ export function checkNotices(repoRoot = REPO_ROOT) {
 }
 
 async function writeNotices() {
-  const packageLock = readFileSync(resolve(REPO_ROOT, PACKAGE_LOCK_FILE), 'utf8');
-  const cargoLock = readFileSync(resolve(REPO_ROOT, CARGO_LOCK_FILE), 'utf8');
-  const project = readFileSync(resolve(REPO_ROOT, PROJECT_FILE), 'utf8');
-  const depsHash = sha256Hex(dependencyList({ packageLock, cargoLock, project }).join('\n'));
+  const { depsHash } = readDependencyChecksum(REPO_ROOT);
 
   const nugetResult = nugetParts();
   const sourceResult = await steamKitSource({
