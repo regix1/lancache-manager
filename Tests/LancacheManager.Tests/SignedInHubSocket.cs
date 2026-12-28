@@ -3,6 +3,7 @@ using System.Net.WebSockets;
 using System.Security.Claims;
 using System.Text;
 using System.Text.Encodings.Web;
+using System.Text.Json;
 using LancacheManager.Core.Services;
 using LancacheManager.Security;
 using Microsoft.AspNetCore.Authentication;
@@ -155,6 +156,17 @@ internal sealed class SignedInHubSocket : IDisposable
         TimeSpan timeout,
         CancellationToken cancellationToken = default)
         => await ReadFrameContainingAsync(marker, timeout, cancellationToken) is not null;
+
+    internal async Task<JsonElement> CallAsync(string method, string invocationId, TimeSpan timeout)
+    {
+        await SendFrameAsync(
+            $"{{\"type\":1,\"invocationId\":\"{invocationId}\",\"target\":\"{method}\",\"arguments\":[]}}\u001e", timeout);
+        string? frame = await ReadFrameContainingAsync($"\"invocationId\":\"{invocationId}\"", timeout);
+        Assert.True(frame is not null, $"no answer for {method} ({invocationId})");
+        using JsonDocument document = JsonDocument.Parse(frame);
+        Assert.True(document.RootElement.TryGetProperty("result", out JsonElement result), frame);
+        return result.Clone();
+    }
 
     private string? TakeNextFrame()
     {

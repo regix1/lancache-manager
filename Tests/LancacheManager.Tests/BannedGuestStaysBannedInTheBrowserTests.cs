@@ -312,16 +312,8 @@ public sealed class BannedGuestStaysBannedInTheBrowserTests
     }
 
     /// <summary>Calls the hub method the Prefill page calls and returns its result.</summary>
-    private static async Task<JsonElement> OpenPrefillAsync(SignedInHubSocket page)
-    {
-        await page.SendFrameAsync(
-            "{\"type\":1,\"invocationId\":\"open\",\"target\":\"OpenSessionAsync\",\"arguments\":[]}\u001e", Bound);
-        string? frame = await page.ReadFrameContainingAsync("\"invocationId\":\"open\"", Bound);
-        Assert.True(frame is not null, "the live connection closed or never answered the prefill's start");
-        using JsonDocument answer = JsonDocument.Parse(frame);
-        Assert.True(answer.RootElement.TryGetProperty("result", out JsonElement result), frame);
-        return result.Clone();
-    }
+    private static Task<JsonElement> OpenPrefillAsync(SignedInHubSocket page)
+        => page.CallAsync("OpenSessionAsync", "open", Bound);
 
     /// <summary>The key of the refusal, or that the prefill was opened.</summary>
     private static string AnswerOf(JsonElement result)

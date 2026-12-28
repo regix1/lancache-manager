@@ -215,14 +215,6 @@ public sealed class PrefillHubMethodNamesTests
         }
     }
 
-    private static async Task<JsonElement> GetStartAsync(SignedInHubSocket socket, string invocationId)
-    {
-        await socket.SendFrameAsync(
-            $"{{\"type\":1,\"invocationId\":\"{invocationId}\",\"target\":\"GetStart\",\"arguments\":[]}}\u001e", _wait);
-        string? frame = await socket.ReadFrameContainingAsync($"\"invocationId\":\"{invocationId}\"", _wait);
-        Assert.True(frame is not null, $"no answer for GetStart ({invocationId})");
-        using JsonDocument document = JsonDocument.Parse(frame);
-        Assert.True(document.RootElement.TryGetProperty("result", out JsonElement result), frame);
-        return result.Clone();
-    }
+    private static Task<JsonElement> GetStartAsync(SignedInHubSocket socket, string invocationId)
+        => socket.CallAsync("GetStart", invocationId, _wait);
 }
