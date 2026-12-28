@@ -829,8 +829,16 @@ public sealed class ScheduledPrefillService : ConfigurableScheduledService, ISch
             {
                 if (serviceRun.RestoredRun is null)
                     serviceRun.Token.ThrowIfCancellationRequested();
-                result = await RunServiceAsync(
-                    serviceRun, serviceProvider, notifications, config, tickAdopt);
+                try
+                {
+                    result = await RunServiceAsync(
+                        serviceRun, serviceProvider, notifications, config, tickAdopt);
+                }
+                catch (ConflictException ex) when (ex.StageKey == "errors.prefill.persistentContainerBusy")
+                {
+                    // Any busy refusal during adopt, session-end check, or prefill start leaves the schedule due.
+                    result = await ReportContainerBusyAsync(notifications, serviceRun);
+                }
             }
             else
             {
@@ -1459,11 +1467,6 @@ public sealed class ScheduledPrefillService : ConfigurableScheduledService, ISch
         {
             // The live session refused the run before the daemon was asked: an image update, a recovery or a sign-in
             // holds it, or the container restarted with a new daemon.
-            return await ReportContainerBusyAsync(notifications, serviceRun);
-        }
-        catch (ConflictException ex) when (ex.StageKey == "errors.prefill.persistentContainerBusy")
-        {
-            // The same refusal while the session is logging out.
             return await ReportContainerBusyAsync(notifications, serviceRun);
         }
         var run = daemon.GetRun(session.Id, serviceRun.OperationId);
