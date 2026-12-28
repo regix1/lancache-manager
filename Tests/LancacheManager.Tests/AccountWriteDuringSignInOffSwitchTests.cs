@@ -37,7 +37,12 @@ public sealed class AccountWriteDuringSignInOffSwitchTests
         await using SignInModeScene installation = await SignInModeScene.GitHubInstallationAsync(AccountMode.ApiKeyOidc, login =>
         {
             if (!owner)
+            {
+                // Matches GitHubEvents.TicketReceived and OidcEvents.TokenValidated, which require the
+                // subject on AllowedSubjects before calling TryCreateSessionAsync.
+                login.AllowedSubjects = ["member-subject"];
                 return;
+            }
             login.OwnerIssuer = GitHubIssuer;
             login.OwnerSubject = "owner-subject";
             login.OwnerAccountId = ownerAccountId;

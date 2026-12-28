@@ -506,6 +506,7 @@ public class AccountsController : ControllerBase
         await AccessService.ClearGameLoginsAsync(HttpContext.RequestServices, ids, CancellationToken.None);
 
         await _accountWriteLock.WaitAsync();
+        bool saveConflicted = false;
         try
         {
             if (!await context.UserAccounts.AnyAsync(a => a.Id == account.Id))
@@ -533,6 +534,7 @@ public class AccountsController : ControllerBase
             catch (DbUpdateConcurrencyException)
             {
                 // Another writer deleted the row, or the delete saved and its answer was lost.
+                saveConflicted = true;
             }
         }
         finally
@@ -562,6 +564,22 @@ public class AccountsController : ControllerBase
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Game logins were not all cleared after account {AccountId} was deleted", account.Id);
+            }
+        }
+
+        if (saveConflicted)
+        {
+            Guid? callerId = caller?.Id;
+            Guid? sessionId = session?.Id;
+            await using AppDbContext auditContext = await _dbContextFactory.CreateDbContextAsync();
+            bool ownEntrySaved = await auditContext.IdentityAuditEntries.AnyAsync(entry =>
+                entry.Event == IdentityAuditEvent.AccountDeleted
+                && entry.TargetAccountId == account.Id
+                && entry.PerformedByAccountId == callerId
+                && entry.PerformedBySessionId == sessionId);
+            if (!ownEntrySaved)
+            {
+                return NotFoundAccount();
             }
         }
 
