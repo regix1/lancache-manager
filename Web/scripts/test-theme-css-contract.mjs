@@ -5,7 +5,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
 import ts from 'typescript';
-import { collectNodes, cssFiles, parseSource, tagNameOf } from './source-contracts.mjs';
+import { collectNodes, cssFiles, cssRules, parseSource, tagNameOf } from './source-contracts.mjs';
 import { classesOf } from './class-names.mjs';
 import { compileToUrl, loadThemeService, localFunction } from './transpile-module.mjs';
 
@@ -208,13 +208,6 @@ test('dark themes float menus and popovers on a lighter fill and a border, with 
   }
   assert.deepEqual(missing, []);
 });
-
-/** Every innermost `selector { body }` rule of a stylesheet, comments removed. */
-const cssRules = (css) =>
-  [...css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((match) => [
-    match[1],
-    match[2]
-  ]);
 
 // The shared menus and the feature popovers that take the same colors. Their background, border,
 // option hover, selected and focus colors live in dropdowns.css only, so one change there reaches

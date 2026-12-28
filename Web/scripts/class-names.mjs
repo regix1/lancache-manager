@@ -6,7 +6,7 @@ import { attributeOf, collectNodes } from './source-contracts.mjs';
 const HIDING_CLASSES = new Set(['hidden', 'invisible', 'sr-only', 'opacity-0']);
 const hides = (token) => HIDING_CLASSES.has(token.split(':').at(-1));
 
-const isTextPiece = (node) =>
+export const isTextPiece = (node) =>
   ts.isStringLiteral(node) ||
   ts.isNoSubstitutionTemplateLiteral(node) ||
   ts.isTemplateHead(node) ||

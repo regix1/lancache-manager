@@ -57,6 +57,13 @@ export function* cssFiles(target) {
   }
 }
 
+/** Removes block comments from CSS source text. */
+export const stripCssComments = (css) => css.replace(/\/\*[\s\S]*?\*\//g, '');
+
+/** Every innermost `selector { body }` rule of a stylesheet, comments removed. */
+export const cssRules = (css) =>
+  [...stripCssComments(css).matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((match) => [match[1], match[2]]);
+
 export function parseSource(file, text) {
   const source = ts.createSourceFile(
     file,

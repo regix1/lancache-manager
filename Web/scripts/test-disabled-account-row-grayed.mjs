@@ -5,7 +5,7 @@ import test from 'node:test';
 import React from 'react';
 import typescript from 'typescript';
 import { featureTree, inert } from './component-tree.mjs';
-import { cssFiles, repository } from './source-contracts.mjs';
+import { cssFiles, cssRules, repository } from './source-contracts.mjs';
 import { bindLifted, liftConstArrow, make } from './transpile-module.mjs';
 
 /**
@@ -70,16 +70,6 @@ const classesOf = (tree) =>
     )
   );
 
-/** Every rule in the app's stylesheets, as selector and body. */
-const cssRules = () => {
-  return [...cssFiles(path.join(repository, 'Web', 'src'))].flatMap((file) =>
-    [...readFileSync(file, 'utf8').matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((match) => ({
-      selector: match[1].replace(/\/\*[\s\S]*?\*\//g, '').trim(),
-      body: match[2]
-    }))
-  );
-};
-
 const account = (isDisabled) => ({
   id: isDisabled ? 'disabled-member' : 'enabled-member',
   username: isDisabled ? 'disabled-member' : 'enabled-member',
@@ -94,14 +84,16 @@ test('a disabled account reads grayed out in the Users list and can still be pic
   const disabled = drawnRow(account(true));
   const enabledClasses = classesOf(enabled.tree);
   const added = [...classesOf(disabled.tree)].filter((name) => !enabledClasses.has(name));
-  const rules = cssRules();
+  const rules = [...cssFiles(path.join(repository, 'Web', 'src'))].flatMap((file) =>
+    cssRules(readFileSync(file, 'utf8'))
+  );
   const wrong = [];
 
   const grays = added.filter((name) =>
     rules.some(
-      (rule) =>
-        new RegExp(`\\.${name}(?![\\w-])`).test(rule.selector) &&
-        /(^|;|\s)color\s*:\s*var\(--[\w-]*(muted|disabled)[\w-]*\)/.test(rule.body)
+      ([selector, body]) =>
+        new RegExp(`\\.${name}(?![\\w-])`).test(selector) &&
+        /(^|;|\s)color\s*:\s*var\(--[\w-]*(muted|disabled)[\w-]*\)/.test(body)
     )
   );
   if (grays.length === 0)
@@ -113,9 +105,9 @@ test('a disabled account reads grayed out in the Users list and can still be pic
   for (const name of added) {
     if (
       rules.some(
-        (rule) =>
-          new RegExp(`\\.${name}$`).test(rule.selector.split(',').at(-1).trim()) &&
-          /(^|;|\s)opacity\s*:/.test(rule.body)
+        ([selector, body]) =>
+          new RegExp(`\\.${name}$`).test(selector.split(',').at(-1).trim()) &&
+          /(^|;|\s)opacity\s*:/.test(body)
       )
     )
       wrong.push(`the stylesheets fade the whole disabled row with opacity (.${name})`);

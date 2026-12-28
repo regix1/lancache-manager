@@ -3,13 +3,18 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import ts from 'typescript';
+import { isTextPiece } from './class-names.mjs';
+import { appFile } from './component-tree.mjs';
 import {
+  attributeOf,
   collectNodes,
   cssFiles,
+  cssRules,
   normalizePath,
   parseSource,
   repository,
   sourceFiles,
+  stripCssComments,
   tagNameOf
 } from './source-contracts.mjs';
 import {
@@ -89,23 +94,13 @@ for (const color of allColors) {
   }
 }
 
-const stripCssComments = (css) => css.replace(/\/\*[\s\S]*?\*\//g, '');
-
 const themeVarsInText = (text) =>
   [...text.matchAll(/--theme-[a-z0-9-]+(?![a-z0-9-])/g)].map((m) => m[0]);
 
 const themeVarsInScript = (relativePath, text) => {
   const sourceFile = parseSource(relativePath, text);
   const found = new Set();
-  for (const node of collectNodes(
-    sourceFile,
-    (item) =>
-      ts.isStringLiteral(item) ||
-      ts.isNoSubstitutionTemplateLiteral(item) ||
-      ts.isTemplateHead(item) ||
-      ts.isTemplateMiddle(item) ||
-      ts.isTemplateTail(item)
-  )) {
+  for (const node of collectNodes(sourceFile, isTextPiece)) {
     for (const varName of themeVarsInText(node.text)) {
       found.add(varName);
     }
@@ -114,11 +109,8 @@ const themeVarsInScript = (relativePath, text) => {
 };
 
 const checkboxVarsFromFormsCss = () => {
-  const css = stripCssComments(readFileSync(FORMS_CSS, 'utf8'));
   const found = new Set();
-  for (const match of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
-    const selector = match[1];
-    const body = match[2];
+  for (const [selector, body] of cssRules(readFileSync(FORMS_CSS, 'utf8'))) {
     if (!selector.includes('.themed-checkbox')) continue;
     for (const varName of themeVarsInText(body)) {
       if (varToKeys.has(varName)) found.add(varName);
@@ -135,24 +127,6 @@ const webSources = sourceFiles()
   }));
 const sourceByPath = new Map(webSources.map((entry) => [entry.shown, entry.text]));
 
-const resolveLocalImport = (fromPath, specifier) => {
-  let base;
-  if (specifier.startsWith('.')) {
-    base = path.posix.normalize(path.posix.join(path.posix.dirname(fromPath), specifier));
-  } else if (specifier.startsWith('@/')) {
-    base = `Web/src/${specifier.slice(2)}`;
-  } else if (specifier.startsWith('@components/')) {
-    base = `Web/src/components/${specifier.slice('@components/'.length)}`;
-  } else {
-    return null;
-  }
-  for (const suffix of ['', '.ts', '.tsx', '/index.ts', '/index.tsx']) {
-    const candidate = base + suffix;
-    if (sourceByPath.has(candidate)) return candidate;
-  }
-  return null;
-};
-
 const directImportsOf = (filePath) => {
   const text = sourceByPath.get(filePath);
   if (!text) return [];
@@ -166,8 +140,8 @@ const directImportsOf = (filePath) => {
     ) {
       if (ts.isImportDeclaration(statement) && statement.importClause?.isTypeOnly) continue;
       if (ts.isExportDeclaration(statement) && statement.isTypeOnly) continue;
-      const target = resolveLocalImport(filePath, statement.moduleSpecifier.text);
-      if (target) targets.push(target);
+      const target = appFile(statement.moduleSpecifier.text, filePath.slice('Web/'.length));
+      if (target !== null) targets.push(`Web/${target}`);
     }
   }
   for (const node of collectNodes(
@@ -178,8 +152,8 @@ const directImportsOf = (filePath) => {
       item.arguments.length === 1 &&
       ts.isStringLiteral(item.arguments[0])
   )) {
-    const target = resolveLocalImport(filePath, node.arguments[0].text);
-    if (target) targets.push(target);
+    const target = appFile(node.arguments[0].text, filePath.slice('Web/'.length));
+    if (target !== null) targets.push(`Web/${target}`);
   }
   return targets;
 };
@@ -189,20 +163,20 @@ const rendersNativeCheckbox = (filePath) => {
   if (!text || !filePath.endsWith('.tsx')) return false;
   const sourceFile = parseSource(filePath, text);
   return (
-    collectNodes(
-      sourceFile,
-      (node) =>
-        (ts.isJsxSelfClosingElement(node) || ts.isJsxOpeningElement(node)) &&
-        tagNameOf(node) === 'input' &&
-        node.attributes.properties.some(
-          (property) =>
-            ts.isJsxAttribute(property) &&
-            property.name.getText(sourceFile) === 'type' &&
-            property.initializer !== undefined &&
-            ts.isStringLiteral(property.initializer) &&
-            property.initializer.text === 'checkbox'
-        )
-    ).length > 0
+    collectNodes(sourceFile, (node) => {
+      if (
+        !(ts.isJsxSelfClosingElement(node) || ts.isJsxOpeningElement(node)) ||
+        tagNameOf(node) !== 'input'
+      ) {
+        return false;
+      }
+      const initializer = attributeOf(sourceFile, node, 'type')?.initializer;
+      return (
+        initializer !== undefined &&
+        ts.isStringLiteral(initializer) &&
+        initializer.text === 'checkbox'
+      );
+    }).length > 0
   );
 };
 
