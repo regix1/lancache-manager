@@ -162,7 +162,7 @@ public sealed class UserRoleRefusalTests
             if (question.StatusCode != HttpStatusCode.NotFound)
                 wrong.Add($"GET {QuestionRoute} answered an admin {(int)question.StatusCode}, not 404");
         }
-        foreach (var (route, expected, send) in requests)
+        foreach ((string route, HttpStatusCode expected, Func<Task<HttpResponseMessage>> send) in requests)
         {
             using var answer = await send();
             if (answer.StatusCode != expected)

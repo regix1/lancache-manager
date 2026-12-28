@@ -1,6 +1,8 @@
 using System.Reflection;
 using LancacheManager.Core.Services;
+using LancacheManager.Infrastructure.Data;
 using LancacheManager.Models;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace LancacheManager.Tests;
@@ -11,7 +13,7 @@ public sealed class PrefillStartProgressTests
     public void SetStartStepDoesNothingWithoutARecordAndUsesOldestRecordForTwoStarts()
     {
         using var doubles = new PrefillContainerOrchestrationTests();
-        var (_, database) = PrefillContainerOrchestrationTests.NewDatabase();
+        (_, IDbContextFactory<AppDbContext> database) = PrefillContainerOrchestrationTests.NewDatabase();
         var sessions = new PrefillSessionService(database, NullLogger<PrefillSessionService>.Instance);
         var gateway = new RecordingContainerGateway();
         using PrefillDaemonServiceBase daemon = PrefillContainerOrchestrationTests.BuildDaemon(

@@ -36,9 +36,9 @@ public sealed class MainAdminSessionProtectionTests
         var guestSession = await SeedSessionAsync(database.Factory, account: null, sessionType: SessionType.Guest);
         var revokedOwnerSession = await SeedSessionAsync(database.Factory, owner, revoked: true);
 
-        var adminListed = await ListSessionsAsync(database, adminSession);
-        var adminIds = adminListed.Sessions.Select(s => s.Id).ToArray();
-        var adminHistoryIds = adminListed.HistorySessions.Select(s => s.Id).ToArray();
+        SessionListResponse adminListed = await ListSessionsAsync(database, adminSession);
+        Guid[] adminIds = adminListed.Sessions.Select(s => s.Id).ToArray();
+        Guid[] adminHistoryIds = adminListed.HistorySessions.Select(s => s.Id).ToArray();
 
         Assert.DoesNotContain(ownerSession.Id, adminIds);
         Assert.DoesNotContain(revokedOwnerSession.Id, adminHistoryIds);
@@ -50,8 +50,8 @@ public sealed class MainAdminSessionProtectionTests
         Assert.DoesNotContain(adminListed.Sessions, session => session.Username == owner.Username);
         Assert.DoesNotContain(adminListed.HistorySessions, session => session.Username == owner.Username);
 
-        var readerListed = await ListSessionsAsync(database, readerSession);
-        var readerIds = readerListed.Sessions.Select(s => s.Id).ToArray();
+        SessionListResponse readerListed = await ListSessionsAsync(database, readerSession);
+        Guid[] readerIds = readerListed.Sessions.Select(s => s.Id).ToArray();
 
         Assert.Equal([readerSession.Id], readerIds);
         Assert.Empty(readerListed.HistorySessions);
@@ -160,15 +160,15 @@ public sealed class MainAdminSessionProtectionTests
         var prefillSessions = new PrefillSessionService(
             database.Factory, NullLogger<PrefillSessionService>.Instance);
 
-        var (adminListed, adminTotalCount) = await prefillSessions.GetSessionsAsync(adminSession);
-        var adminIds = adminListed.Select(s => s.SessionId).ToArray();
+        (List<PrefillSession> adminListed, int adminTotalCount) = await prefillSessions.GetSessionsAsync(adminSession);
+        string[] adminIds = adminListed.Select(s => s.SessionId).ToArray();
 
         Assert.DoesNotContain("ownerdaemon00001", adminIds);
         Assert.Contains("admindaemon00001", adminIds);
         Assert.Contains("guestdaemon00001", adminIds);
         Assert.Equal(2, adminTotalCount);
 
-        var (readerListed, readerTotalCount) = await prefillSessions.GetSessionsAsync(readerSession);
+        (List<PrefillSession> readerListed, int readerTotalCount) = await prefillSessions.GetSessionsAsync(readerSession);
 
         Assert.Empty(readerListed);
         Assert.Equal(0, readerTotalCount);

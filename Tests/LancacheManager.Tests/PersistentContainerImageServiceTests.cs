@@ -42,9 +42,9 @@ public sealed partial class PrefillContainerOrchestrationTests
     [Fact]
     public async Task PersistentContainerImageServicePullsAllFiveServicesWithoutPersistentContainersAsync()
     {
-        var (_, database) = NewDatabase();
+        (_, IDbContextFactory<AppDbContext> database) = NewDatabase();
         var sessions = new PrefillSessionService(database, NullLogger<PrefillSessionService>.Instance);
-        var deps = MakeDeps(database, sessions, Config(PersistenceMode.FullPersistence, false));
+        DaemonDeps deps = MakeDeps(database, sessions, Config(PersistenceMode.FullPersistence, false));
         var gateways = new Dictionary<PrefillPlatform, RecordingContainerGateway>();
         var daemons = new Dictionary<PrefillPlatform, PrefillDaemonServiceBase>();
         try
@@ -94,7 +94,7 @@ public sealed partial class PrefillContainerOrchestrationTests
     public async Task ImagePublishedAfterStartIsPulledAfterIntervalWithoutPersistentContainerAsync()
     {
         var clock = new CacheStatusClock(new DateTimeOffset(2026, 12, 27, 12, 0, 0, TimeSpan.Zero));
-        var (_, database) = NewDatabase();
+        (_, IDbContextFactory<AppDbContext> database) = NewDatabase();
         var sessions = new PrefillSessionService(database, NullLogger<PrefillSessionService>.Instance);
         var gateway = new RecordingContainerGateway();
         using var daemon = new TestSteamDaemon(
@@ -125,7 +125,7 @@ public sealed partial class PrefillContainerOrchestrationTests
     public async Task FailedImagePullWithoutPersistentContainerWaitsIntervalBeforeRetryAsync()
     {
         var clock = new CacheStatusClock(new DateTimeOffset(2026, 12, 27, 12, 0, 0, TimeSpan.Zero));
-        var (_, database) = NewDatabase();
+        (_, IDbContextFactory<AppDbContext> database) = NewDatabase();
         var sessions = new PrefillSessionService(database, NullLogger<PrefillSessionService>.Instance);
         var gateway = new RecordingContainerGateway { ImageExists = false };
         for (int attempt = 0; attempt < 6; attempt++)
@@ -166,15 +166,15 @@ public sealed partial class PrefillContainerOrchestrationTests
     [Fact]
     public async Task StartDuringAnotherServicesImagePullChecksItsOwnAndSameServiceJoinsAsync()
     {
-        var (_, database) = NewDatabase();
+        (_, IDbContextFactory<AppDbContext> database) = NewDatabase();
         var sessions = new PrefillSessionService(database, NullLogger<PrefillSessionService>.Instance);
-        var deps = MakeDeps(database, sessions, Config(PersistenceMode.FullPersistence, false));
+        DaemonDeps deps = MakeDeps(database, sessions, Config(PersistenceMode.FullPersistence, false));
         var steamGateway = new RecordingContainerGateway { ImageExists = false, HoldImagePull = true };
         steamGateway.OnImagePull = () => steamGateway.ImageExists = true;
         var epicGateway = new RecordingContainerGateway { ImageExists = false };
         epicGateway.OnImagePull = () => epicGateway.ImageExists = true;
         using var steam = new TestSteamDaemon(deps, steamGateway);
-        using var epic = BuildDaemon(PrefillPlatform.Epic, deps, epicGateway);
+        using PrefillDaemonServiceBase epic = BuildDaemon(PrefillPlatform.Epic, deps, epicGateway);
         using var services = new ServiceCollection()
             .AddSingleton<SteamDaemonService>(steam)
             .AddSingleton((EpicPrefillDaemonService)epic)

@@ -2295,7 +2295,7 @@ public sealed partial class PrefillContainerOrchestrationTests
     public async Task ImagePullHeldPastLimitUsesCachedImageAndNextStartUsesNewImageAsync()
     {
         var clock = new CacheStatusClock(new DateTimeOffset(2026, 12, 27, 12, 0, 0, TimeSpan.Zero));
-        var (_, database) = NewDatabase();
+        (_, IDbContextFactory<AppDbContext> database) = NewDatabase();
         var sessions = new PrefillSessionService(database, NullLogger<PrefillSessionService>.Instance);
         var gateway = new RecordingContainerGateway
         {
@@ -2340,7 +2340,7 @@ public sealed partial class PrefillContainerOrchestrationTests
     public async Task ImagePullWithoutCachedImageThrowsStillDownloadingAtLimitAsync()
     {
         var clock = new CacheStatusClock(new DateTimeOffset(2026, 12, 27, 12, 0, 0, TimeSpan.Zero));
-        var (_, database) = NewDatabase();
+        (_, IDbContextFactory<AppDbContext> database) = NewDatabase();
         var sessions = new PrefillSessionService(database, NullLogger<PrefillSessionService>.Instance);
         var gateway = new RecordingContainerGateway
         {
@@ -2376,7 +2376,7 @@ public sealed partial class PrefillContainerOrchestrationTests
     [Fact]
     public async Task StopAsyncCancelsHeldImagePullAsync()
     {
-        var (_, database) = NewDatabase();
+        (_, IDbContextFactory<AppDbContext> database) = NewDatabase();
         var sessions = new PrefillSessionService(database, NullLogger<PrefillSessionService>.Instance);
         var gateway = new RecordingContainerGateway { ImageExists = false, HoldImagePull = true };
         using var daemon = new TestSteamDaemon(
@@ -2394,7 +2394,7 @@ public sealed partial class PrefillContainerOrchestrationTests
     [Fact]
     public async Task ImagePullReportsDownloadedBytesPerLayerAndClearsAfterFailureAsync()
     {
-        var (_, database) = NewDatabase();
+        (_, IDbContextFactory<AppDbContext> database) = NewDatabase();
         var sessions = new PrefillSessionService(database, NullLogger<PrefillSessionService>.Instance);
         var gateway = new RecordingContainerGateway { ImageExists = false };
         PropertyInfo? downloadedBytesProperty = typeof(PrefillDaemonServiceBase)
