@@ -238,21 +238,30 @@ function rtfToPlainText(rtf) {
     .trim();
 }
 
-function readSteamKitVersion(project) {
+function readPackageReferences(project) {
   const normalized = normalizeLf(project);
   const pattern = /<PackageReference\b([^>]*?)(?:\/>|>([\s\S]*?)<\/PackageReference>)/g;
+  const references = [];
   let match = pattern.exec(normalized);
   while (match !== null) {
     const attrs = match[1];
+    const body = match[2] ? match[2] : '';
     const include = /\bInclude="([^"]+)"/.exec(attrs)?.[1];
-    if (include === 'SteamKit2') {
-      const version = /\bVersion="([^"]+)"/.exec(attrs)?.[1];
-      if (!version) {
+    const version = /\bVersion="([^"]+)"/.exec(attrs)?.[1];
+    references.push({ include, version, body, raw: match[0] });
+    match = pattern.exec(normalized);
+  }
+  return references;
+}
+
+function readSteamKitVersion(project) {
+  for (const reference of readPackageReferences(project)) {
+    if (reference.include === 'SteamKit2') {
+      if (!reference.version) {
         throw new Error(`SteamKit2 PackageReference in ${PROJECT_FILE} has no Version attribute.`);
       }
-      return version;
+      return reference.version;
     }
-    match = pattern.exec(normalized);
   }
   throw new Error(`Could not find SteamKit2 PackageReference in ${PROJECT_FILE}.`);
 }
@@ -349,21 +358,13 @@ export function dependencyList({ packageLock, cargoLock, project }) {
   }
   flushCrate();
 
-  const normalizedProject = normalizeLf(project);
-  const refPattern = /<PackageReference\b([^>]*?)(?:\/>|>([\s\S]*?)<\/PackageReference>)/g;
-  let refMatch = refPattern.exec(normalizedProject);
-  while (refMatch !== null) {
-    const attrs = refMatch[1];
-    const body = refMatch[2] ? refMatch[2] : '';
-    if (!/<PrivateAssets>\s*all\s*<\/PrivateAssets>/i.test(body)) {
-      const include = /\bInclude="([^"]+)"/.exec(attrs)?.[1];
-      const version = /\bVersion="([^"]+)"/.exec(attrs)?.[1];
-      if (!include || !version) {
-        throw new Error(`Incomplete PackageReference element in ${PROJECT_FILE}: ${refMatch[0]}`);
+  for (const reference of readPackageReferences(project)) {
+    if (!/<PrivateAssets>\s*all\s*<\/PrivateAssets>/i.test(reference.body)) {
+      if (!reference.include || !reference.version) {
+        throw new Error(`Incomplete PackageReference element in ${PROJECT_FILE}: ${reference.raw}`);
       }
-      entries.push(`${include} ${version}`);
+      entries.push(`${reference.include} ${reference.version}`);
     }
-    refMatch = refPattern.exec(normalizedProject);
   }
 
   return entries.sort(compareText);

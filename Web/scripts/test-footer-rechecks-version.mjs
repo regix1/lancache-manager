@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import React from 'react';
 import { mount, turns } from './component-hooks.mjs';
-import { elementsIn, textsIn } from './component-tree.mjs';
+import { elementsIn, ofType, textsIn } from './component-tree.mjs';
 import { appTranslator, declaredValue } from './transpile-module.mjs';
 
 /**
@@ -24,8 +23,6 @@ const releaseResponse = (newerVersion) => ({
   newerCommit: null
 });
 
-const ModalStub = ({ children }) => React.createElement('license-modal', null, children);
-
 const linksIn = (tree) =>
   elementsIn(tree)
     .filter((node) => node.type === 'a')
@@ -33,26 +30,6 @@ const linksIn = (tree) =>
       href: node.props?.href,
       text: textsIn(node).join('').trim()
     }));
-
-const footerLinksIn = (tree) => {
-  const results = [];
-  const walk = (node) => {
-    if (!node) return;
-    if (Array.isArray(node)) {
-      node.forEach(walk);
-      return;
-    }
-    if (typeof node !== 'object') return;
-    if (node.type === ModalStub) return;
-    if (node.type === 'a') {
-      results.push({ href: node.props?.href, text: textsIn(node).join('').trim() });
-      return;
-    }
-    walk(node.props?.children);
-  };
-  walk(tree);
-  return results;
-};
 
 test('an open footer checks /api/version again every 6 hours and shows the update link without reconnecting', async (tContext) => {
   const originalWindow = globalThis.window;
@@ -66,7 +43,6 @@ test('an open footer checks /api/version again every 6 hours and shows the updat
     use: () => initial,
     useTranslation: () => ({ t }),
     useSignalR: () => ({ isConnected: true }),
-    Modal: ModalStub,
     Trans: ({ i18nKey }) => i18nKey,
     ApiService: {
       getVersionResponse: async () => {
@@ -79,7 +55,7 @@ test('an open footer checks /api/version again every 6 hours and shows the updat
 
   try {
     const firstTree = draw({});
-    const firstLinks = footerLinksIn(firstTree);
+    const firstLinks = linksIn(elementsIn(firstTree).find((node) => node.type === 'p'));
     await turns(4);
     assert.equal(calls, 1, 'initial render must fetch /api/version once');
     assert.deepEqual(
@@ -97,7 +73,7 @@ test('an open footer checks /api/version again every 6 hours and shows the updat
     tContext.mock.timers.tick(SIX_HOURS_MS);
     await turns(6);
     const updatedTree = draw({});
-    const updatedLinks = footerLinksIn(updatedTree);
+    const updatedLinks = linksIn(elementsIn(updatedTree).find((node) => node.type === 'p'));
 
     const expectedUpdate = {
       href: `${REPO_URL}/releases/tag/v1.10.8`,
@@ -160,7 +136,6 @@ test('footer dialog links point at the running release, dev commit, or repo fall
       use: () => item.version,
       useTranslation: () => ({ t }),
       useSignalR: () => ({ isConnected: true }),
-      Modal: ModalStub,
       Trans: ({ i18nKey }) => i18nKey,
       ApiService: {
         getVersionResponse: async () => item.version
@@ -169,7 +144,7 @@ test('footer dialog links point at the running release, dev commit, or repo fall
     });
     try {
       const tree = footer.draw({});
-      const modal = elementsIn(tree).find((node) => node.type === ModalStub);
+      const [modal] = ofType(tree, 'Modal');
       assert.ok(modal, `${item.name}: license dialog missing`);
       assert.deepEqual(linksIn(modal), [
         { href: item.licenseHref, text: t('footer.license') },

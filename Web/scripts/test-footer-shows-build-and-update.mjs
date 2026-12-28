@@ -157,26 +157,8 @@ const dialogCases = [
   { name: 'request failed', build: null, response: null }
 ];
 
-const routeWithThemeAndVersion = (theme, response) => {
-  const base = answers();
-  const stub = {
-    ...base,
-    '/api/user-preferences': {
-      ...base['/api/user-preferences'],
-      selectedTheme: theme
-    }
-  };
-  const serve = server(stub);
-  return async (route) => {
-    const request = route.request();
-    if (request.method() === 'GET' && new URL(request.url()).pathname === '/api/version') {
-      return response === null
-        ? route.fulfill({ status: 503, json: {} })
-        : route.fulfill({ json: response });
-    }
-    return serve(route);
-  };
-};
+const versionHandler = (response) => (route) =>
+  response === null ? route.fulfill({ status: 503, json: {} }) : route.fulfill({ json: response });
 
 const readFooter = async (page) => {
   const details = await page.evaluate(() => {
@@ -349,11 +331,7 @@ for (const item of footerCases) {
             const { context, page } = await openTab(browser, {
               width,
               language,
-              route: answerGet('/api/version', (route) =>
-                item.response === null
-                  ? route.fulfill({ status: 503, json: {} })
-                  : route.fulfill({ json: item.response })
-              ),
+              route: answerGet('/api/version', versionHandler(item.response)),
               tab: 'users',
               shown: 'footer'
             });
@@ -473,11 +451,19 @@ for (const item of dialogCases) {
           for (const language of ['en', 'zh']) {
             const t = translator(language);
             for (const width of [390, 1440]) {
+              const base = answers();
+              const stub = {
+                ...base,
+                '/api/user-preferences': {
+                  ...base['/api/user-preferences'],
+                  selectedTheme: theme
+                }
+              };
               const { context, page } = await openTab(browser, {
                 width,
                 language,
                 stored: { selectedTheme: theme },
-                route: routeWithThemeAndVersion(theme, item.response),
+                route: answerGet('/api/version', versionHandler(item.response), stub),
                 tab: 'users',
                 shown: 'footer'
               });
