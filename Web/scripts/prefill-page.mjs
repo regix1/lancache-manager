@@ -467,6 +467,23 @@ export const hubServer = ({ listed = [], subscribe = () => Promise.resolve() } =
   return server;
 };
 
+/**
+ * A hub server backed by `hubServer()` whose connections forward every `invoke` call to
+ * `handler(server, connection, index, method, args)`.
+ */
+export const createCustomHubServer = (handler) => {
+  const server = { listed: [], created: undefined, subscribed: [], connections: [] };
+  const base = hubServer();
+  server.build = () => {
+    const connection = base.build();
+    const index = base.connections.length - 1;
+    connection.invoke = (method, ...args) => handler(server, connection, index, method, args);
+    server.connections.push(connection);
+    return connection;
+  };
+  return server;
+};
+
 /** The Prefill page hook of one service mounted on `server`, with the Activity Log beside it. */
 export const mountPage = async (server, serviceId = 'steam') => {
   const browser = { addEventListener: () => undefined, removeEventListener: () => undefined };

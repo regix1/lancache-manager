@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { advanceSeconds, quietConsole } from './component-hooks.mjs';
-import { hubServer, leavePage, mountPage, sessionNamed } from './prefill-page.mjs';
+import { createCustomHubServer, leavePage, mountPage, sessionNamed } from './prefill-page.mjs';
 
 /**
  * Prefill start recovery:
@@ -16,19 +16,6 @@ import { hubServer, leavePage, mountPage, sessionNamed } from './prefill-page.mj
 const SESSION = sessionNamed('s1', 'Active');
 const NEVER = () => new Promise(() => undefined);
 
-const buildScriptedHub = (invokeHandler) => {
-  const base = hubServer();
-  const scripted = { connections: [] };
-  scripted.build = () => {
-    const connection = base.build();
-    const index = scripted.connections.length;
-    connection.invoke = (method, ...args) => invokeHandler(connection, method, args, index);
-    scripted.connections.push(connection);
-    return connection;
-  };
-  return scripted;
-};
-
 const noop = () => undefined;
 
 const waitSeconds = (t, page, seconds) => advanceSeconds(t, seconds, noop, () => page.settle());
@@ -42,7 +29,7 @@ test('retrying after a silent start gave up and empty start answers both restore
     {
       let silent = false;
       let listed = [];
-      const srv = buildScriptedHub((connection, method) => {
+      const srv = createCustomHubServer((_server, connection, _index, method) => {
         if (silent) return NEVER();
         if (method === 'GetMySessions') return Promise.resolve(listed);
         if (method === 'OpenSessionAsync') return NEVER();
@@ -88,7 +75,7 @@ test('retrying after a silent start gave up and empty start answers both restore
     // Path 2: two unanswered GetStart polls clear isConnected, then empty GetStart answers arrive.
     {
       let silent = false;
-      const srv = buildScriptedHub((_connection, method) => {
+      const srv = createCustomHubServer((_server, _connection, _index, method) => {
         if (silent) return NEVER();
         if (method === 'GetMySessions') return Promise.resolve([]);
         if (method === 'OpenSessionAsync') return NEVER();
@@ -142,7 +129,7 @@ test('a session found while following a start recovers when subscribe is refused
       let subscribeCalls = 0;
       let subscribeSucceeded = 0;
 
-      const srv = buildScriptedHub((connection, method) => {
+      const srv = createCustomHubServer((_server, connection, _index, method) => {
         if (method === 'GetMySessions') return Promise.resolve(made ? [SESSION] : []);
         if (method === 'GetStart') {
           startCalls += 1;

@@ -9,7 +9,7 @@ import { inert, passThrough } from './component-tree.mjs';
 import { deferred } from './login-hook-drivers.mjs';
 import {
   ACTIVITY_LOG_KEY,
-  hubServer,
+  createCustomHubServer,
   leavePage,
   mountPage,
   sessionNamed
@@ -37,19 +37,6 @@ const PrefillLoadingState = make(
 const tick = async (page, ms) => {
   mock.timers.tick(ms);
   await page.settle();
-};
-
-const createCustomHubServer = (handler) => {
-  const server = { listed: [], created: undefined, subscribed: [], connections: [] };
-  const base = hubServer();
-  server.build = () => {
-    const connection = base.build();
-    const index = base.connections.length - 1;
-    connection.invoke = (method, ...args) => handler(server, connection, index, method, args);
-    server.connections.push(connection);
-    return connection;
-  };
-  return server;
 };
 
 test('PrefillLoadingState draws each step with fixed height classes and status role on title only', () => {
