@@ -75,7 +75,7 @@ export const colorGroups: ColorGroup[] = [
       {
         key: 'accentColor',
         supportsAlpha: true,
-        pages: ['authenticate', 'users', 'prefill', 'management']
+        pages: ['dashboard', 'authenticate', 'users', 'prefill', 'management']
       }
     ]
   },
@@ -133,7 +133,7 @@ export const colorGroups: ColorGroup[] = [
       {
         key: 'textAccent',
         supportsAlpha: true,
-        pages: ['dashboard', 'management']
+        pages: ['dashboard', 'downloads', 'users', 'events', 'prefill', 'management', 'charts']
       },
       {
         key: 'textPlaceholder',
@@ -145,7 +145,8 @@ export const colorGroups: ColorGroup[] = [
           'users',
           'events',
           'prefill',
-          'management'
+          'management',
+          'charts'
         ]
       }
     ]
@@ -159,11 +160,6 @@ export const colorGroups: ColorGroup[] = [
       {
         key: 'bgPrimary',
         supportsAlpha: true,
-        pages: ['dashboard', 'downloads', 'clients', 'users', 'events', 'prefill', 'management']
-      },
-      {
-        key: 'bgSecondary',
-        supportsAlpha: true,
         pages: [
           'dashboard',
           'downloads',
@@ -176,11 +172,27 @@ export const colorGroups: ColorGroup[] = [
         ]
       },
       {
+        key: 'bgSecondary',
+        supportsAlpha: true,
+        pages: [
+          'dashboard',
+          'downloads',
+          'clients',
+          'authenticate',
+          'users',
+          'events',
+          'prefill',
+          'management',
+          'charts'
+        ]
+      },
+      {
         key: 'bgTertiary',
         supportsAlpha: true,
         pages: [
           'dashboard',
           'downloads',
+          'clients',
           'authenticate',
           'users',
           'events',
@@ -211,17 +223,44 @@ export const colorGroups: ColorGroup[] = [
       {
         key: 'bgSurface',
         supportsAlpha: true,
-        pages: ['dashboard', 'downloads', 'clients', 'users', 'events', 'prefill', 'management']
+        pages: [
+          'dashboard',
+          'downloads',
+          'clients',
+          'users',
+          'events',
+          'prefill',
+          'management',
+          'charts'
+        ]
       },
       {
         key: 'bgSurfaceHover',
         supportsAlpha: true,
-        pages: ['dashboard', 'downloads', 'clients', 'users', 'events', 'prefill', 'management']
+        pages: [
+          'dashboard',
+          'downloads',
+          'clients',
+          'users',
+          'events',
+          'prefill',
+          'management',
+          'charts'
+        ]
       },
       {
         key: 'bgSurfaceActive',
         supportsAlpha: true,
-        pages: ['dashboard', 'downloads', 'clients', 'users', 'events', 'prefill', 'management']
+        pages: [
+          'dashboard',
+          'downloads',
+          'clients',
+          'users',
+          'events',
+          'prefill',
+          'management',
+          'charts'
+        ]
       },
       {
         key: 'bgOverlay',
@@ -231,12 +270,32 @@ export const colorGroups: ColorGroup[] = [
       {
         key: 'cardBg',
         supportsAlpha: true,
-        pages: ['dashboard', 'downloads', 'events', 'prefill', 'management', 'charts']
+        pages: [
+          'dashboard',
+          'downloads',
+          'clients',
+          'authenticate',
+          'users',
+          'events',
+          'prefill',
+          'management',
+          'charts'
+        ]
       },
       {
         key: 'cardBorder',
         supportsAlpha: true,
-        pages: ['dashboard', 'users', 'events', 'prefill', 'charts']
+        pages: [
+          'dashboard',
+          'downloads',
+          'clients',
+          'authenticate',
+          'users',
+          'events',
+          'prefill',
+          'management',
+          'charts'
+        ]
       },
       {
         key: 'cardOutline',
@@ -334,7 +393,8 @@ export const colorGroups: ColorGroup[] = [
           'users',
           'events',
           'prefill',
-          'management'
+          'management',
+          'charts'
         ]
       },
       {
@@ -382,42 +442,42 @@ export const colorGroups: ColorGroup[] = [
       {
         key: 'checkboxAccent',
         supportsAlpha: false, // Browser overrides alpha for accessibility
-        pages: ['downloads', 'management']
+        pages: ['downloads', 'users', 'events', 'management']
       },
       {
         key: 'checkboxBorder',
         supportsAlpha: true, // Custom styling, supports alpha
-        pages: ['downloads', 'management']
+        pages: ['downloads', 'users', 'events', 'management']
       },
       {
         key: 'checkboxBg',
         supportsAlpha: true,
-        pages: ['downloads', 'management']
+        pages: ['downloads', 'users', 'events', 'management']
       },
       {
         key: 'checkboxCheckmark',
         supportsAlpha: false,
-        pages: ['downloads', 'management']
+        pages: ['downloads', 'users', 'events', 'management']
       },
       {
         key: 'checkboxShadow',
         supportsAlpha: true,
-        pages: ['downloads', 'management']
+        pages: ['downloads', 'users', 'events', 'management']
       },
       {
         key: 'checkboxHoverShadow',
         supportsAlpha: true,
-        pages: ['downloads', 'management']
+        pages: ['downloads', 'users', 'events', 'management']
       },
       {
         key: 'checkboxHoverBg',
         supportsAlpha: true,
-        pages: ['downloads', 'management']
+        pages: ['downloads', 'users', 'events', 'management']
       },
       {
         key: 'checkboxFocus',
         supportsAlpha: true,
-        pages: ['downloads', 'management']
+        pages: ['downloads', 'users', 'events', 'management']
       },
       {
         key: 'sliderAccent',
@@ -484,7 +544,17 @@ export const colorGroups: ColorGroup[] = [
       {
         key: 'borderFocus',
         supportsAlpha: true,
-        pages: ['dashboard', 'prefill', 'management']
+        pages: [
+          'dashboard',
+          'downloads',
+          'clients',
+          'authenticate',
+          'users',
+          'events',
+          'prefill',
+          'management',
+          'charts'
+        ]
       },
       {
         key: 'borderElevated',
@@ -496,7 +566,20 @@ export const colorGroups: ColorGroup[] = [
         supportsAlpha: true,
         pages: ['dashboard', 'downloads', 'clients', 'users', 'events', 'prefill', 'management']
       },
-      { key: 'borderWell', supportsAlpha: true, pages: ['downloads', 'management'] }
+      {
+        key: 'borderWell',
+        supportsAlpha: true,
+        pages: [
+          'dashboard',
+          'downloads',
+          'clients',
+          'users',
+          'events',
+          'prefill',
+          'management',
+          'charts'
+        ]
+      }
     ]
   },
 
@@ -513,57 +596,96 @@ export const colorGroups: ColorGroup[] = [
       {
         key: 'successBg',
         supportsAlpha: true,
-        pages: ['downloads', 'users', 'prefill', 'management']
+        pages: ['downloads', 'users', 'events', 'prefill', 'management']
       },
       {
         key: 'successText',
         supportsAlpha: true,
-        pages: ['dashboard', 'downloads', 'clients', 'users', 'prefill', 'management']
+        pages: [
+          'dashboard',
+          'downloads',
+          'clients',
+          'users',
+          'events',
+          'prefill',
+          'management',
+          'charts'
+        ]
       },
       {
         key: 'warning',
         supportsAlpha: true,
-        pages: ['dashboard', 'downloads', 'users', 'prefill', 'management']
+        pages: ['dashboard', 'downloads', 'clients', 'users', 'prefill', 'management', 'charts']
       },
       {
         key: 'warningBg',
         supportsAlpha: true,
-        pages: ['users', 'prefill', 'management']
+        pages: ['dashboard', 'downloads', 'users', 'prefill', 'management']
       },
       {
         key: 'warningText',
         supportsAlpha: true,
-        pages: ['dashboard', 'downloads', 'clients', 'users', 'prefill', 'management']
+        pages: ['dashboard', 'downloads', 'clients', 'users', 'prefill', 'management', 'charts']
       },
       {
         key: 'error',
         supportsAlpha: true,
-        pages: ['dashboard', 'downloads', 'users', 'events', 'prefill', 'management']
+        pages: [
+          'dashboard',
+          'downloads',
+          'clients',
+          'authenticate',
+          'users',
+          'events',
+          'prefill',
+          'management',
+          'charts'
+        ]
       },
       {
         key: 'errorBg',
         supportsAlpha: true,
-        pages: ['downloads', 'users', 'prefill', 'management']
+        pages: [
+          'dashboard',
+          'downloads',
+          'clients',
+          'authenticate',
+          'users',
+          'events',
+          'prefill',
+          'management',
+          'charts'
+        ]
       },
       {
         key: 'errorText',
         supportsAlpha: true,
-        pages: ['dashboard', 'downloads', 'users', 'prefill', 'management']
+        pages: [
+          'dashboard',
+          'downloads',
+          'clients',
+          'authenticate',
+          'users',
+          'events',
+          'prefill',
+          'management',
+          'charts'
+        ]
       },
       {
         key: 'info',
         supportsAlpha: true,
-        pages: ['dashboard', 'users', 'events', 'prefill', 'management']
+        pages: ['dashboard', 'downloads', 'users', 'events', 'prefill', 'management', 'charts']
       },
       {
         key: 'infoBg',
         supportsAlpha: true,
-        pages: ['users', 'events', 'prefill', 'management']
+        pages: ['dashboard', 'users', 'events', 'prefill', 'management', 'charts']
       },
       {
         key: 'infoText',
         supportsAlpha: true,
-        pages: ['dashboard', 'downloads', 'users', 'events', 'prefill', 'management']
+        pages: ['dashboard', 'downloads', 'users', 'events', 'prefill', 'management', 'charts']
       },
       {
         key: 'waiting',
@@ -609,7 +731,7 @@ export const colorGroups: ColorGroup[] = [
       { key: 'navTabActive', supportsAlpha: true, pages: ['management'] },
       { key: 'navTabInactive', supportsAlpha: true, pages: ['management'] },
       { key: 'navTabHover', supportsAlpha: true, pages: ['management'] },
-      { key: 'navTabActiveBorder', supportsAlpha: true },
+      { key: 'navTabActiveBorder', supportsAlpha: true, pages: ['management'] },
       { key: 'navMobileMenuBg', supportsAlpha: true },
       { key: 'navMobileItemHover', supportsAlpha: true },
       {
@@ -688,14 +810,46 @@ export const colorGroups: ColorGroup[] = [
     name: 'events',
     icon: CalendarDays,
     colors: [
-      { key: 'eventColor1', supportsAlpha: true, pages: ['dashboard', 'events'] },
-      { key: 'eventColor2', supportsAlpha: true, pages: ['dashboard', 'events'] },
-      { key: 'eventColor3', supportsAlpha: true, pages: ['dashboard', 'events'] },
-      { key: 'eventColor4', supportsAlpha: true, pages: ['dashboard', 'events'] },
-      { key: 'eventColor5', supportsAlpha: true, pages: ['dashboard', 'events'] },
-      { key: 'eventColor6', supportsAlpha: true, pages: ['dashboard', 'events'] },
-      { key: 'eventColor7', supportsAlpha: true, pages: ['dashboard', 'events'] },
-      { key: 'eventColor8', supportsAlpha: true, pages: ['dashboard', 'events'] }
+      {
+        key: 'eventColor1',
+        supportsAlpha: true,
+        pages: ['dashboard', 'downloads', 'clients', 'events', 'charts']
+      },
+      {
+        key: 'eventColor2',
+        supportsAlpha: true,
+        pages: ['dashboard', 'downloads', 'clients', 'events', 'charts']
+      },
+      {
+        key: 'eventColor3',
+        supportsAlpha: true,
+        pages: ['dashboard', 'downloads', 'clients', 'events', 'charts']
+      },
+      {
+        key: 'eventColor4',
+        supportsAlpha: true,
+        pages: ['dashboard', 'downloads', 'clients', 'events', 'charts']
+      },
+      {
+        key: 'eventColor5',
+        supportsAlpha: true,
+        pages: ['dashboard', 'downloads', 'clients', 'events', 'charts']
+      },
+      {
+        key: 'eventColor6',
+        supportsAlpha: true,
+        pages: ['dashboard', 'downloads', 'clients', 'events', 'charts']
+      },
+      {
+        key: 'eventColor7',
+        supportsAlpha: true,
+        pages: ['dashboard', 'downloads', 'clients', 'events', 'charts']
+      },
+      {
+        key: 'eventColor8',
+        supportsAlpha: true,
+        pages: ['dashboard', 'downloads', 'clients', 'events', 'charts']
+      }
     ]
   },
 
@@ -723,7 +877,7 @@ export const colorGroups: ColorGroup[] = [
       {
         key: 'originColor',
         supportsAlpha: true,
-        pages: ['dashboard', 'downloads', 'clients', 'charts']
+        pages: ['dashboard', 'downloads', 'clients', 'management', 'charts']
       },
       {
         key: 'blizzardColor',
@@ -733,7 +887,7 @@ export const colorGroups: ColorGroup[] = [
       {
         key: 'wsusColor',
         supportsAlpha: true,
-        pages: ['dashboard', 'downloads', 'clients', 'charts']
+        pages: ['dashboard', 'downloads', 'clients', 'management', 'charts']
       },
       {
         key: 'riotColor',
@@ -748,7 +902,7 @@ export const colorGroups: ColorGroup[] = [
       {
         key: 'ubisoftColor',
         supportsAlpha: true,
-        pages: ['dashboard', 'downloads', 'clients', 'charts']
+        pages: ['dashboard', 'downloads', 'clients', 'management', 'charts']
       },
       {
         key: 'gogColor',
@@ -758,92 +912,92 @@ export const colorGroups: ColorGroup[] = [
       {
         key: 'rockstarColor',
         supportsAlpha: true,
-        pages: ['dashboard', 'downloads', 'clients', 'charts']
+        pages: ['dashboard', 'downloads', 'clients', 'management', 'charts']
       },
       {
         key: 'arenanetColor',
         supportsAlpha: true,
-        pages: ['dashboard', 'downloads', 'clients', 'charts']
+        pages: ['dashboard', 'downloads', 'clients', 'management', 'charts']
       },
       {
         key: 'bsgColor',
         supportsAlpha: true,
-        pages: ['dashboard', 'downloads', 'clients', 'charts']
+        pages: ['dashboard', 'downloads', 'clients', 'management', 'charts']
       },
       {
         key: 'cityofheroesColor',
         supportsAlpha: true,
-        pages: ['dashboard', 'downloads', 'clients', 'charts']
+        pages: ['dashboard', 'downloads', 'clients', 'management', 'charts']
       },
       {
         key: 'codColor',
         supportsAlpha: true,
-        pages: ['dashboard', 'downloads', 'clients', 'charts']
+        pages: ['dashboard', 'downloads', 'clients', 'management', 'charts']
       },
       {
         key: 'daybreakColor',
         supportsAlpha: true,
-        pages: ['dashboard', 'downloads', 'clients', 'charts']
+        pages: ['dashboard', 'downloads', 'clients', 'management', 'charts']
       },
       {
         key: 'frontierColor',
         supportsAlpha: true,
-        pages: ['dashboard', 'downloads', 'clients', 'charts']
+        pages: ['dashboard', 'downloads', 'clients', 'management', 'charts']
       },
       {
         key: 'neverwinterColor',
         supportsAlpha: true,
-        pages: ['dashboard', 'downloads', 'clients', 'charts']
+        pages: ['dashboard', 'downloads', 'clients', 'management', 'charts']
       },
       {
         key: 'nexusmodsColor',
         supportsAlpha: true,
-        pages: ['dashboard', 'downloads', 'clients', 'charts']
+        pages: ['dashboard', 'downloads', 'clients', 'management', 'charts']
       },
       {
         key: 'nintendoColor',
         supportsAlpha: true,
-        pages: ['dashboard', 'downloads', 'clients', 'charts']
+        pages: ['dashboard', 'downloads', 'clients', 'management', 'charts']
       },
       {
         key: 'pathofexileColor',
         supportsAlpha: true,
-        pages: ['dashboard', 'downloads', 'clients', 'charts']
+        pages: ['dashboard', 'downloads', 'clients', 'management', 'charts']
       },
       {
         key: 'renegadexColor',
         supportsAlpha: true,
-        pages: ['dashboard', 'downloads', 'clients', 'charts']
+        pages: ['dashboard', 'downloads', 'clients', 'management', 'charts']
       },
       {
         key: 'sonyColor',
         supportsAlpha: true,
-        pages: ['dashboard', 'downloads', 'clients', 'charts']
+        pages: ['dashboard', 'downloads', 'clients', 'management', 'charts']
       },
       {
         key: 'squareColor',
         supportsAlpha: true,
-        pages: ['dashboard', 'downloads', 'clients', 'charts']
+        pages: ['dashboard', 'downloads', 'clients', 'management', 'charts']
       },
       {
         key: 'tesoColor',
         supportsAlpha: true,
-        pages: ['dashboard', 'downloads', 'clients', 'charts']
+        pages: ['dashboard', 'downloads', 'clients', 'management', 'charts']
       },
       {
         key: 'testColor',
         supportsAlpha: true,
-        pages: ['dashboard', 'downloads', 'clients', 'charts']
+        pages: ['dashboard', 'downloads', 'clients', 'management', 'charts']
       },
       {
         key: 'warframeColor',
         supportsAlpha: true,
-        pages: ['dashboard', 'downloads', 'clients', 'charts']
+        pages: ['dashboard', 'downloads', 'clients', 'management', 'charts']
       },
       {
         key: 'wargamingColor',
         supportsAlpha: true,
-        pages: ['dashboard', 'downloads', 'clients', 'charts']
+        pages: ['dashboard', 'downloads', 'clients', 'management', 'charts']
       }
     ]
   },
@@ -901,14 +1055,22 @@ export const colorGroups: ColorGroup[] = [
     name: 'actions',
     icon: Sparkles,
     colors: [
-      { key: 'actionResetBg', supportsAlpha: true, pages: ['management'] },
-      { key: 'actionResetHover', supportsAlpha: true, pages: ['management'] },
-      { key: 'actionProcessBg', supportsAlpha: true, pages: ['management'] },
-      { key: 'actionProcessHover', supportsAlpha: true, pages: ['management'] },
-      { key: 'actionStopBg', supportsAlpha: true, pages: ['management'] },
-      { key: 'actionStopHover', supportsAlpha: true, pages: ['management'] },
-      { key: 'actionDeleteBg', supportsAlpha: true, pages: ['management'] },
-      { key: 'actionDeleteHover', supportsAlpha: true, pages: ['management'] }
+      { key: 'actionResetBg', supportsAlpha: true, pages: ['users', 'management'] },
+      { key: 'actionResetHover', supportsAlpha: true, pages: ['users', 'management'] },
+      { key: 'actionProcessBg', supportsAlpha: true, pages: ['prefill', 'management'] },
+      { key: 'actionProcessHover', supportsAlpha: true, pages: ['prefill', 'management'] },
+      { key: 'actionStopBg', supportsAlpha: true, pages: ['prefill', 'management'] },
+      { key: 'actionStopHover', supportsAlpha: true, pages: ['prefill', 'management'] },
+      {
+        key: 'actionDeleteBg',
+        supportsAlpha: true,
+        pages: ['users', 'events', 'prefill', 'management']
+      },
+      {
+        key: 'actionDeleteHover',
+        supportsAlpha: true,
+        pages: ['users', 'events', 'prefill', 'management']
+      }
     ]
   },
 
@@ -953,7 +1115,11 @@ export const colorGroups: ColorGroup[] = [
         pages: ['dashboard', 'events', 'management']
       },
       { key: 'iconBgTeal', supportsAlpha: true, pages: ['dashboard', 'events', 'management'] },
-      { key: 'iconBgRed', supportsAlpha: true, pages: ['dashboard', 'events', 'management'] },
+      {
+        key: 'iconBgRed',
+        supportsAlpha: true,
+        pages: ['dashboard', 'events', 'prefill', 'management']
+      },
       { key: 'iconBlueMuted', supportsAlpha: true, pages: ['management'] },
       { key: 'iconGreenMuted', supportsAlpha: true, pages: ['management'] },
       { key: 'iconEmeraldMuted', supportsAlpha: true, pages: ['management'] },
