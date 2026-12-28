@@ -8,9 +8,9 @@ using System.Text;
 namespace LancacheManager.Core.Services.Xbox;
 
 /// <summary>
-/// Signs Xbox Live requests with the device identity's P-256 ECDSA key (ProofOfPossession). Ported
-/// faithfully from the Xbox prefill daemon's <c>XboxPrefill/Handlers/XblRequestSigner.cs</c> (which was
-/// itself ported from MsixvcPackageDownloader / a validated Python PoC). Uses the built-in
+/// Signs Xbox Live requests with the device identity's P-256 ECDSA key (ProofOfPossession). The signed
+/// layout follows Microsoft's request-signing protocol for Xbox Live. Ported from the Xbox prefill
+/// daemon's <c>XboxPrefill/Handlers/XblRequestSigner.cs</c>. Uses the built-in
 /// <see cref="ECDsa"/> (nistP256), an IEEE-P1363 (r||s, NOT DER) 64-byte signature, and a Windows-filetime
 /// timestamp.
 ///
