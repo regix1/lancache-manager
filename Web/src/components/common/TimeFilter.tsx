@@ -322,7 +322,7 @@ const TimeFilter: React.FC<TimeFilterProps> = ({ iconOnly = false }) => {
 
             {/* Event Filter Count Badge */}
             {selectedEventIds.length > 0 && (
-              <span className="absolute -top-1 -right-1 themed-badge badge-count badge-count-on-color font-bold bg-[var(--theme-primary)] text-white shadow-sm">
+              <span className="absolute -top-1 -right-1 themed-badge badge-count badge-count-on-color font-bold bg-[var(--theme-button-bg)] text-[var(--theme-button-text)] shadow-sm">
                 {selectedEventIds.length}
               </span>
             )}

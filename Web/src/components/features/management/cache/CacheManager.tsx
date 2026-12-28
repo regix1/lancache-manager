@@ -210,7 +210,8 @@ const CacheManager: React.FC<CacheManagerProps> = ({
       onSuccess?.(t('management.cache.deleteModeSet', { mode: modeDesc }));
     } catch (err: unknown) {
       console.error('Failed to update delete mode:', err);
-      if (isUnansweredError(err)) onError?.(t('common.errors.changeNoAnswer'));
+      if (isUnansweredError(err))
+        onError?.(t('management.cache.deletionMethod'), t('common.errors.changeNoAnswer'));
       else onError?.(t('management.cache.errors.updateDeleteMode'), err);
     } finally {
       setDeleteModeLoading(false);

@@ -165,7 +165,11 @@ export function useBatchQueue<TItem>(options?: UseBatchQueueOptions): UseBatchQu
           updateNotification(activeId, (card) => ({
             details: { ...card.details, cancelRequested: false, canceling: false }
           }));
-          if (isUnansweredError(err)) notifyError(i18n.t('common.errors.changeNoAnswer'));
+          if (isUnansweredError(err))
+            notifyError(
+              i18n.t('common.notifications.cancelBulkRemoval'),
+              i18n.t('common.errors.changeNoAnswer')
+            );
           else notifyError(i18n.t('common.notifications.cancelOperationFailed'), err);
           return;
         }

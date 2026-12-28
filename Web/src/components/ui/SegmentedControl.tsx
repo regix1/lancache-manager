@@ -61,7 +61,7 @@ export const SegmentedControl: React.FC<SegmentedControlProps> = ({
       ? 'bg-[var(--theme-warning)] text-themed-button'
       : activeColor === 'neutral'
         ? 'bg-[var(--theme-selected-bg)] text-[var(--theme-selected-text)]'
-        : 'bg-[var(--theme-primary)] text-themed-button';
+        : 'bg-[var(--theme-button-bg)] text-themed-button';
 
   return (
     // radiogroup, not group: a couple of callers already wrap this control in their own

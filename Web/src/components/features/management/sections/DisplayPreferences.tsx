@@ -20,6 +20,7 @@ import type { OptimisticToggleKey } from '@/types/userPreferences';
 /** One switch's write: what it is called, what it shows now, and how to put a new value up. */
 interface DisplayPreferenceWrite {
   key: OptimisticToggleKey;
+  labelKey: string;
   previous: boolean;
   setLocal: (value: boolean) => void;
   save: (value: boolean) => Promise<SaveAnswer>;
@@ -125,7 +126,7 @@ const DisplayPreferences: React.FC = () => {
         // the server row, which settles it either way.
         if (answer === 'noAnswer') {
           if (dropPendingPreference(write.key, click)) void resyncPreferences();
-          notifyError(t('common.errors.changeNoAnswer'));
+          notifyError(t(write.labelKey), t('common.errors.changeNoAnswer'));
           return;
         }
 
@@ -150,6 +151,7 @@ const DisplayPreferences: React.FC = () => {
       writePreference(
         {
           key: 'sharpCorners',
+          labelKey: 'management.sections.displayPreferences.sharpCorners',
           previous: sharpCorners,
           setLocal: setSharpCorners,
           save: (value) => themeService.setSharpCorners(value)
@@ -164,6 +166,7 @@ const DisplayPreferences: React.FC = () => {
       writePreference(
         {
           key: 'disableTooltips',
+          labelKey: 'activeSessions.preferencesModal.tooltips',
           previous: disableTooltips,
           setLocal: setDisableTooltips,
           save: (value) => themeService.setDisableTooltips(value)
@@ -178,6 +181,7 @@ const DisplayPreferences: React.FC = () => {
       writePreference(
         {
           key: 'disableStickyNotifications',
+          labelKey: 'activeSessions.preferencesModal.stickyNotifications.title',
           previous: disableStickyNotifications,
           setLocal: setDisableStickyNotifications,
           save: (value) => themeService.setDisableStickyNotifications(value)
@@ -192,6 +196,7 @@ const DisplayPreferences: React.FC = () => {
       writePreference(
         {
           key: 'picsAlwaysVisible',
+          labelKey: 'management.sections.displayPreferences.keepNotificationsVisible',
           previous: picsAlwaysVisible,
           setLocal: setPicsAlwaysVisible,
           save: (value) => themeService.setPicsAlwaysVisible(value)
@@ -206,6 +211,7 @@ const DisplayPreferences: React.FC = () => {
       writePreference(
         {
           key: 'showDatasourceLabels',
+          labelKey: 'management.sections.displayPreferences.showDatasourceLabels',
           previous: showDatasourceLabels,
           setLocal: setShowDatasourceLabels,
           save: (value) => preferencesService.setPreference('showDatasourceLabels', value)

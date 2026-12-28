@@ -702,7 +702,18 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
         await ApiService.startGameCacheDetection(forceRefresh);
       } catch (err: unknown) {
         // With no answer the scan may still have started, so the notice does not say it failed.
-        if (isUnansweredError(err)) notifyError(t('common.errors.changeNoAnswer'));
+        if (isUnansweredError(err))
+          notifyError(
+            t('common.notifications.runNameWithTarget', {
+              title: t(
+                scanTypeLabel === 'full'
+                  ? 'management.gameDetection.fullScanButton'
+                  : 'management.gameDetection.quick'
+              ),
+              target: t('management.gameDetection.titleShort')
+            }),
+            t('common.errors.changeNoAnswer')
+          );
         else if (!isAbortError(err))
           notifyError(t('management.gameDetection.errors.startFailed'), err);
       } finally {
@@ -1014,7 +1025,11 @@ const GameCacheDetector: React.FC<GameCacheDetectorProps> = ({
           )
         )
         .catch((err: unknown) => {
-          if (isUnansweredError(err)) notifyError(t('common.errors.changeNoAnswer'));
+          if (isUnansweredError(err))
+            notifyError(
+              t('common.notifications.cancelCacheFileCount'),
+              t('common.errors.changeNoAnswer')
+            );
           else notifyError(t('common.notifications.cancelOperationFailed'), err);
         });
     };

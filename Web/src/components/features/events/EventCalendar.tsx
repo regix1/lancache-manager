@@ -888,7 +888,7 @@ const EventCalendar: React.FC<EventCalendarProps> = ({ events, onEventClick, onD
               {/* Header */}
               <div className="flex items-center justify-between px-3 py-2.5 bg-[var(--theme-bg-tertiary)]">
                 <div className="flex items-center gap-2">
-                  <div className="w-6 h-6 rounded-md flex items-center justify-center text-xs font-bold bg-[var(--theme-primary)] text-[var(--theme-primary-text)]">
+                  <div className="w-6 h-6 rounded-md flex items-center justify-center text-xs font-bold bg-[var(--theme-button-bg)] text-[var(--theme-primary-text)]">
                     {renderedDay.day}
                   </div>
                   <span className="text-sm font-medium text-[var(--theme-text-primary)]">

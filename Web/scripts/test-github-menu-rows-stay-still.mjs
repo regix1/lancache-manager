@@ -647,6 +647,16 @@ test(
               if (clippedText.length > 0) {
                 issues.push(`${where}: clipped text at 320 px: ${clippedText.join(', ')}`);
               }
+              const descriptions = page.locator('.github-repo-description');
+              const descriptionCount = await descriptions.count();
+              for (let i = 0; i < descriptionCount; i += 1) {
+                const line = await readSingleLine(descriptions.nth(i));
+                if (line.lineCount !== 1) {
+                  issues.push(
+                    `${where}: description ${i + 1} ("${line.text}") spans ${line.lineCount} lines at 320 px`
+                  );
+                }
+              }
             } else if (Math.abs(container.width - 320) > 0.5) {
               issues.push(`${where}: menu width ${container.width.toFixed(1)} px != 320 px`);
             }

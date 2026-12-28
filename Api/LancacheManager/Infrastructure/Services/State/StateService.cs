@@ -2147,8 +2147,9 @@ public class StateService : IStateService
                 var key = schedule.ScheduleId.ToString("N");
                 var hasExistingLastRun = state.ScheduledPrefillServiceLastRunUtc.ContainsKey(key);
                 ScheduledPrefillServiceConfigDto? previous = previousSchedules.GetValueOrDefault(key);
-                bool customScheduleChanged = schedule.CustomSchedule is not null
-                    && StoredVersion.Of(schedule.CustomSchedule) != StoredVersion.Of(previous?.CustomSchedule);
+                bool timingChanged = schedule.CustomSchedule is not null
+                    ? StoredVersion.Of(schedule.CustomSchedule) != StoredVersion.Of(previous?.CustomSchedule)
+                    : previous?.CustomSchedule is not null || previous?.IntervalHours != schedule.IntervalHours;
 
                 if (ScheduledPrefillRunGates.ShouldAnchorFirstRunOnSave(
                         schedule.Enabled,
@@ -2156,7 +2157,7 @@ public class StateService : IStateService
                         hasExistingLastRun,
                         wasEnabledBefore: previous?.Enabled == true,
                         schedule.CustomSchedule,
-                        customScheduleChanged))
+                        timingChanged))
                 {
                     state.ScheduledPrefillServiceLastRunUtc[key] = anchoredAt;
                 }

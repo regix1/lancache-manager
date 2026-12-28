@@ -82,7 +82,7 @@
 
   .action-menu-group__label {
     padding: 0.5rem 0.75rem 0.25rem;
-    color: var(--theme-text-muted);
+    color: var(--theme-text-secondary);
     font-size: var(--font-size-xs);
     font-weight: 600;
     line-height: 1.35;
@@ -143,10 +143,6 @@
     > button[aria-pressed='false']:not(:focus-visible) {
     outline: 1px solid var(--theme-card-border);
     outline-offset: -1px;
-  }
-
-  .am-dropdown.settings-menu .action-menu-group__label {
-    color: var(--theme-text-secondary);
   }
 
   .am-dropdown.settings-menu .action-menu-group + .action-menu-group {
@@ -685,7 +681,7 @@
     align-items: center;
     gap: 0.25rem;
     font-size: var(--font-size-sm);
-    color: var(--theme-text-muted);
+    color: var(--theme-text-secondary);
     text-decoration: none;
     transition: color 0.2s ease;
   }
@@ -830,7 +826,7 @@
 
   .github-repo-description {
     font-size: var(--font-size-sm);
-    color: var(--theme-text-muted);
+    color: var(--theme-text-secondary);
     line-height: 1.35;
     white-space: nowrap;
     transition: color 150ms ease;

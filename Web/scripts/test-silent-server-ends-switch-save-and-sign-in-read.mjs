@@ -102,10 +102,7 @@ test('a display switch says that its save did not go through when the server sto
             wrong.push(
               `card, ${member.key}, ${label}: ${notices.length} notices after ${LIMIT_MS / 1000} seconds, not 1`
             );
-          else if (
-            (notices[0] === 'common.errors.changeNoAnswer') !==
-            (label === 'the save got no answer')
-          )
+          else if ((notices[0] === member.label) !== (label === 'the save got no answer'))
             wrong.push(`card, ${member.key}, ${label}: the notice says ${notices[0]}`);
         }
       }

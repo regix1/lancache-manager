@@ -477,7 +477,7 @@ const AppContent: React.FC = () => {
   };
 
   // Says why no run started: inside the prompt while it is open, else in a popup.
-  const showFullScanFailure = (error?: unknown) => {
+  const showFullScanFailure = (nameKey: string, error?: unknown) => {
     const failed = t('management.schedules.runNowFailed', {
       service: t('management.schedules.services.depotMapping.displayName')
     });
@@ -490,7 +490,7 @@ const AppContent: React.FC = () => {
             : { title: failed, text: getErrorMessage(error) };
       setFullScanFailure(failedWith(failure));
     } else if (isUnansweredError(error)) {
-      notifyError(t('common.errors.changeNoAnswer'));
+      notifyError(t(nameKey), t('common.errors.changeNoAnswer'));
     } else {
       notifyError(failed, error);
     }
@@ -514,12 +514,12 @@ const AppContent: React.FC = () => {
         setShowFullScanRequiredModal(false);
       } else {
         // Nothing started, so nothing will report back: say so.
-        showFullScanFailure();
+        showFullScanFailure('modals.fullScan.full.startButton');
       }
     } catch (error) {
       fullScanActionRunningRef.current = false;
       setFullScanAction(null);
-      if (!isAbortError(error)) showFullScanFailure(error);
+      if (!isAbortError(error)) showFullScanFailure('modals.fullScan.full.startButton', error);
       // Another depot run holds the lock, which may be a stopped run that is still ending and
       // shows no card. Only a retry can tell when it is free.
       if (error instanceof ApiError && error.kind === 'conflict') return;
@@ -553,7 +553,7 @@ const AppContent: React.FC = () => {
       setFullScanAction(null);
       const conflict = error instanceof ApiError && error.kind === 'conflict';
       if (conflict || (!isAbortError(error) && (!announced || fullScanPromptOpenRef.current))) {
-        showFullScanFailure(error);
+        showFullScanFailure('modals.fullScan.github.title', error);
       }
       // Another depot run holds the lock, which may be a stopped run that is still ending and
       // shows no card. Only a retry can tell when it is free.

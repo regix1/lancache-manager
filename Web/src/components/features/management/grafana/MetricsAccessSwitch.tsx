@@ -52,7 +52,14 @@ const MetricsAccessSwitch: React.FC<MetricsAccessSwitchProps> = ({
       setSecurity((prev) => (prev === optimistic ? saved : prev));
     } catch (error: unknown) {
       setSecurity((prev) => (prev === optimistic ? security : prev));
-      if (isUnansweredError(error)) notifyError(t('common.errors.changeNoAnswer'));
+      if (isUnansweredError(error))
+        notifyError(
+          t('common.notifications.runNameWithTarget', {
+            title: t('management.grafana.accessMode'),
+            target: t('management.grafana.prometheusMetrics')
+          }),
+          t('common.errors.changeNoAnswer')
+        );
       else notifyError(t('management.grafana.metricsToggle.error'), error);
     } finally {
       setIsToggling(false);
@@ -66,7 +73,14 @@ const MetricsAccessSwitch: React.FC<MetricsAccessSwitchProps> = ({
       const saved = await ApiService.setMetricsSecurity(null);
       setSecurity((prev) => (prev === security ? saved : prev));
     } catch (error: unknown) {
-      if (isUnansweredError(error)) notifyError(t('common.errors.changeNoAnswer'));
+      if (isUnansweredError(error))
+        notifyError(
+          t('common.notifications.runNameWithTarget', {
+            title: t('management.grafana.metricsToggle.resetToDefault'),
+            target: t('management.grafana.prometheusMetrics')
+          }),
+          t('common.errors.changeNoAnswer')
+        );
       else notifyError(t('management.grafana.metricsToggle.error'), error);
     } finally {
       setIsResetting(false);

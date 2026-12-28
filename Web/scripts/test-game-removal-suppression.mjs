@@ -62,13 +62,22 @@ test('cancel requests serialize clicks and protect replacement operations', asyn
     details: { operationId: 'first', operationIds: ['first'] }
   };
   const cancelSource = 'src/components/common/notificationCancel.ts';
-  const CANCEL_CONFIG_BY_TYPE = { game_detection: { cancelKind: 'serverOp' } };
+  const CANCEL_CONFIG_BY_TYPE = {
+    game_detection: {
+      cancelKind: 'serverOp',
+      tooltipKey: 'common.notifications.cancelGameDetection'
+    }
+  };
+  const NOTIFICATION_TITLE_KEYS = {
+    game_detection: 'management.schedules.services.gameDetection.displayName'
+  };
   const isTerminalNotificationStatus = (status) =>
     ['completed', 'failed', 'canceled', 'skipped'].includes(status);
   const cancel = bindLifted(liftConstArrow(cancelSource, 'handleCancel'), {
     CANCEL_CONFIG_BY_TYPE,
+    NOTIFICATION_TITLE_KEYS,
     pendingCancels: new Set(),
-    notifyToastError: (message) => errors.push(message),
+    notifyToastError: (_action, message) => errors.push(message),
     i18n: { t: (key) => key },
     isTerminalNotificationStatus,
     willForceStop: bindLifted(liftConstArrow(cancelSource, 'willForceStop'), {

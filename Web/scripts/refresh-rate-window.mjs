@@ -83,7 +83,7 @@ export const mountWindow = async ({ auth, own, server }) => {
       assertOk: async (response) => {
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
       },
-      getErrorMessage: (error) => error.message,
+      getErrorMessage: (error) => (error instanceof Error ? error.message : String(error)),
       isUnansweredError,
       saveInTurn,
       SAVE_TIMEOUT_MS,

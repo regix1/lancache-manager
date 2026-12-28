@@ -1379,7 +1379,7 @@ test('row menu runs first, then edits, toggles, duplicates and deletes with no s
       assert.equal(items[0].props.disabled, !enabled);
       commands.filter((item) => !item.props.disabled).forEach((item) => item.props.onClick());
       const expected = [
-        ...(enabled ? [['onRun', 'Steam', record().id]] : []),
+        ...(enabled ? [['onRun', 'Steam', record().id, 'Evening']] : []),
         ['onOpen', 'steam', record().id],
         ['onToggleEnabled', 'steam', record().id],
         ['onDuplicate', 'steam', record().id],

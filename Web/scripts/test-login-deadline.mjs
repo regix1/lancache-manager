@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { compileToUrl, MemoryStorage } from './transpile-module.mjs';
 import { createComponent, turn } from './component-hooks.mjs';
+import { LOST_ANSWERS } from './lost-answers.mjs';
 import {
   ApiError,
   challenge,
@@ -1297,6 +1298,7 @@ test('a failed server cancel after the prompt closes leaves the not-canceled err
       flow.store.getPersistentLoginState('Steam').error?.text,
       'prefill.persistent.loginNotCanceled'
     );
+    assert.equal(flow.store.getPersistentLoginState('Steam').error?.unanswered, undefined);
     // The red text shows, but the account does not read "Login failed".
     assert.equal(flow.store.getPersistentLoginState('Steam').endReason, 'cancelFailed');
     assert.equal(
@@ -1330,6 +1332,30 @@ for (const [refusal, shown] of [
       };
       await flow.render().actions.cancel();
       assert.equal(flow.store.getPersistentLoginState('Steam').error?.text, shown);
+      assert.equal(flow.store.getPersistentLoginState('Steam').error?.unanswered, undefined);
+      assert.equal(flow.store.getPersistentLoginState('Steam').endReason, 'cancelFailed');
+    } finally {
+      flow?.close();
+      time.restore();
+    }
+  });
+}
+
+for (const [name, lost] of Object.entries(LOST_ANSWERS)) {
+  test(`a cancel where ${name} marks the error unanswered`, async () => {
+    const time = clock();
+    let flow;
+    try {
+      flow = await persistent(new MemoryStorage());
+      await flow.start();
+      flow.cancel = async () => {
+        throw lost();
+      };
+      await flow.render().actions.cancel();
+      assert.deepEqual(flow.store.getPersistentLoginState('Steam').error, {
+        text: 'common.errors.changeNoAnswer',
+        unanswered: true
+      });
       assert.equal(flow.store.getPersistentLoginState('Steam').endReason, 'cancelFailed');
     } finally {
       flow?.close();

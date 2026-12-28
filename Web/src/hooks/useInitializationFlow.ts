@@ -431,7 +431,7 @@ export function useInitializationFlow({
       return true;
     } catch (error: unknown) {
       if (isUnansweredError(error)) {
-        notifyError(t('common.errors.changeNoAnswer'));
+        notifyError(t('initialization.modal.setupWizard'), t('common.errors.changeNoAnswer'));
       } else {
         notifyError(t('initialization.modal.errors.markCompletedFailed'), error, {
           logLabel: 'markSetupCompleted'

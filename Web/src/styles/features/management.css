@@ -63,7 +63,7 @@
 }
 
 .management-nav-tab--mobile[aria-selected='true'] {
-  background-color: var(--theme-primary);
+  background-color: var(--theme-button-bg);
   color: var(--theme-button-text);
 }
 

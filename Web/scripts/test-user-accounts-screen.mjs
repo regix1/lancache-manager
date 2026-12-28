@@ -950,3 +950,61 @@ test('an account editor opened on an already-disabled account shows the disabled
     assert.deepEqual(page.warningAlerts(), ['user.accounts.form.disabledNotice']);
   });
 });
+
+test('disabling or enabling an account without an answer names the action and shows the shared sentence', async () => {
+  const previousFetch = globalThis.fetch;
+  globalThis.fetch = async () => {
+    throw LOST_ANSWERS['the answer took too long']();
+  };
+  const { hooks, draw, unmount } = hookStore();
+  try {
+    const notified = [];
+    const useUserAccounts = make(
+      `${USER_FOLDER}useUserAccounts.ts`,
+      'useUserAccounts',
+      withStubs(`${USER_FOLDER}useUserAccounts.ts`, {
+        ...hooks,
+        useTranslation: () => ({ t: (key) => key }),
+        useErrorHandler: () => ({
+          notifyError: (message, error) => notified.push([message, error])
+        }),
+        useSignalR: () => ({ on: () => undefined, off: () => undefined, isConnected: true }),
+        useTimeoutCallback: () => () => undefined,
+        useManagerLoading: make('src/hooks/useManagerLoading.ts', 'useManagerLoading', hooks),
+        ApiService: {
+          getFetchOptions: (options = {}) => options,
+          getJsonFetchOptions: (body, options = {}) => ({ ...options, body }),
+          handleResponse: async (response) => {
+            await assertOk(response);
+            return response.json();
+          },
+          readRefusedSave: async () => null
+        },
+        getErrorMessage: (error) => error.message,
+        isUnansweredError,
+        ownCreateIn: make('src/utils/ownCreate.ts', 'ownCreateIn', {}),
+        SAVE_TIMEOUT_MS: 30_000,
+        API_BASE: '/api'
+      })
+    );
+    const account = {
+      id: 'alice-1',
+      username: 'alice',
+      role: 'admin',
+      isMainAdmin: false,
+      isDisabled: false,
+      createdAtUtc: '2026-01-01T00:00:00Z',
+      fingerprint: 'mark-1'
+    };
+    const state = () => draw(() => useUserAccounts());
+    await state().setAccountDisabled(account, true);
+    await state().setAccountDisabled({ ...account, isDisabled: true }, false);
+    assert.deepEqual(notified, [
+      ['user.panes.menu.disableAccount', 'common.errors.changeNoAnswer'],
+      ['user.panes.menu.enableAccount', 'common.errors.changeNoAnswer']
+    ]);
+  } finally {
+    unmount();
+    globalThis.fetch = previousFetch;
+  }
+});

@@ -724,7 +724,7 @@ export const makeBar = (
     cancel,
     toasts = [],
     getErrorMessage = (error) => error.message,
-    notifyToastError = (message, error) => toasts.push([message, error.message])
+    notifyToastError = (_action, message, error) => toasts.push([message, error.message])
   } = {}
 ) => {
   const context = {
@@ -767,9 +767,10 @@ export const makeBar = (
       retryRepair: retryRepair ?? (() => assert.fail('this card retries nothing'))
     },
     ConfirmationModal: 'ConfirmationModal',
+    NOTIFICATION_TITLE_KEYS,
     notifyToastError,
     getErrorMessage,
-    i18n: { t: (key) => key },
+    i18n: { t: (key, values) => (values ? `${key} ${JSON.stringify(values)}` : key) },
     CondensedNotificationStrip: 'CondensedNotificationStrip',
     UnifiedNotificationItem: 'UnifiedNotificationItem',
     CustomScrollbar: 'CustomScrollbar'
@@ -819,7 +820,7 @@ const ApiService = {
 export default ApiService;`);
 
   const i18nUrl = moduleUrl(`// ${nonce}
-export default { t: (key) => key };`);
+export default { t: (key, values) => (values ? \`\${key} \${JSON.stringify(values)}\` : key) };`);
 
   // The real map, compiled from source rather than stubbed, so the variant assertions below run
   // the whole path a card is drawn from: status -> badge variant.
@@ -828,6 +829,7 @@ export default { t: (key) => key };`);
   const notificationEntriesUrl = moduleUrl(`// ${nonce}
 export const NOTIFICATION_REGISTRY = [
   { type: 'game_detection', cancelKind: 'serverOp', cancelTooltipKey: 'common.actions.cancel' },
+  { type: 'log_rotation', cancelKind: 'serverOp', cancelTooltipKey: 'common.notifications.cancelOperationAria' },
   { type: 'prefill_login', cancelKind: 'serverOp', cancelTooltipKey: 'common.actions.cancel' },
   { type: 'bulk_removal', cancelKind: 'clientQueue', cancelTooltipKey: 'common.actions.cancel' }
 ];`);
@@ -853,6 +855,10 @@ export const APP_EVENTS = { SHOW_TOAST: 'show-toast' };`);
     '../../i18n': i18nUrl,
     '@utils/statusVariant': statusVariantUrl,
     '@contexts/notifications/notificationRegistry': notificationEntriesUrl,
+    '@contexts/notifications/notificationTitleKeys': await compileToUrl(
+      '../src/contexts/notifications/notificationTitleKeys.ts',
+      { './constants': await compileToUrl('../src/contexts/notifications/constants.ts') }
+    ),
     '@utils/constants': constantsUrl
   });
 

@@ -429,7 +429,7 @@
 /* Compounded so the fill wins over .themed-badge's own surface in the prod bundle,
    where module order decides a plain single-class tie. */
 .themed-badge.calendar-day-count {
-  background-color: var(--theme-primary);
+  background-color: var(--theme-button-bg);
   color: var(--theme-primary-text);
   transition: background-color 0.15s ease;
 }

@@ -6,6 +6,7 @@ import type { UnifiedNotification } from '@contexts/notifications';
 import type { BadgeVariant } from '@components/ui/Badge.types';
 import { VARIANT_BY_STATUS } from '@utils/statusVariant';
 import { NOTIFICATION_REGISTRY } from '@contexts/notifications/notificationRegistry';
+import { NOTIFICATION_TITLE_KEYS } from '@contexts/notifications/notificationTitleKeys';
 import type {
   CancelKind,
   NotificationsContextType,
@@ -59,12 +60,12 @@ export const CANCEL_CONFIG_BY_TYPE: Record<string, CancelConfig> = (() => {
  * create. The bar's close request raises the same toast, so a failed close reads like a failed
  * cancel.
  */
-export const notifyToastError = (message: string, error: unknown): void => {
+export const notifyToastError = (action: string, message: string, error: unknown): void => {
   window.dispatchEvent(
     new CustomEvent(APP_EVENTS.SHOW_TOAST, {
       // A request with no answer may still go through, so its toast does not say it failed.
       detail: isUnansweredError(error)
-        ? { type: 'error', message: i18n.t('common.errors.changeNoAnswer') }
+        ? { type: 'error', message: action, error: i18n.t('common.errors.changeNoAnswer') }
         : { type: 'error', message, error: getErrorMessage(error) }
     })
   );
@@ -181,7 +182,23 @@ export const handleCancel = async (
       removeNotification(live.id);
       return;
     }
+    const titleKey = NOTIFICATION_TITLE_KEYS[notification.type];
+    const tooltipKey = CANCEL_CONFIG_BY_TYPE[notification.type].tooltipKey;
+    const action = force
+      ? titleKey
+        ? i18n.t('common.notifications.runNameWithTarget', {
+            title: i18n.t('common.notifications.forceStop'),
+            target: i18n.t(titleKey)
+          })
+        : i18n.t('common.notifications.forceStop')
+      : tooltipKey === 'common.notifications.cancelOperationAria' && titleKey
+        ? i18n.t('common.notifications.runNameWithTarget', {
+            title: i18n.t(tooltipKey),
+            target: i18n.t(titleKey)
+          })
+        : i18n.t(tooltipKey);
     notifyToastError(
+      action,
       i18n.t(
         force
           ? 'common.notifications.forceKillOperationFailed'

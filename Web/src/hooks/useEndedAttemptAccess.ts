@@ -66,10 +66,11 @@ export function isOwnSignInSaved(
   );
 }
 
-/** A sign-in failure as it is shown; `key` is the server's name for its reason, when it sent one. */
+/** A sign-in failure as it is shown; `key` is the server's name for its reason, when it sent one. `unanswered` is set only when canceling a sign-in got no answer. */
 export interface SignInFailure {
   text: string;
   key?: string;
+  unanswered?: true;
 }
 
 /**

@@ -6,7 +6,7 @@ interface ToggleOption {
   value: string;
   label: string;
   icon?: React.ReactNode;
-  activeColor?: 'success' | 'error' | 'warning' | 'info' | 'waiting' | 'default';
+  activeColor?: 'success' | 'warning' | 'info' | 'default';
 }
 
 interface ToggleSwitchProps {
@@ -35,23 +35,15 @@ export const ToggleSwitch: React.FC<ToggleSwitchProps> = ({
     const colorMap = {
       success: {
         backgroundColor: 'var(--theme-success-muted)',
-        color: 'var(--theme-success-text)'
-      },
-      error: {
-        backgroundColor: 'var(--theme-error-muted)',
-        color: 'var(--theme-error-text)'
+        color: 'var(--theme-text-primary)'
       },
       warning: {
         backgroundColor: 'var(--theme-warning-muted)',
-        color: 'var(--theme-warning-text)'
+        color: 'var(--theme-text-primary)'
       },
       info: {
         backgroundColor: 'var(--theme-info-muted)',
         color: 'var(--theme-info-text)'
-      },
-      waiting: {
-        backgroundColor: 'var(--theme-waiting-muted)',
-        color: 'var(--theme-waiting-text)'
       },
       default: {
         backgroundColor: 'var(--theme-bg-surface-active)',

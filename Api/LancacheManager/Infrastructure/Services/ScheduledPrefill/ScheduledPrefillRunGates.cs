@@ -169,16 +169,18 @@ public static class ScheduledPrefillRunGates
     /// (by stamping its last-run = now), so it fires one full interval later instead of on the very
     /// next poll — where <see cref="IsServiceDue"/> treats a never-run positive-interval service as
     /// due immediately. Anchors on the first-ever save AND on a disabled-&gt;enabled transition. A
-    /// service that was already enabled is anchored again only when its custom schedule changed
-    /// (<paramref name="customScheduleChanged"/>); otherwise a genuine past run is preserved and an
-    /// interval change recomputes from the real last-run. Paused (<c>0</c>) and startup-only
+    /// service that was already enabled is anchored again only when its timing changed
+    /// (<paramref name="timingChanged"/>): with a custom schedule set, when that custom schedule
+    /// differs from the previous one (the interval is ignored while a custom schedule is set);
+    /// without a custom schedule, when the previous record had one or its interval differs. Every
+    /// other save keeps the planned run. Paused (<c>0</c>) and startup-only
     /// (<c>-1</c>) services are never anchored. The manual "Run Now" path stays the only instant run.
     /// A service with a <paramref name="schedule"/> anchors whatever its interval value says: the
     /// stamp is what tells <see cref="IsServiceDue"/> that occurrences before the save do not count,
     /// and without it a custom schedule left on a paused or startup-only interval never becomes due.
     /// </summary>
-    public static bool ShouldAnchorFirstRunOnSave(bool enabled, double intervalHours, bool hasExistingLastRun, bool wasEnabledBefore, CustomSchedule? schedule = null, bool customScheduleChanged = false)
-        => enabled && (schedule is not null || intervalHours > 0d) && (!hasExistingLastRun || !wasEnabledBefore || customScheduleChanged);
+    public static bool ShouldAnchorFirstRunOnSave(bool enabled, double intervalHours, bool hasExistingLastRun, bool wasEnabledBefore, CustomSchedule? schedule = null, bool timingChanged = false)
+        => enabled && (schedule is not null || intervalHours > 0d) && (!hasExistingLastRun || !wasEnabledBefore || timingChanged);
 
     /// <summary>
     /// Initial-seed rule for the non-save paths that also reach <see cref="IsServiceDue"/> with a null

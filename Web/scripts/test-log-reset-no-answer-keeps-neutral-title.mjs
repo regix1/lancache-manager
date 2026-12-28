@@ -56,7 +56,7 @@ const runReset = async (datasource, error, dialogOpen) => {
     isUnansweredError,
     onSuccess: () => undefined,
     onDataRefresh: () => undefined,
-    t: (key) => key,
+    t: (key, values) => (values ? `${key} ${JSON.stringify(values)}` : key),
     getErrorMessage: (err) => (err instanceof ApiError ? err.message : String(err)),
     onError: (...args) => reported.push(args)
   };
@@ -92,7 +92,11 @@ test('a log position reset with no answer shows no failed title when the dialog 
 
     const closedResult = await runReset(datasource, dropped, false);
     assert.equal(closedResult.shownError, null, label);
-    assert.deepEqual(closedResult.reported, [[NO_ANSWER_KEY]], label);
+    const expectedTitle =
+      datasource === null
+        ? 'management.datasources.modal.repositionAll'
+        : `management.datasources.modal.repositionSingle ${JSON.stringify({ datasource })}`;
+    assert.deepEqual(closedResult.reported, [[expectedTitle, NO_ANSWER_KEY]], label);
   }
 });
 

@@ -1305,7 +1305,11 @@ const PrefillSessionsSection: React.FC<PrefillSessionsSectionProps> = ({
       await ApiService.terminatePrefillSession(sessionId, 'Terminated by admin');
       onSuccess(t('management.prefillSessions.actions.terminateSession'));
     } catch (error: unknown) {
-      if (isUnansweredError(error)) onError(t('common.errors.changeNoAnswer'));
+      if (isUnansweredError(error))
+        onError(
+          t('management.prefillSessions.tooltips.terminateSession'),
+          t('common.errors.changeNoAnswer')
+        );
       else onError(t('management.prefillSessions.errors.terminateSession'), error);
     } finally {
       await loadSessions();

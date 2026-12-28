@@ -15,11 +15,6 @@ import { browserTest, server, settle, translator } from './transpile-module.mjs'
 // more. Runs only with PLAYWRIGHT_PATH set to a playwright-core install whose Chromium is downloaded.
 
 const t = translator('en');
-/**
- * Two texts whose color in the light theme is too weak on every row, in the cache or not: what a
- * table row took from the cache, and the name of a data source on Logs & Cache.
- */
-const WEAK_EVERYWHERE = '.retro-cache-label-hit, .themed-badge.text-themed-accent';
 
 /** The answers of `themeAnswers` that also show what is no longer in the cache. */
 const withRemovedGames = (theme) =>
@@ -173,5 +168,5 @@ const VIEWS = {
 
 for (const [view, check] of Object.entries(VIEWS))
   browserTest(`a game that is no longer in the cache reads in ${view}`, (browser) =>
-    checkContrast(browser, { ...check, skip: WEAK_EVERYWHERE })
+    checkContrast(browser, check)
   );

@@ -369,14 +369,14 @@ function ServicePrefillPanel({
   // error, and the pick's hold reads the stored value back onto the control at once. A save that
   // got no answer is not a refusal: the server takes no request token, so it may still store it.
   const savePrefillDefaults = useCallback(
-    async (changes: Partial<PrefillDefaults>): Promise<SaveAnswer> => {
+    async (labelKey: string, changes: Partial<PrefillDefaults>): Promise<SaveAnswer> => {
       if (!isAdmin || sessionType === 'user') return 'saved';
       try {
         await ApiService.updatePrefillDefaults(changes);
         return 'saved';
       } catch (err) {
         if (isUnansweredError(err)) {
-          notifyError(t('common.errors.changeNoAnswer'));
+          notifyError(t(labelKey), t('common.errors.changeNoAnswer'));
           return 'noAnswer';
         }
         notifyError(t('prefill.errors.saveSettingsFailed'), err);
@@ -436,7 +436,7 @@ function ServicePrefillPanel({
     (newOS: string[]) => {
       setSelectedOS(newOS);
       holdPick('prefillOperatingSystems', localOsPickRef, newOS, (value) =>
-        savePrefillDefaults({ operatingSystems: value })
+        savePrefillDefaults('prefill.runs.platformsLabel', { operatingSystems: value })
       );
       addLog(
         'info',
@@ -452,7 +452,7 @@ function ServicePrefillPanel({
     (newConcurrency: string) => {
       setMaxConcurrency(newConcurrency);
       holdPick('prefillMaxConcurrency', localPickRef, newConcurrency, (value) =>
-        savePrefillDefaults({ maxConcurrency: value })
+        savePrefillDefaults('prefill.settings.downloadThreads', { maxConcurrency: value })
       );
       addLog('info', t('prefill.log.connectionsChanged', { value: newConcurrency }));
     },
@@ -463,7 +463,7 @@ function ServicePrefillPanel({
     (newMode: string) => {
       setMode(newMode);
       holdPick('prefillMode', localModePickRef, newMode, (value) =>
-        savePrefillDefaults({ mode: value })
+        savePrefillDefaults('prefill.mode.label', { mode: value })
       );
     },
     [holdPick, savePrefillDefaults]
@@ -480,7 +480,7 @@ function ServicePrefillPanel({
       setLanguages(newLanguages);
       setLanguagesSettling(true);
       holdPick(LANGUAGES_SAVE, localLanguagesPickRef, newLanguages, (value) =>
-        savePrefillDefaults({ languages: value })
+        savePrefillDefaults('prefill.languages.label', { languages: value })
       );
       addLog(
         'info',
@@ -1148,7 +1148,9 @@ function ServicePrefillPanel({
       const title = t('prefill.errors.clearAllFromCacheFailed');
       if (inPicker) setClearCacheError(failedWith(changeFailure(title, err)));
       if (isUnansweredError(err)) {
-        notifyError(t('common.errors.changeNoAnswer'), undefined, { silent: inPicker });
+        notifyError(t('prefill.confirm.clearDbTitle'), t('common.errors.changeNoAnswer'), {
+          silent: inPicker
+        });
       } else {
         notifyError(title, err, {
           logLabel: 'Failed to clear the prefill cache',
@@ -1328,7 +1330,10 @@ function ServicePrefillPanel({
       }
       // One notice: the popup for an admin, the log line for a guest, who has no notification bar. A container
       // Docker did not remove comes back as the key of that failure; the session stays listed for a retry.
-      if (isUnansweredError(err) || (err instanceof ApiError && err.body?.stageKey)) {
+      if (isUnansweredError(err)) {
+        if (isAdmin) notifyError(t('prefill.endSession'), t('common.errors.changeNoAnswer'));
+        else addLog('error', getChangeErrorMessage(err));
+      } else if (err instanceof ApiError && err.body?.stageKey) {
         if (isAdmin) notifyError(getChangeErrorMessage(err));
         else addLog('error', getChangeErrorMessage(err));
       } else if (isAdmin) notifyError(t('prefill.errors.endSessionFailed'), err);
@@ -1360,8 +1365,10 @@ function ServicePrefillPanel({
     if (authenticated) return;
     if (ended) addLog('info', t('prefill.log.loginCanceled'));
     else if (error !== null) {
-      if (isAdmin) notifyError(error.text);
-      else addLog('error', error.text);
+      if (isAdmin) {
+        if (error.unanswered) notifyError(t('common.notifications.cancelPrefillLogin'), error.text);
+        else notifyError(error.text);
+      } else addLog('error', error.text);
     }
   }, [
     loginKey,

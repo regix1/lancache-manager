@@ -78,16 +78,22 @@ const failureAlertText = (alertElement) =>
     })
     .join(' ');
 
+const tWithValues = (key, values) => (values ? `${key} ${JSON.stringify(values)}` : key);
+const withTarget = (title, target) =>
+  tWithValues('common.notifications.runNameWithTarget', { title, target });
+
 /**
- * Whether the popups, each a first line and an optional second one, tell the reader that no answer
- * came, and none says that the change failed, that it timed out, or a line with no words.
+ * Whether the single popup names the control the person used on its first line and reports that no
+ * answer came on its second line, without calling the change failed, timed out, or undefined.
  */
-const tellsNoAnswer = (popups, failedTitle) => {
+const tellsNoAnswer = (popups, failedTitle, expectedAction) => {
   const lines = popups
     .flatMap(({ message, error }) => [message, error])
     .filter((line) => line !== undefined);
   return (
-    lines.includes(NO_ANSWER) &&
+    popups.length === 1 &&
+    popups[0].message === expectedAction &&
+    popups[0].error === NO_ANSWER &&
     ![failedTitle, TIMEOUT_KEY, 'undefined'].some((line) => lines.includes(line))
   );
 };
@@ -145,8 +151,26 @@ test('run card cancel and force stop keep canceling state and report no answer o
       `cancel timeout lost canceling state: status=${afterCancel.status}, details=${JSON.stringify(afterCancel.details)}`
     );
   }
-  if (!tellsNoAnswer(cancelToasts, CANCEL_FAILED)) {
+  if (!tellsNoAnswer(cancelToasts, CANCEL_FAILED, 'common.actions.cancel')) {
     problems.push(`cancel timeout toasts=${JSON.stringify(cancelToasts)}`);
+  }
+
+  const backgroundCase = await loadCancel('timeout-background-cancel');
+  const backgroundCards = [{ ...runningCard(), type: 'log_rotation' }];
+  backgroundCase.api.setCancel(() => Promise.reject(timeoutError()));
+  await driveCancel(backgroundCase.cancel, backgroundCards, backgroundCards[0]);
+  const backgroundToasts = shownToasts(backgroundCase);
+  if (
+    !tellsNoAnswer(
+      backgroundToasts,
+      CANCEL_FAILED,
+      withTarget(
+        'common.notifications.cancelOperationAria',
+        'management.schedules.services.logRotation.displayName'
+      )
+    )
+  ) {
+    problems.push(`background cancel timeout toasts=${JSON.stringify(backgroundToasts)}`);
   }
 
   const forceCase = await loadCancel('timeout-force-kill');
@@ -175,7 +199,16 @@ test('run card cancel and force stop keep canceling state and report no answer o
       `force stop timeout lost canceling state: status=${afterForce.status}, details=${JSON.stringify(afterForce.details)}`
     );
   }
-  if (!tellsNoAnswer(forceToasts, FORCE_KILL_FAILED)) {
+  if (
+    !tellsNoAnswer(
+      forceToasts,
+      FORCE_KILL_FAILED,
+      withTarget(
+        'common.notifications.forceStop',
+        'management.schedules.services.gameDetection.displayName'
+      )
+    )
+  ) {
     problems.push(`force stop timeout toasts=${JSON.stringify(forceToasts)}`);
   }
 
@@ -297,11 +330,55 @@ test('closing a kept card and retrying a repair report no answer instead of fail
       problems.push(`kept card was removed after timeout: ${JSON.stringify(removed)}`);
     }
     const closeToasts = shownToasts(closeCase);
-    if (!tellsNoAnswer(closeToasts, CLOSE_FAILED)) {
+    if (
+      !tellsNoAnswer(
+        closeToasts,
+        CLOSE_FAILED,
+        withTarget(
+          'common.dismiss',
+          'management.schedules.services.cacheReconciliation.displayName'
+        )
+      )
+    ) {
       problems.push(`close timeout toasts=${JSON.stringify(closeToasts)}`);
     }
   } finally {
     closeBar.dispose();
+  }
+
+  const untitledCloseCase = await loadCancel('timeout-close-untitled');
+  const untitledKept = {
+    ...notice('card-generic'),
+    type: 'generic',
+    status: 'failed',
+    details: { operationId: 'op-generic', closeOperationIds: ['op-generic'] }
+  };
+  const untitledCloseBar = makeBar(
+    [untitledKept],
+    {},
+    {},
+    {
+      remove: () => undefined,
+      closeOperation: () => Promise.reject(timeoutError()),
+      getErrorMessage,
+      notifyToastError: untitledCloseCase.cancel.notifyToastError
+    }
+  );
+  try {
+    untitledCloseBar.render();
+    const item = elements(untitledCloseBar.tree).find(
+      (node) =>
+        node.type === 'UnifiedNotificationItem' && node.props.notification.id === untitledKept.id
+    );
+    untitledCloseBar.event(() => item.props.onDismiss(untitledKept.id));
+    await turns(6);
+    untitledCloseBar.advance(1000);
+    const untitledCloseToasts = shownToasts(untitledCloseCase);
+    if (!tellsNoAnswer(untitledCloseToasts, CLOSE_FAILED, 'common.dismiss')) {
+      problems.push(`untitled close timeout toasts=${JSON.stringify(untitledCloseToasts)}`);
+    }
+  } finally {
+    untitledCloseBar.dispose();
   }
 
   const retryCase = await loadCancel('timeout-retry-repair');
@@ -329,7 +406,13 @@ test('closing a kept card and retrying a repair report no answer instead of fail
     );
     await item.props.onRetryRepair(failedRepair);
     const retryToasts = shownToasts(retryCase);
-    if (!tellsNoAnswer(retryToasts, RETRY_REPAIR_FAILED)) {
+    if (
+      !tellsNoAnswer(
+        retryToasts,
+        RETRY_REPAIR_FAILED,
+        withTarget('common.retry', 'common.notifications.titles.cacheRepair')
+      )
+    ) {
       problems.push(`retry repair timeout toasts=${JSON.stringify(retryToasts)}`);
     }
   } finally {
@@ -750,7 +833,7 @@ test('stopping a file count reports no answer instead of failed after repeated t
       cleanup();
       await waitFor(() => popups.length > 0, `${dialog} dialog never reported the stop timeout`);
     });
-    if (!tellsNoAnswer(popups, CANCEL_FAILED)) {
+    if (!tellsNoAnswer(popups, CANCEL_FAILED, 'common.notifications.cancelCacheFileCount')) {
       const lines = popups.map(({ message, error }) => ({ message, error }));
       problems.push(`${dialog} dialog: popups=${JSON.stringify(lines)}`);
     }

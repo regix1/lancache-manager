@@ -95,7 +95,14 @@ const EpicDaemonStatus: React.FC<EpicDaemonStatusProps> = ({ mockMode, onError, 
     } catch (err) {
       if (identityRef.current !== caller) return;
       console.error('Logout failed:', err);
-      if (isUnansweredError(err)) onError?.(t('common.errors.changeNoAnswer'));
+      if (isUnansweredError(err))
+        onError?.(
+          t('common.notifications.runNameWithTarget', {
+            title: t('management.sections.integrations.epicDaemonStatus.logout'),
+            target: t('management.sections.integrations.epicDaemonStatus.title')
+          }),
+          t('common.errors.changeNoAnswer')
+        );
       else onError?.(t('management.sections.integrations.epicDaemonStatus.logoutError'), err);
     } finally {
       if (identityRef.current === caller) setLoggingOut(false);

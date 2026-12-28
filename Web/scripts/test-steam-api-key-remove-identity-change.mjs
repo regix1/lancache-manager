@@ -216,6 +216,6 @@ test('confirmRemoveApiKey reports changeNoAnswer without an error line on timeou
 
   const [finalNote] = [...notifications.values()];
   assert.equal(finalNote.status, 'failed');
-  assert.equal(finalNote.message, 'common.errors.changeNoAnswer');
-  assert.equal(finalNote.error, undefined);
+  assert.equal(finalNote.message, 'management.steamWebApi.removeModal.title');
+  assert.equal(finalNote.error, 'common.errors.changeNoAnswer');
 });

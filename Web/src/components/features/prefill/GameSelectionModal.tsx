@@ -474,7 +474,9 @@ export function GameSelectionModal({
       const title = t('prefill.errors.saveSelectionFailed');
       if (inPicker) setSaveError(failedWith(changeFailure(title, err)));
       if (isUnansweredError(err)) {
-        notifyError(t('common.errors.changeNoAnswer'), undefined, { silent: inPicker });
+        notifyError(t('prefill.gameSelection.title'), t('common.errors.changeNoAnswer'), {
+          silent: inPicker
+        });
       } else {
         notifyError(title, err, { logLabel: 'Failed to save selection', silent: inPicker });
       }

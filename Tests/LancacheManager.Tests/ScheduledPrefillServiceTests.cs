@@ -324,6 +324,39 @@ public class ScheduledPrefillServiceTests
         Assert.Equal(steamLastRun!.Value.AddHours(48d), nextRun!.Value);
     }
 
+    [Fact]
+    public void SetScheduledPrefillConfig_PlainIntervalChange_ReanchorsOnlyTheChangedService()
+    {
+        using var context = new TempStateServiceContext();
+        StateService stateService = context.StateService;
+        string steamKey = ScheduledPrefillConfigFactory.GetDefaultScheduleId(PrefillPlatform.Steam).ToString("N");
+        string battleNetKey = ScheduledPrefillConfigFactory.GetDefaultScheduleId(PrefillPlatform.BattleNet).ToString("N");
+        stateService.SetScheduledPrefillConfig(BuildConfig(
+            steamEnabled: true, steamIntervalHours: 24d,
+            battleNetEnabled: true, battleNetIntervalHours: 24d));
+
+        DateTime priorStart = DateTime.UtcNow.AddHours(-8);
+        DateTime priorCompletedRun = DateTime.UtcNow.AddHours(-12);
+        stateService.SetScheduledPrefillServiceLastRun(steamKey, priorStart);
+        stateService.SetScheduledPrefillServiceLastActualRun(steamKey, priorCompletedRun);
+        stateService.SetScheduledPrefillServiceLastRun(battleNetKey, priorStart);
+        stateService.SetScheduledPrefillServiceLastActualRun(battleNetKey, priorCompletedRun);
+
+        DateTime beforeSave = DateTime.UtcNow;
+        stateService.SetScheduledPrefillConfig(BuildConfig(
+            steamEnabled: true, steamIntervalHours: 6d,
+            battleNetEnabled: true, battleNetIntervalHours: 24d));
+        DateTime afterSave = DateTime.UtcNow;
+
+        DateTime? steamStart = stateService.GetScheduledPrefillServiceLastRun(steamKey);
+        Assert.NotNull(steamStart);
+        Assert.InRange(steamStart!.Value, beforeSave, afterSave);
+        Assert.False(ScheduledPrefillRunGates.IsServiceDue(6d, steamStart, afterSave, hasRunThisProcess: false));
+        Assert.Equal(priorStart, stateService.GetScheduledPrefillServiceLastRun(battleNetKey));
+        Assert.Equal(priorCompletedRun, stateService.GetScheduledPrefillServiceLastActualRun(steamKey));
+        Assert.Equal(priorCompletedRun, stateService.GetScheduledPrefillServiceLastActualRun(battleNetKey));
+    }
+
     // ---- Fix 2: load-path anchor seeds a MISSING key but never clobbers an EXISTING one ----
     // The restart-no-shift invariant (the #1 regression risk): on a normal restart the last-run map is
     // persisted and reloaded, so an enabled service already has a key and must keep its genuine last-run

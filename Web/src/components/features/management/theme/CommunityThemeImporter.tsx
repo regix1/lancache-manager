@@ -329,7 +329,13 @@ export const CommunityThemeImporter: React.FC<CommunityThemeImporterProps> = ({
       }
     } catch (err: unknown) {
       if (isUnansweredError(err)) {
-        notifyError(t('common.errors.changeNoAnswer'));
+        notifyError(
+          t('common.notifications.runNameWithTarget', {
+            title: t('management.themes.community.import'),
+            target: theme.meta?.name || theme.name
+          }),
+          t('common.errors.changeNoAnswer')
+        );
         onThemeImported?.();
       } else {
         notifyError(t('management.themes.community.importError'), err, {

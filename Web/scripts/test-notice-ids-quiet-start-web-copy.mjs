@@ -42,9 +42,17 @@ test('two generic notices get two ids, so updating one never reaches the other',
 });
 
 test('a detection start says whether the server refused it or gave no answer', async () => {
+  const tWithValues = (key, values) => (values ? `${key} ${JSON.stringify(values)}` : key);
+  const quickTitle = tWithValues('common.notifications.runNameWithTarget', {
+    title: 'management.gameDetection.quick',
+    target: 'management.gameDetection.titleShort'
+  });
   for (const [failure, shown] of [
-    [refusedChange, 'management.gameDetection.errors.startFailed'],
-    ...Object.values(LOST_ANSWERS).map((lost) => [lost, 'common.errors.changeNoAnswer'])
+    [refusedChange, ['management.gameDetection.errors.startFailed']],
+    ...Object.values(LOST_ANSWERS).map((lost) => [
+      lost,
+      [quickTitle, 'common.errors.changeNoAnswer']
+    ])
   ]) {
     const notices = [];
     const startDetection = bindLifted(
@@ -55,9 +63,10 @@ test('a detection start says whether the server refused it or gave no answer', a
         detectionInFlightRef: { current: false },
         setIsStartingDetection: () => undefined,
         setScanType: () => undefined,
-        t: (key) => key,
-        addNotification: (notification) => notices.push(notification.message),
-        notifyError: (message) => notices.push(message),
+        t: tWithValues,
+        addNotification: (notification) => notices.push([notification.message]),
+        notifyError: (message, error) =>
+          notices.push(error === 'common.errors.changeNoAnswer' ? [message, error] : [message]),
         ApiService: {
           startGameCacheDetection: async () => {
             throw failure();

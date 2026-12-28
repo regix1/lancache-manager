@@ -74,7 +74,11 @@ interface ScheduledPrefillScheduleDetailProps {
   runNowDisabled: boolean;
   isRunning: boolean;
 
-  onRunService: (serviceId: ScheduledPrefillServiceId, scheduleId: string) => void;
+  onRunService: (
+    serviceId: ScheduledPrefillServiceId,
+    scheduleId: string,
+    scheduleName: string
+  ) => void;
   isRunServicePending: (serviceId: ScheduledPrefillServiceId, scheduleId: string) => boolean;
 
   runServiceDisabled: boolean;
@@ -234,7 +238,7 @@ interface ScheduledPrefillServiceScheduleRowProps {
   queued: boolean;
 
   enablePending: boolean;
-  onRun: (serviceId: ScheduledPrefillServiceId, scheduleId: string) => void;
+  onRun: (serviceId: ScheduledPrefillServiceId, scheduleId: string, scheduleName: string) => void;
   onDuplicate: (serviceKey: ScheduledPrefillServiceKey, scheduleId: string) => void;
   onDelete: (serviceKey: ScheduledPrefillServiceKey, scheduleId: string) => void;
   triggerRef: (node: HTMLButtonElement | null) => void;
@@ -424,7 +428,7 @@ function ScheduledPrefillServiceScheduleRow({
           {() => (
             <>
               <ActionMenuItem
-                onClick={() => invoke(() => onRun(serviceId, scheduleId))}
+                onClick={() => invoke(() => onRun(serviceId, scheduleId, label))}
                 disabled={actionsDisabled || runDisabled || runPending || isRunning || !enabled}
               >
                 {runReason === null ? (
@@ -727,7 +731,19 @@ export function ScheduledPrefillScheduleDetail({
     } catch (failure: unknown) {
       if (expected) throw failure;
       if (isUnansweredError(failure)) {
-        notifyError(t('common.errors.changeNoAnswer'));
+        const titleKey =
+          patch.enabled === true
+            ? 'management.schedules.services.scheduledPrefill.config.records.enable'
+            : patch.enabled === false
+              ? 'management.schedules.services.scheduledPrefill.config.records.disable'
+              : 'management.schedules.runEvery';
+        notifyError(
+          t('common.notifications.runNameWithTarget', {
+            title: t(titleKey),
+            target: row.name
+          }),
+          t('common.errors.changeNoAnswer')
+        );
       } else {
         notifyError(t(`${baseKey}.saveFailed`), failure);
       }
@@ -850,7 +866,17 @@ export function ScheduledPrefillScheduleDetail({
       void refreshSchedule();
     } catch (failure: unknown) {
       if (isUnansweredError(failure)) {
-        notifyError(t('common.errors.changeNoAnswer'));
+        notifyError(
+          t('common.notifications.runNameWithTarget', {
+            title: t(
+              enabled
+                ? 'management.schedules.services.scheduledPrefill.config.bulkToggle.enableAll'
+                : 'management.schedules.services.scheduledPrefill.config.bulkToggle.disableAll'
+            ),
+            target: t('management.schedules.services.scheduledPrefill.config.title')
+          }),
+          t('common.errors.changeNoAnswer')
+        );
       } else {
         notifyError(t(`${baseKey}.bulkUpdateFailed`), failure);
       }

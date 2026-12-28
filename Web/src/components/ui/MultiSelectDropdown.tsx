@@ -111,7 +111,7 @@ const OptionItem = memo<OptionItemProps>(
             {option.label}
           </div>
           {option.description && (
-            <div className="msd-option-desc text-xs leading-[1.4] mt-1 text-themed-muted">
+            <div className="msd-option-desc text-xs leading-[1.4] mt-1 text-themed-secondary">
               {option.description}
             </div>
           )}
@@ -294,7 +294,7 @@ export const MultiSelectDropdown: React.FC<MultiSelectDropdownProps> = ({
         } ${disabled ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
       >
         {selectedCount > 0 && (
-          <span className="themed-badge badge-count badge-count-on-color font-semibold bg-[var(--theme-primary)] text-white">
+          <span className="themed-badge badge-count badge-count-on-color font-semibold bg-[var(--theme-button-bg)] text-[var(--theme-button-text)]">
             {selectedCount}
           </span>
         )}
@@ -373,7 +373,7 @@ export const MultiSelectDropdown: React.FC<MultiSelectDropdownProps> = ({
                   ? // Only a search can empty the list on purpose, so only a searching menu
                     // says so; without the box the panel stays exactly what it was.
                     searchable && (
-                      <div className="px-4 py-3 text-sm text-themed-muted">
+                      <div className="px-4 py-3 text-sm text-themed-secondary">
                         {t('ui.multiSelect.noMatches')}
                       </div>
                     )

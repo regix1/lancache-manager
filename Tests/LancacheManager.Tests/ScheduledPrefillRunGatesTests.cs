@@ -472,7 +472,7 @@ public class ScheduledPrefillRunGatesTests
     [InlineData(true, false, false)]   // saved again unchanged -> the planned run stays
     [InlineData(false, true, false)]   // disabled -> anchored when it is enabled
     public void ShouldAnchorFirstRunOnSave_CustomScheduleOfAnEnabledService_AnchorsWhenItChanged(
-        bool enabled, bool customScheduleChanged, bool expected)
+        bool enabled, bool timingChanged, bool expected)
     {
         Assert.Equal(expected, ScheduledPrefillRunGates.ShouldAnchorFirstRunOnSave(
             enabled,
@@ -480,7 +480,23 @@ public class ScheduledPrefillRunGatesTests
             hasExistingLastRun: true,
             wasEnabledBefore: true,
             schedule: MakeSchedule("0 2 * * *"),
-            customScheduleChanged));
+            timingChanged));
+    }
+
+    [Theory]
+    [InlineData(true, true, true)]
+    [InlineData(true, false, false)]   // saved again unchanged -> the planned run stays
+    [InlineData(false, true, false)]   // disabled -> anchored when it is enabled
+    public void ShouldAnchorFirstRunOnSave_PlainIntervalOfAnEnabledService_AnchorsWhenTimingChanged(
+        bool enabled, bool timingChanged, bool expected)
+    {
+        Assert.Equal(expected, ScheduledPrefillRunGates.ShouldAnchorFirstRunOnSave(
+            enabled,
+            intervalHours: 24d,
+            hasExistingLastRun: true,
+            wasEnabledBefore: true,
+            schedule: null,
+            timingChanged));
     }
 
     [Fact]

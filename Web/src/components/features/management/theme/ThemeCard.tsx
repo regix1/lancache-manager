@@ -96,7 +96,7 @@ export const ThemeCard: React.FC<ThemeCardProps> = ({
               <Badge variant="info">{t('management.themes.communityBadge')}</Badge>
             )}
             {theme.meta.basedOn && (
-              <span className="px-1.5 py-0.5 text-xs rounded bg-themed-accent-subtle text-themed-accent">
+              <span className="px-1.5 py-0.5 text-xs rounded bg-themed-accent-subtle text-themed-primary">
                 {t('management.themes.customBadge')}
               </span>
             )}

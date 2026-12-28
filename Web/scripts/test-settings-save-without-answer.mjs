@@ -121,7 +121,7 @@ const CASES = {
       {},
       env.utils
     );
-    await applyThemeChoice('slate-mid');
+    await applyThemeChoice('slate-mid', 'Apply Theme');
   },
   [`${PANEL}#savePrefillDefaults`]: async (env) => {
     const savePrefillDefaults = bindLifted(
@@ -136,7 +136,7 @@ const CASES = {
       {},
       env.utils
     );
-    await savePrefillDefaults({ maxConcurrency: '8' });
+    await savePrefillDefaults('prefill.settings.downloadThreads', { maxConcurrency: '8' });
   },
   [`${SELECTOR}#handleTimeSettingChange`]: async (env) => {
     const handleTimeSettingChange = bindLifted(

@@ -2037,6 +2037,9 @@ test('scheduled prefill schedule: after a timed-out create, the next Save update
 
 test('non-dialog schedule timing timeouts report common.errors.changeNoAnswer', async () => {
   const timeout = new DOMException('timed out', 'TimeoutError');
+  const tWithValues = (key, values) => (values ? `${key} ${JSON.stringify(values)}` : key);
+  const withTarget = (title, target) =>
+    tWithValues('common.notifications.runNameWithTarget', { title, target });
   const intervalNotices = [];
   const flushTurns = async () => {
     for (let i = 0; i < 6; i += 1) await Promise.resolve();
@@ -2049,7 +2052,7 @@ test('non-dialog schedule timing timeouts report common.errors.changeNoAnswer', 
       'ApiService.updateSchedule(key, intervalHours)'
     ),
     {
-      t: (key) => key,
+      t: tWithValues,
       schedulesRef: { current: [{ key: 'steam', customSchedule: { expression: '0 2 * * *' } }] },
       ApiService: {
         updateSchedule: async () => {
@@ -2058,19 +2061,27 @@ test('non-dialog schedule timing timeouts report common.errors.changeNoAnswer', 
       },
       fetchSchedules: () => intervalRead.promise,
       isUnansweredError,
-      notifyError: (message, err) => intervalNotices.push({ message, hasErr: err !== undefined })
+      notifyError: (message, err) => intervalNotices.push({ message, error: err })
     }
   );
   const intervalRun = handleIntervalChange('steam', 12);
   await flushTurns();
   try {
-    assert.deepEqual(intervalNotices, [{ message: 'common.errors.changeNoAnswer', hasErr: false }]);
+    assert.deepEqual(intervalNotices, [
+      {
+        message: withTarget(
+          'management.schedules.runEvery',
+          'management.schedules.services.steam.displayName'
+        ),
+        error: 'common.errors.changeNoAnswer'
+      }
+    ]);
   } finally {
     intervalRead.resolve(undefined);
     await intervalRun;
   }
 
-  for (const [needle, apiStub, args] of [
+  for (const [needle, apiStub, args, expectedTitle] of [
     [
       'ApiService.setScheduleRunOnStartup(key, runOnStartup)',
       {
@@ -2078,7 +2089,11 @@ test('non-dialog schedule timing timeouts report common.errors.changeNoAnswer', 
           throw timeout;
         }
       },
-      ['steam', true]
+      ['steam', true],
+      withTarget(
+        'management.schedules.runOnStartup',
+        'management.schedules.services.steam.displayName'
+      )
     ],
     [
       'ApiService.setScheduleNotificationMode(key, mode)',
@@ -2087,7 +2102,11 @@ test('non-dialog schedule timing timeouts report common.errors.changeNoAnswer', 
           throw timeout;
         }
       },
-      ['steam', 'all']
+      ['steam', 'all'],
+      withTarget(
+        'management.schedules.notificationsLabel',
+        'management.schedules.services.steam.displayName'
+      )
     ],
     [
       'ApiService.setScheduleNotificationDisplayMode(key, mode)',
@@ -2099,7 +2118,11 @@ test('non-dialog schedule timing timeouts report common.errors.changeNoAnswer', 
           throw timeout;
         }
       },
-      ['steam', 'condensed']
+      ['steam', 'condensed'],
+      withTarget(
+        'management.schedules.notificationStyleLabel',
+        'management.schedules.services.steam.displayName'
+      )
     ],
     [
       'ApiService.setScheduleScanMode(key, mode)',
@@ -2108,7 +2131,11 @@ test('non-dialog schedule timing timeouts report common.errors.changeNoAnswer', 
           throw timeout;
         }
       },
-      ['steam', 'full']
+      ['steam', 'full'],
+      withTarget(
+        'management.schedules.services.gameDetection.scanModeLabel',
+        'management.schedules.services.steam.displayName'
+      )
     ]
   ]) {
     const notices = [];
@@ -2120,14 +2147,14 @@ test('non-dialog schedule timing timeouts report common.errors.changeNoAnswer', 
         needle
       ),
       {
-        t: (key) => key,
+        t: tWithValues,
         defaultMode: 'full',
         dropScheduleReads: () => undefined,
         setSchedules: () => undefined,
         ApiService: apiStub,
         fetchSchedules: () => read.promise,
         isUnansweredError,
-        notifyError: (message, err) => notices.push({ message, hasErr: err !== undefined })
+        notifyError: (message, err) => notices.push({ message, error: err })
       }
     );
     const run = handler(...args);
@@ -2135,7 +2162,7 @@ test('non-dialog schedule timing timeouts report common.errors.changeNoAnswer', 
     try {
       assert.deepEqual(
         notices,
-        [{ message: 'common.errors.changeNoAnswer', hasErr: false }],
+        [{ message: expectedTitle, error: 'common.errors.changeNoAnswer' }],
         needle
       );
     } finally {
@@ -2153,14 +2180,22 @@ test('non-dialog schedule timing timeouts report common.errors.changeNoAnswer', 
     {
       pending: { current: new Set() },
       disabled: false,
-      schedule: [{ scheduleId: 's1', serviceId: 'Steam', intervalHours: 12, customSchedule: null }],
+      schedule: [
+        {
+          scheduleId: 's1',
+          serviceId: 'Steam',
+          name: 'My schedule',
+          intervalHours: 12,
+          customSchedule: null
+        }
+      ],
       getPersistentServiceId: () => 'Steam',
       setPendingKeys: () => undefined,
       setPatches: () => undefined,
       baseKey: 'base',
-      t: (key) => key,
+      t: tWithValues,
       isUnansweredError,
-      notifyError: (message, err) => detailNotices.push({ message, hasErr: err !== undefined }),
+      notifyError: (message, err) => detailNotices.push({ message, error: err }),
       ApiService: {
         setScheduledPrefillScheduleTiming: async () => {
           throw timeout;
@@ -2169,5 +2204,10 @@ test('non-dialog schedule timing timeouts report common.errors.changeNoAnswer', 
     }
   );
   await saveServiceConfig('steam', 's1', { intervalHours: 24 });
-  assert.deepEqual(detailNotices, [{ message: 'common.errors.changeNoAnswer', hasErr: false }]);
+  assert.deepEqual(detailNotices, [
+    {
+      message: withTarget('management.schedules.runEvery', 'My schedule'),
+      error: 'common.errors.changeNoAnswer'
+    }
+  ]);
 });

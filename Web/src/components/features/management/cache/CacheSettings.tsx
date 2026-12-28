@@ -165,7 +165,8 @@ const CacheSettings: React.FC<CacheSettingsProps> = ({ authMode, mockMode, onErr
       await persistRemovalMode('thorough');
     } catch (err: unknown) {
       console.error('Failed to update cache removal mode:', err);
-      if (isUnansweredError(err)) onError(t('common.errors.changeNoAnswer'));
+      if (isUnansweredError(err))
+        onError(t('management.cacheRemovalMode.label'), t('common.errors.changeNoAnswer'));
       else onError(t('management.cacheRemovalMode.saveFailed'), err);
     } finally {
       removalModeChangeInProgressRef.current = false;
@@ -213,7 +214,8 @@ const CacheSettings: React.FC<CacheSettingsProps> = ({ authMode, mockMode, onErr
       }
     } catch (err: unknown) {
       console.error('Failed to update cache slice size:', err);
-      if (isUnansweredError(err)) onError(t('common.errors.changeNoAnswer'));
+      if (isUnansweredError(err))
+        onError(t('management.cacheSliceSize.label'), t('common.errors.changeNoAnswer'));
       else onError(t('management.sections.displayPreferences.saveFailed'), err);
     } finally {
       sliceSizeChangeInProgressRef.current = false;

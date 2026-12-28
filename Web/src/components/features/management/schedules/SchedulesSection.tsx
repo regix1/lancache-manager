@@ -1277,7 +1277,11 @@ interface ScheduledPrefillCardProps {
   service: ServiceScheduleInfo;
   isAdmin: boolean;
   onRunNow: (key: string) => Promise<void>;
-  onRunService: (platform: ScheduledPrefillServiceId, scheduleId: string) => Promise<void>;
+  onRunService: (
+    platform: ScheduledPrefillServiceId,
+    scheduleId: string,
+    scheduleName: string
+  ) => Promise<void>;
   isRunServicePending: (platform: ScheduledPrefillServiceId, scheduleId: string) => boolean;
   isPendingRun: boolean;
   justCompleted: boolean;
@@ -1321,8 +1325,8 @@ const ScheduledPrefillCard = memo(function ScheduledPrefillCard({
   }, [service.key, onRunNow]);
 
   const handleRunService = useCallback(
-    (platform: ScheduledPrefillServiceId, scheduleId: string) => {
-      void onRunService(platform, scheduleId);
+    (platform: ScheduledPrefillServiceId, scheduleId: string, scheduleName: string) => {
+      void onRunService(platform, scheduleId, scheduleName);
     },
     [onRunService]
   );
@@ -1600,7 +1604,13 @@ const SchedulesSection: React.FC<SchedulesSectionProps> = ({
         await fetchSchedules();
       } catch (err) {
         if (isUnansweredError(err)) {
-          notifyError(t('common.errors.changeNoAnswer'));
+          notifyError(
+            t('common.notifications.runNameWithTarget', {
+              title: t('management.schedules.runEvery'),
+              target: displayName
+            }),
+            t('common.errors.changeNoAnswer')
+          );
         } else {
           notifyError(t('management.schedules.intervalFailed', { service: displayName }), err);
         }
@@ -1665,7 +1675,13 @@ const SchedulesSection: React.FC<SchedulesSectionProps> = ({
         await fetchSchedules();
       } catch (err) {
         if (isUnansweredError(err)) {
-          notifyError(t('common.errors.changeNoAnswer'));
+          notifyError(
+            t('common.notifications.runNameWithTarget', {
+              title: t('management.schedules.runOnStartup'),
+              target: displayName
+            }),
+            t('common.errors.changeNoAnswer')
+          );
         } else {
           notifyError(t('management.schedules.runOnStartupFailed', { service: displayName }), err);
         }
@@ -1691,7 +1707,13 @@ const SchedulesSection: React.FC<SchedulesSectionProps> = ({
         await fetchSchedules();
       } catch (err) {
         if (isUnansweredError(err)) {
-          notifyError(t('common.errors.changeNoAnswer'));
+          notifyError(
+            t('common.notifications.runNameWithTarget', {
+              title: t('management.schedules.notificationsLabel'),
+              target: displayName
+            }),
+            t('common.errors.changeNoAnswer')
+          );
         } else {
           notifyError(
             t('management.schedules.notificationModeFailed', { service: displayName }),
@@ -1732,7 +1754,13 @@ const SchedulesSection: React.FC<SchedulesSectionProps> = ({
         await fetchSchedules();
       } catch (err) {
         if (isUnansweredError(err)) {
-          notifyError(t('common.errors.changeNoAnswer'));
+          notifyError(
+            t('common.notifications.runNameWithTarget', {
+              title: t('management.schedules.notificationStyleLabel'),
+              target: displayName
+            }),
+            t('common.errors.changeNoAnswer')
+          );
         } else {
           notifyError(
             t('management.schedules.notificationStyleFailed', { service: displayName }),
@@ -1754,7 +1782,11 @@ const SchedulesSection: React.FC<SchedulesSectionProps> = ({
         await ApiService.setGlobalNotificationDisplayMode(value);
         await fetchSchedules();
       } catch (err) {
-        if (isUnansweredError(err)) notifyError(t('common.errors.changeNoAnswer'));
+        if (isUnansweredError(err))
+          notifyError(
+            t('management.schedules.defaultNotificationStyle'),
+            t('common.errors.changeNoAnswer')
+          );
         else notifyError(t('management.schedules.defaultNotificationStyleFailed'), err);
       }
     },
@@ -1773,7 +1805,13 @@ const SchedulesSection: React.FC<SchedulesSectionProps> = ({
         await fetchSchedules();
       } catch (err) {
         if (isUnansweredError(err)) {
-          notifyError(t('common.errors.changeNoAnswer'));
+          notifyError(
+            t('common.notifications.runNameWithTarget', {
+              title: t('management.schedules.services.gameDetection.scanModeLabel'),
+              target: displayName
+            }),
+            t('common.errors.changeNoAnswer')
+          );
         } else {
           notifyError(
             t('management.schedules.services.gameDetection.scanModeFailed', {
@@ -1831,7 +1869,13 @@ const SchedulesSection: React.FC<SchedulesSectionProps> = ({
             : prev
         );
         if (isUnansweredError(error)) {
-          notifyError(t('common.errors.changeNoAnswer'));
+          notifyError(
+            t('common.notifications.runNameWithTarget', {
+              title: t('management.schedules.services.depotMapping.scanModeLabel'),
+              target: t('management.schedules.services.depotMapping.displayName')
+            }),
+            t('common.errors.changeNoAnswer')
+          );
         } else {
           const scanModeFailed = t('management.schedules.services.depotMapping.scanModeFailed', {
             service: t('management.schedules.services.depotMapping.displayName')
@@ -1943,11 +1987,14 @@ const SchedulesSection: React.FC<SchedulesSectionProps> = ({
           type: 'generic',
           status: 'failed',
           message: unanswered
-            ? t('common.errors.changeNoAnswer')
+            ? t('common.notifications.runNameWithTarget', {
+                title: t('management.schedules.runNow'),
+                target: t(`management.schedules.services.${key}.displayName`)
+              })
             : t('management.schedules.runNowFailed', {
                 service: t(`management.schedules.services.${key}.displayName`)
               }),
-          ...(unanswered ? {} : { error: getErrorMessage(err) }),
+          error: unanswered ? t('common.errors.changeNoAnswer') : getErrorMessage(err),
           details: { notificationType: 'error', serviceKey: key }
         });
       }
@@ -1958,7 +2005,7 @@ const SchedulesSection: React.FC<SchedulesSectionProps> = ({
   // One scheduled prefill, started from its own table row. The platform names and the
   // twelve schedule keys share the pending set without colliding, so the same hook covers both.
   const handleRunService = useCallback(
-    async (platform: ScheduledPrefillServiceId, scheduleId: string) => {
+    async (platform: ScheduledPrefillServiceId, scheduleId: string, scheduleName: string) => {
       const pendingKey = `${platform}:${scheduleId}`;
       const request = ApiService.runScheduledPrefillService(platform, scheduleId);
       markStarting(pendingKey, request);
@@ -1972,7 +2019,13 @@ const SchedulesSection: React.FC<SchedulesSectionProps> = ({
       } catch (err: unknown) {
         clearPending(pendingKey);
         if (isUnansweredError(err)) {
-          notifyError(t('common.errors.changeNoAnswer'));
+          notifyError(
+            t('common.notifications.runNameWithTarget', {
+              title: t('management.schedules.services.scheduledPrefill.config.records.run'),
+              target: scheduleName
+            }),
+            t('common.errors.changeNoAnswer')
+          );
           return;
         }
         notifyError(

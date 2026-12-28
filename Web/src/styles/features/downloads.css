@@ -570,7 +570,7 @@
     color: var(--theme-text-secondary);
   }
 
-  /* Banner-only mode: show just the game banner with no info text */
+  /* Banner-only mode: show the artwork, or the service icon and game name when there is none */
   .card-grid-item.banner-only {
     border-radius: var(--theme-border-radius-lg);
     overflow: hidden;
@@ -578,6 +578,32 @@
 
   .card-grid-item.banner-only .card-grid-item-banner {
     border-radius: var(--theme-border-radius-lg);
+    container-type: inline-size;
+  }
+
+  .card-grid-item.banner-only .download-banner-placeholder {
+    padding: 12px;
+    gap: 4px;
+  }
+
+  .card-grid-item.banner-only .download-banner-placeholder svg {
+    flex-shrink: 0;
+  }
+
+  .card-grid-item.banner-only .card-grid-item-name {
+    flex-shrink: 0;
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-align: center;
+    font-size: var(--font-size-sm);
+    line-height: 1.25;
+  }
+
+  @container (max-width: 166.98px) {
+    .card-grid-item.banner-only .card-grid-item-name {
+      -webkit-line-clamp: 1;
+    }
   }
 
   /* ===== GAME DETAIL DRAWER ===== */
@@ -1404,7 +1430,7 @@
   }
 
   .retro-cache-label-hit {
-    color: var(--theme-chart-cache-hit);
+    color: var(--theme-success-text);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;

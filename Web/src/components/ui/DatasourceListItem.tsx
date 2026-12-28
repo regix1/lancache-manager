@@ -94,7 +94,7 @@ export const DatasourceListItem: React.FC<DatasourceListItemProps> = ({
                   <span
                     className={`text-xs inline-flex items-center px-2.5 py-1 rounded-full transition duration-300 tabular-nums ${
                       isExpanded
-                        ? 'bg-[var(--theme-accent-subtle)] text-themed-accent'
+                        ? 'bg-[var(--theme-accent-subtle)] text-themed-primary'
                         : 'bg-themed-tertiary text-themed-muted'
                     }`}
                   >

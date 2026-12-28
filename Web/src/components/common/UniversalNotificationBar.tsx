@@ -12,6 +12,7 @@ import {
   MOBILE_FULL_CARD_CAP
 } from '@contexts/notifications/constants';
 import { isTerminalNotificationStatus } from '@contexts/notifications/notificationStatus';
+import { NOTIFICATION_TITLE_KEYS } from '@contexts/notifications/notificationTitleKeys';
 import { useAuth } from '@contexts/useAuth';
 import { useMockMode } from '@contexts/useMockMode';
 import { APP_EVENTS } from '@utils/constants';
@@ -190,8 +191,20 @@ const UniversalNotificationBar: React.FC = () => {
           const failure = results.find(
             (result): result is PromiseRejectedResult => result.status === 'rejected'
           );
-          if (failure)
-            notifyToastError(i18n.t('common.notifications.closeOperationFailed'), failure.reason);
+          if (failure) {
+            const titleKey = NOTIFICATION_TITLE_KEYS[notification.type];
+            const action = titleKey
+              ? i18n.t('common.notifications.runNameWithTarget', {
+                  title: i18n.t('common.dismiss'),
+                  target: i18n.t(titleKey)
+                })
+              : i18n.t('common.dismiss');
+            notifyToastError(
+              action,
+              i18n.t('common.notifications.closeOperationFailed'),
+              failure.reason
+            );
+          }
           // A kept run card the server did not close stays on screen. A bulk card leaves either
           // way: each kept run it listed that the server did not close is then drawn as its own
           // card until closed.
@@ -228,7 +241,14 @@ const UniversalNotificationBar: React.FC = () => {
       ApiService.retryRepair(notification.details!.operationId!).then(
         () => true,
         (error: unknown) => {
-          notifyToastError(i18n.t('common.notifications.retryRepairFailed'), error);
+          notifyToastError(
+            i18n.t('common.notifications.runNameWithTarget', {
+              title: i18n.t('common.retry'),
+              target: i18n.t('common.notifications.titles.cacheRepair')
+            }),
+            i18n.t('common.notifications.retryRepairFailed'),
+            error
+          );
           return false;
         }
       ),

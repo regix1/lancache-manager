@@ -1259,7 +1259,7 @@ const DownloadsTab: React.FC = () => {
       await ApiService.clearImageCache();
     } catch (error) {
       if (isUnansweredError(error)) {
-        notifyError(t('common.errors.changeNoAnswer'));
+        notifyError(t('downloads.tab.tooltips.refreshImages'), t('common.errors.changeNoAnswer'));
       } else {
         notifyError(t('downloads.tab.errors.clearImageCacheFailed'), error, {
           logLabel: '[handleClearImageCache] Failed to clear image cache'

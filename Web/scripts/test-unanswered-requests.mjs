@@ -31,6 +31,9 @@ const NO_ANSWER_KEY = 'common.errors.changeNoAnswer';
 const TIMEOUT_KEY = 'errors.http.timeout';
 const SAVE_TIMEOUT_MS = declaredValue('src/utils/saveQueue.ts', 'SAVE_TIMEOUT_MS');
 const keyI18nUrl = moduleUrl('export default { t: (key) => key };');
+const tWithValues = (key, values) => (values ? `${key} ${JSON.stringify(values)}` : key);
+const withTarget = (title, target) =>
+  tWithValues('common.notifications.runNameWithTarget', { title, target });
 const t = (key, options) => appTranslator.t(key, options);
 const timeoutError = LOST_ANSWERS['the answer took too long'];
 
@@ -56,14 +59,46 @@ test('Scheduled Prefill single and bulk toggles set a timeout, unlock, clear pat
   const utils = await shippedUtils(SCHEDULED_PREFILL_DETAIL, { '@/i18n': keyI18nUrl });
   const cases = [
     {
-      label: 'row enable/disable',
+      label: 'row disable',
       name: 'saveServiceConfig',
-      args: ['steam', 's1', { enabled: false }]
+      args: ['steam', 's1', { enabled: false }],
+      expectedTitle: withTarget(
+        'management.schedules.services.scheduledPrefill.config.records.disable',
+        'My schedule'
+      )
     },
     {
-      label: 'enable all / disable all',
+      label: 'row enable',
+      name: 'saveServiceConfig',
+      args: ['steam', 's1', { enabled: true }],
+      expectedTitle: withTarget(
+        'management.schedules.services.scheduledPrefill.config.records.enable',
+        'My schedule'
+      )
+    },
+    {
+      label: 'row interval',
+      name: 'saveServiceConfig',
+      args: ['steam', 's1', { intervalHours: 24 }],
+      expectedTitle: withTarget('management.schedules.runEvery', 'My schedule')
+    },
+    {
+      label: 'disable all',
       name: 'bulk',
-      args: [false]
+      args: [false],
+      expectedTitle: withTarget(
+        'management.schedules.services.scheduledPrefill.config.bulkToggle.disableAll',
+        'management.schedules.services.scheduledPrefill.config.title'
+      )
+    },
+    {
+      label: 'enable all',
+      name: 'bulk',
+      args: [true],
+      expectedTitle: withTarget(
+        'management.schedules.services.scheduledPrefill.config.bulkToggle.enableAll',
+        'management.schedules.services.scheduledPrefill.config.title'
+      )
     }
   ];
 
@@ -81,11 +116,12 @@ test('Scheduled Prefill single and bulk toggles set a timeout, unlock, clear pat
             pending: { current: new Set() },
             disabled: false,
             baseKey: 'management.schedules.scheduledPrefill',
-            t: (key) => key,
+            t: tWithValues,
             schedule: [
               {
                 scheduleId: 's1',
                 serviceId: 'Steam',
+                name: 'My schedule',
                 intervalHours: 12,
                 customSchedule: null,
                 enabled: true
@@ -149,10 +185,12 @@ test('Scheduled Prefill single and bulk toggles set a timeout, unlock, clear pat
           );
         }
         const reportedNoAnswer =
-          notices.length === 1 && [notices[0].message, notices[0].error].includes(NO_ANSWER_KEY);
+          notices.length === 1 &&
+          notices[0].message === entry.expectedTitle &&
+          notices[0].error === NO_ANSWER_KEY;
         if (!reportedNoAnswer) {
           failures.push(
-            `${entry.label}: expected ${NO_ANSWER_KEY}, got ${JSON.stringify(notices)}`
+            `${entry.label}: expected (${entry.expectedTitle}, ${NO_ANSWER_KEY}), got ${JSON.stringify(notices)}`
           );
         }
       }
@@ -207,7 +245,7 @@ test('schedule and status check failures report before a hung follow-up read fin
           'ApiService.updateSchedule(key, intervalHours)'
         ),
         {
-          t: (key) => key,
+          t: tWithValues,
           schedulesRef: {
             current: [{ key: 'steam', customSchedule: { expression: '0 2 * * *' } }]
           },
@@ -228,9 +266,17 @@ test('schedule and status check failures report before a hung follow-up read fin
       intervalControllers[0].abort(timeoutError());
       await turns(6);
 
-      if (intervalNotices.length !== 1 || intervalNotices[0].message !== NO_ANSWER_KEY) {
+      const expectedIntervalTitle = withTarget(
+        'management.schedules.runEvery',
+        'management.schedules.services.steam.displayName'
+      );
+      if (
+        intervalNotices.length !== 1 ||
+        intervalNotices[0].message !== expectedIntervalTitle ||
+        intervalNotices[0].error !== NO_ANSWER_KEY
+      ) {
         failures.push(
-          `handleIntervalChange: waited for GET /system/schedules before reporting ${NO_ANSWER_KEY} (notices=${JSON.stringify(intervalNotices)}, pendingGets=${heldReads.length})`
+          `handleIntervalChange: expected (${expectedIntervalTitle}, ${NO_ANSWER_KEY}) before GET /system/schedules (notices=${JSON.stringify(intervalNotices)}, pendingGets=${heldReads.length})`
         );
       }
       for (const read of heldReads) read.resolve(reply(200, []));
@@ -243,93 +289,125 @@ test('schedule and status check failures report before a hung follow-up read fin
       {
         label: 'handleRunOnStartupChange',
         needle: 'ApiService.setScheduleRunOnStartup(key, runOnStartup)',
-        apiStub: {
+        makeApi: (error) => ({
           setScheduleRunOnStartup: async () => {
-            throw new Error('server refused');
+            throw error;
           }
-        },
-        args: ['steam', true]
+        }),
+        args: ['steam', true],
+        expectedTitle: withTarget(
+          'management.schedules.runOnStartup',
+          'management.schedules.services.steam.displayName'
+        )
       },
       {
         label: 'handleNotificationModeChange',
         needle: 'ApiService.setScheduleNotificationMode(key, mode)',
-        apiStub: {
+        makeApi: (error) => ({
           setScheduleNotificationMode: async () => {
-            throw new Error('server refused');
+            throw error;
           }
-        },
-        args: ['steam', 'all']
+        }),
+        args: ['steam', 'all'],
+        expectedTitle: withTarget(
+          'management.schedules.notificationsLabel',
+          'management.schedules.services.steam.displayName'
+        )
       },
       {
         label: 'handleNotificationDisplayModeChange',
         needle: 'ApiService.setScheduleNotificationDisplayMode(key, mode)',
-        apiStub: {
+        makeApi: (error) => ({
           setScheduleNotificationDisplayMode: async () => {
-            throw new Error('server refused');
+            throw error;
           },
           clearScheduleNotificationDisplayMode: async () => {
-            throw new Error('server refused');
+            throw error;
           }
-        },
-        args: ['steam', 'full']
+        }),
+        args: ['steam', 'full'],
+        expectedTitle: withTarget(
+          'management.schedules.notificationStyleLabel',
+          'management.schedules.services.steam.displayName'
+        )
       },
       {
         label: 'handleScanModeChange',
         needle: 'ApiService.setScheduleScanMode(key, mode)',
-        apiStub: {
+        makeApi: (error) => ({
           setScheduleScanMode: async () => {
-            throw new Error('server refused');
+            throw error;
           }
-        },
-        args: ['gameDetection', 'full']
+        }),
+        args: ['gameDetection', 'full'],
+        expectedTitle: withTarget(
+          'management.schedules.services.gameDetection.scanModeLabel',
+          'management.schedules.services.gameDetection.displayName'
+        )
       },
       {
         label: 'handleDepotScanModeChange',
         needle: 'ApiService.setDepotScheduledScanMode(mode)',
-        apiStub: {
+        makeApi: (error) => ({
           setDepotScheduledScanMode: async () => {
-            throw new Error('server refused');
+            throw error;
           }
-        },
+        }),
         args: ['full'],
-        depot: true
+        depot: true,
+        expectedTitle: withTarget(
+          'management.schedules.services.depotMapping.scanModeLabel',
+          'management.schedules.services.depotMapping.displayName'
+        )
       }
     ];
 
     for (const entry of scheduleCases) {
-      const notices = [];
-      const read = deferred();
-      const handler = bindLifted(
-        liftHookCallback(SCHEDULES_SECTION, 'useCallback', entry.needle),
-        {
-          t: (key) => key,
-          defaultMode: 'compact',
-          dropScheduleReads: () => undefined,
-          setSchedules: () => undefined,
-          fetchSchedules: () => read.promise,
-          getDepotScanModeRequirement: () => null,
-          crawlIncrementalModeRef: { current: true },
-          updateProgress: () => undefined,
-          toDepotScheduledScanModePayload: () => true,
-          refreshProgress: () => read.promise,
-          addNotification: (notice) => notices.push(notice),
-          ApiService: entry.apiStub,
-          isUnansweredError,
-          notifyError: (message, error) => notices.push({ message, error })
-        },
-        {},
-        scheduleUtils
-      );
-
-      const running = handler(...entry.args);
-      await turns(6);
-      if (notices.length !== 1) {
-        failures.push(
-          `${entry.label}: waited for hung follow-up read before notifying (notices=${JSON.stringify(notices)})`
+      for (const [ending, failure] of [
+        ['refused', new Error('server refused')],
+        ['unanswered', timeoutError()]
+      ]) {
+        const notices = [];
+        const read = deferred();
+        const handler = bindLifted(
+          liftHookCallback(SCHEDULES_SECTION, 'useCallback', entry.needle),
+          {
+            t: tWithValues,
+            defaultMode: 'compact',
+            dropScheduleReads: () => undefined,
+            setSchedules: () => undefined,
+            fetchSchedules: () => read.promise,
+            getDepotScanModeRequirement: () => null,
+            crawlIncrementalModeRef: { current: true },
+            updateProgress: () => undefined,
+            toDepotScheduledScanModePayload: () => true,
+            refreshProgress: () => read.promise,
+            addNotification: (notice) => notices.push(notice),
+            ApiService: entry.makeApi(failure),
+            isUnansweredError,
+            notifyError: (message, error) => notices.push({ message, error })
+          },
+          {},
+          scheduleUtils
         );
+
+        const running = handler(...entry.args);
+        await turns(6);
+        if (notices.length !== 1) {
+          failures.push(
+            `${entry.label} (${ending}): waited for hung follow-up read before notifying (notices=${JSON.stringify(notices)})`
+          );
+        } else if (
+          ending === 'unanswered' &&
+          (notices[0].message !== entry.expectedTitle || notices[0].error !== NO_ANSWER_KEY)
+        ) {
+          failures.push(
+            `${entry.label} (unanswered): expected (${entry.expectedTitle}, ${NO_ANSWER_KEY}), got ${JSON.stringify(notices)}`
+          );
+        }
+        read.resolve(undefined);
+        await running;
       }
-      read.resolve(undefined);
-      await running;
     }
 
     const statusSignals = [];
@@ -472,7 +550,7 @@ test('Full and Quick game cache detection report timeouts, offline errors, and 4
           {
             mockMode: false,
             loading: false,
-            t: (key) => key,
+            t: tWithValues,
             addNotification: (notice) => notices.push({ message: notice.message, error: null }),
             notifyError: (message, error) => notices.push({ message, error }),
             detectionInFlightRef,
@@ -504,12 +582,20 @@ test('Full and Quick game cache detection report timeouts, offline errors, and 4
           }
           continue;
         }
+        const expectedTitle = withTarget(
+          scan.mode === 'full'
+            ? 'management.gameDetection.fullScanButton'
+            : 'management.gameDetection.quick',
+          'management.gameDetection.titleShort'
+        );
         const matched =
           notices.length === 1 &&
-          (notices[0].message === entry.expected || notices[0].error === entry.expected);
+          (entry.expected === NO_ANSWER_KEY
+            ? notices[0].message === expectedTitle && notices[0].error === NO_ANSWER_KEY
+            : notices[0].message === entry.expected);
         if (!matched) {
           failures.push(
-            `${scan.mode} ${entry.label}: expected ${entry.expected}, got ${JSON.stringify(notices)}`
+            `${scan.mode} ${entry.label}: expected ${entry.expected === NO_ANSWER_KEY ? `(${expectedTitle}, ${NO_ANSWER_KEY})` : entry.expected}, got ${JSON.stringify(notices)}`
           );
         }
       }

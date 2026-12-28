@@ -298,6 +298,7 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
   // skipped and answers 'failed'.
   const saveThemeChoice = async (
     themeId: string,
+    action: string,
     loadFailureKey:
       | 'management.themes.notifications.preferenceChangeFailed'
       | 'management.themes.notifications.updateFailed' = 'management.themes.notifications.preferenceChangeFailed'
@@ -306,17 +307,18 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
     let outcome: SaveAnswer = 'failed';
     await runInTurn(async (): Promise<boolean> => {
       if (request !== themeRequest.current) return false;
-      outcome = await applyThemeChoice(themeId, loadFailureKey);
+      outcome = await applyThemeChoice(themeId, action, loadFailureKey);
       return outcome !== 'failed';
     });
     return outcome;
   };
 
   const handleThemeChange = async (themeId: string): Promise<boolean> =>
-    (await saveThemeChoice(themeId)) !== 'failed';
+    (await saveThemeChoice(themeId, t('management.themes.actions.applyTheme'))) !== 'failed';
 
   const applyThemeChoice = async (
     themeId: string,
+    action: string,
     loadFailureKey:
       | 'management.themes.notifications.preferenceChangeFailed'
       | 'management.themes.notifications.updateFailed' = 'management.themes.notifications.preferenceChangeFailed'
@@ -378,7 +380,7 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
       themeService.clearPreviewTheme();
       themeService.clearOriginalThemeBeforePreview();
       if (saved === 'noAnswer') {
-        notifyError(t('common.errors.changeNoAnswer'));
+        notifyError(action, t('common.errors.changeNoAnswer'));
         // A row that names another theme is announced by the read and painted by the theme service.
         void resyncPreferences();
       }
@@ -569,7 +571,7 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
   // Ends an edit that stored theme `savedThemeId`: the theme in use is painted as stored, and a copy
   // takes the place of the community theme it was made from. False when the theme is not in use, or
   // when a message has to stay on screen instead of the reload.
-  const reloadOnSavedTheme = async (savedThemeId: string): Promise<boolean> => {
+  const reloadOnSavedTheme = async (savedThemeId: string, action: string): Promise<boolean> => {
     const openedThemeId = openedThemeIdRef.current;
     const copied = openedThemeId !== savedThemeId;
     const chosen = currentThemeRef.current;
@@ -582,6 +584,7 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
       // A save without an answer keeps its notice on screen instead of reloading over it.
       const choice = await saveThemeChoice(
         savedThemeId,
+        action,
         'management.themes.notifications.updateFailed'
       );
       if (choice !== 'saved') return false;
@@ -666,7 +669,16 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
 
     setEditModalOpen(false);
     setEditingTheme(null);
-    if (await reloadOnSavedTheme(written.meta.id)) return;
+    if (
+      await reloadOnSavedTheme(
+        written.meta.id,
+        t('common.notifications.runNameWithTarget', {
+          title: t('modals.theme.edit.saveButton'),
+          target: written.meta.name
+        })
+      )
+    )
+      return;
     await loadThemes();
   };
 
@@ -675,7 +687,14 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
     setEditingTheme(null);
     // Newer text kept the dialog open after a community theme was stored as a copy
     const storedCopy = editingTheme !== null && editingTheme.meta.id !== openedThemeIdRef.current;
-    if (storedCopy) await reloadOnSavedTheme(editingTheme.meta.id);
+    if (storedCopy)
+      await reloadOnSavedTheme(
+        editingTheme.meta.id,
+        t('common.notifications.runNameWithTarget', {
+          title: t('modals.theme.edit.saveButton'),
+          target: editingTheme.meta.name
+        })
+      );
   };
 
   const themeFromCreate = (values: EditableTheme): Theme => {
@@ -799,10 +818,10 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
 
   // Deleted themes leave the stored choice, the preview and the list. Answers how the choice save
   // ended, or 'saved' when the choice was not deleted.
-  const leaveDeletedThemes = async (deletedIds: string[]): Promise<SaveAnswer> => {
+  const leaveDeletedThemes = async (deletedIds: string[], action: string): Promise<SaveAnswer> => {
     let choice: SaveAnswer = 'saved';
     if (deletedIds.includes(currentTheme)) {
-      choice = await saveThemeChoice('dark-default');
+      choice = await saveThemeChoice('dark-default', action);
       if (choice === 'failed') {
         // The choice showed its own message; the deleted colors must not stay on screen, and a
         // running preview would still point back to the deleted theme. The default is stored before
@@ -832,7 +851,13 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
     setDeleting(true);
     try {
       await deleteTheme(themePendingDeletion, AbortSignal.timeout(SAVE_TIMEOUT_MS));
-      await leaveDeletedThemes([themePendingDeletion.meta.id]);
+      await leaveDeletedThemes(
+        [themePendingDeletion.meta.id],
+        t('common.notifications.runNameWithTarget', {
+          title: t('modals.theme.delete.confirmButton'),
+          target: themePendingDeletion.meta.name
+        })
+      );
       setThemePendingDeletion(null);
     } catch (error) {
       // The dialog holds the old version, so the next delete starts from the list read below
@@ -876,7 +901,7 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
         }
       }
 
-      const choice = await leaveDeletedThemes(deletedIds);
+      const choice = await leaveDeletedThemes(deletedIds, t('management.themes.deleteAllCustom'));
       if (failures.length > 0) {
         throw failures.find(isChangedMeanwhile) ?? failures.find(isUnansweredError) ?? failures[0];
       }
@@ -963,7 +988,7 @@ const ThemeManager: React.FC<ThemeManagerProps> = ({ isAdmin }) => {
       await loadThemes();
     } catch (error: unknown) {
       if (isUnansweredError(error)) {
-        notifyError(t('common.errors.changeNoAnswer'));
+        notifyError(t('management.themes.uploadCustomTheme'), t('common.errors.changeNoAnswer'));
         await loadThemes();
       } else {
         notifyError(t('management.themes.notifications.uploadFailed'), error);

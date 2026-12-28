@@ -457,7 +457,11 @@ const DatasourcesManager: React.FC<DatasourcesManagerProps> = ({
       await ApiService.processAllLogs();
       onDataRefresh?.();
     } catch (err: unknown) {
-      if (isUnansweredError(err)) onError?.(t('common.errors.changeNoAnswer'));
+      if (isUnansweredError(err))
+        onError?.(
+          t('initialization.logProcessing.processAllLogs'),
+          t('common.errors.changeNoAnswer')
+        );
       else onError?.(t('management.datasources.errors.processingFailed'), err);
     } finally {
       setActionLoading(null);
@@ -472,7 +476,14 @@ const DatasourcesManager: React.FC<DatasourcesManagerProps> = ({
       await ApiService.processDatasourceLogs(datasourceName);
       onDataRefresh?.();
     } catch (err: unknown) {
-      if (isUnansweredError(err)) onError?.(t('common.errors.changeNoAnswer'));
+      if (isUnansweredError(err))
+        onError?.(
+          t('common.notifications.runNameWithTarget', {
+            title: t('common.notifications.titles.logProcessing'),
+            target: datasourceName
+          }),
+          t('common.errors.changeNoAnswer')
+        );
       else onError?.(t('management.datasources.errors.processingFailed'), err);
     } finally {
       setActionLoading(null);
@@ -514,7 +525,12 @@ const DatasourcesManager: React.FC<DatasourcesManagerProps> = ({
           failedWith(changeFailure(t('management.datasources.errors.resetFailed'), err))
         );
       } else if (isUnansweredError(err)) {
-        onError?.(t('common.errors.changeNoAnswer'));
+        onError?.(
+          datasourceName
+            ? t('management.datasources.modal.repositionSingle', { datasource: datasourceName })
+            : t('management.datasources.modal.repositionAll'),
+          t('common.errors.changeNoAnswer')
+        );
       } else {
         onError?.(t('management.datasources.errors.resetFailed'), err);
       }

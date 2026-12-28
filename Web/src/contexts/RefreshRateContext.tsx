@@ -480,7 +480,10 @@ export const RefreshRateProvider: React.FC<{ children: ReactNode }> = ({ childre
             setRefreshRateState(savedRateRef.current);
           }
           if (answer === 'noAnswer') {
-            notifyRefreshRateSaveFailed(i18n.t('common.errors.changeNoAnswer'));
+            notifyRefreshRateSaveFailed(
+              i18n.t('common.refreshRate.title'),
+              i18n.t('common.errors.changeNoAnswer')
+            );
           } else {
             console.error('Failed to save refresh rate:', failure);
             notifyRefreshRateSaveFailed(i18n.t('common.refreshRate.errors.saveFailed'), failure);

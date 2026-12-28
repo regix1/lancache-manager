@@ -5,6 +5,8 @@ using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
 using LancacheManager.Core.Services.SteamPrefill;
 using LancacheManager.Infrastructure.Services;
+using LancacheManager.Infrastructure.Services.ScheduledPrefill;
+using LancacheManager.Infrastructure.Services.Scheduling;
 using LancacheManager.Middleware;
 using LancacheManager.Models;
 using Microsoft.AspNetCore.Mvc;
@@ -383,6 +385,202 @@ public sealed class ScheduledPrefillConfigControllerTests
         var reservations = typeof(ScheduledPrefillService).GetField("_runningSchedules", BindingFlags.Instance | BindingFlags.NonPublic)!
             .GetValue(test.Runtime)!;
         Assert.Equal(0, reservations.GetType().GetProperty("Count")!.GetValue(reservations));
+    }
+
+    [Theory]
+    [InlineData(24d, 6d)]
+    [InlineData(6d, 24d)]
+    [InlineData(0d, 6d)]
+    [InlineData(-1d, 6d)]
+    public async Task SetTimingAsync_PlainIntervalChange_ReanchorsFromSaveTimeAndIsNotDue(
+        double initialIntervalHours, double newIntervalHours)
+    {
+        using var test = new Harness();
+        Guid id = test.State.GetScheduledPrefillConfig().Steam.Schedules[0].Id;
+        string key = id.ToString("N");
+        await test.Controller.SetEnabledAsync(PrefillPlatform.Steam, id, new() { Enabled = true });
+        await test.Controller.SetTimingAsync(PrefillPlatform.Steam, id,
+            new() { IntervalHours = initialIntervalHours, CustomSchedule = null });
+
+        DateTime priorStart = DateTime.UtcNow.AddHours(-8);
+        DateTime priorCompletedRun = DateTime.UtcNow.AddHours(-12);
+        test.State.SetScheduledPrefillServiceLastRun(key, priorStart);
+        test.State.SetScheduledPrefillServiceLastActualRun(key, priorCompletedRun);
+
+        DateTime beforeSave = DateTime.UtcNow;
+        await test.Controller.SetTimingAsync(PrefillPlatform.Steam, id,
+            new() { IntervalHours = newIntervalHours, CustomSchedule = null });
+        DateTime afterSave = DateTime.UtcNow;
+
+        DateTime? savedStart = test.State.GetScheduledPrefillServiceLastRun(key);
+        Assert.NotNull(savedStart);
+        Assert.InRange(savedStart!.Value, beforeSave, afterSave);
+        Assert.False(ScheduledPrefillRunGates.IsServiceDue(newIntervalHours, savedStart, afterSave, hasRunThisProcess: false));
+        Assert.Equal(priorCompletedRun, test.State.GetScheduledPrefillServiceLastActualRun(key));
+    }
+
+    [Fact]
+    public async Task SetTimingAsync_RemovingCustomSchedule_ReanchorsFromSaveTime()
+    {
+        using var test = new Harness();
+        Guid id = test.State.GetScheduledPrefillConfig().Steam.Schedules[0].Id;
+        string key = id.ToString("N");
+        CustomSchedule customSchedule = new() { Expression = "0 2 * * *", TimeZoneId = "UTC" };
+        await test.Controller.SetEnabledAsync(PrefillPlatform.Steam, id, new() { Enabled = true });
+        await test.Controller.SetTimingAsync(PrefillPlatform.Steam, id,
+            new() { IntervalHours = 24d, CustomSchedule = customSchedule });
+
+        DateTime priorStart = DateTime.UtcNow.AddDays(-2);
+        DateTime priorCompletedRun = DateTime.UtcNow.AddDays(-3);
+        test.State.SetScheduledPrefillServiceLastRun(key, priorStart);
+        test.State.SetScheduledPrefillServiceLastActualRun(key, priorCompletedRun);
+
+        DateTime beforeSave = DateTime.UtcNow;
+        await test.Controller.SetTimingAsync(PrefillPlatform.Steam, id,
+            new() { IntervalHours = 24d, CustomSchedule = null });
+        DateTime afterSave = DateTime.UtcNow;
+
+        DateTime? savedStart = test.State.GetScheduledPrefillServiceLastRun(key);
+        Assert.NotNull(savedStart);
+        Assert.InRange(savedStart!.Value, beforeSave, afterSave);
+        Assert.False(ScheduledPrefillRunGates.IsServiceDue(24d, savedStart, afterSave, hasRunThisProcess: false));
+        Assert.Equal(priorCompletedRun, test.State.GetScheduledPrefillServiceLastActualRun(key));
+    }
+
+    [Fact]
+    public async Task SetTimingAsync_ChangingCustomSchedule_ReanchorsFromSaveTime()
+    {
+        using var test = new Harness();
+        Guid id = test.State.GetScheduledPrefillConfig().Steam.Schedules[0].Id;
+        string key = id.ToString("N");
+        await test.Controller.SetEnabledAsync(PrefillPlatform.Steam, id, new() { Enabled = true });
+        await test.Controller.SetTimingAsync(PrefillPlatform.Steam, id,
+            new() { IntervalHours = 24d, CustomSchedule = new() { Expression = "0 2 * * *", TimeZoneId = "UTC" } });
+
+        DateTime priorStart = DateTime.UtcNow.AddDays(-2);
+        DateTime priorCompletedRun = DateTime.UtcNow.AddDays(-3);
+        test.State.SetScheduledPrefillServiceLastRun(key, priorStart);
+        test.State.SetScheduledPrefillServiceLastActualRun(key, priorCompletedRun);
+
+        DateTime beforeSave = DateTime.UtcNow;
+        await test.Controller.SetTimingAsync(PrefillPlatform.Steam, id,
+            new() { IntervalHours = 24d, CustomSchedule = new() { Expression = "0 4 * * *", TimeZoneId = "UTC" } });
+        DateTime afterSave = DateTime.UtcNow;
+
+        DateTime? savedStart = test.State.GetScheduledPrefillServiceLastRun(key);
+        Assert.NotNull(savedStart);
+        Assert.InRange(savedStart!.Value, beforeSave, afterSave);
+        Assert.Equal(priorCompletedRun, test.State.GetScheduledPrefillServiceLastActualRun(key));
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task SetScheduleAsync_NewNameOrOtherGames_KeepsPlannedRunAndLastRun(bool changeName, bool changeGames)
+    {
+        using var test = new Harness();
+        Guid id = test.State.GetScheduledPrefillConfig().Steam.Schedules[0].Id;
+        string key = id.ToString("N");
+        await test.Controller.SetEnabledAsync(PrefillPlatform.Steam, id, new() { Enabled = true });
+        ScheduledPrefillSchedule stored = test.State.GetScheduledPrefillConfig().Steam.Schedules[0];
+
+        DateTime priorStart = DateTime.UtcNow.AddHours(-8);
+        DateTime priorCompletedRun = DateTime.UtcNow.AddHours(-12);
+        test.State.SetScheduledPrefillServiceLastRun(key, priorStart);
+        test.State.SetScheduledPrefillServiceLastActualRun(key, priorCompletedRun);
+
+        SetScheduledPrefillScheduleRequest updated = new()
+        {
+            Id = stored.Id,
+            Name = changeName ? "Renamed" : stored.Name,
+            Enabled = true,
+            IntervalHours = stored.IntervalHours,
+            CustomSchedule = stored.CustomSchedule,
+            Preset = stored.Preset,
+            TopCount = stored.TopCount,
+            SelectedAppIds = changeGames ? ["10", "20"] : [.. stored.SelectedAppIds],
+            OperatingSystems = [.. stored.OperatingSystems],
+            Force = stored.Force,
+            MaxConcurrency = stored.MaxConcurrency,
+            NotificationMode = stored.NotificationMode,
+            NotificationDisplayMode = stored.NotificationDisplayMode
+        };
+        await test.Controller.SetScheduleAsync(PrefillPlatform.Steam, id, updated);
+
+        ScheduledPrefillSchedule saved = test.State.GetScheduledPrefillConfig().Steam.Schedules[0];
+        Assert.True(saved.Enabled);
+        Assert.Equal(updated.Name, saved.Name);
+        Assert.Equal(updated.SelectedAppIds, saved.SelectedAppIds);
+        Assert.Equal(priorStart, test.State.GetScheduledPrefillServiceLastRun(key));
+        Assert.Equal(priorCompletedRun, test.State.GetScheduledPrefillServiceLastActualRun(key));
+    }
+
+    [Fact]
+    public async Task SetTimingAsync_SameValues_KeepsPlannedRunAndLastRun()
+    {
+        using var test = new Harness();
+        Guid id = test.State.GetScheduledPrefillConfig().Steam.Schedules[0].Id;
+        string key = id.ToString("N");
+        await test.Controller.SetEnabledAsync(PrefillPlatform.Steam, id, new() { Enabled = true });
+
+        DateTime priorStart = DateTime.UtcNow.AddHours(-8);
+        DateTime priorCompletedRun = DateTime.UtcNow.AddHours(-12);
+        test.State.SetScheduledPrefillServiceLastRun(key, priorStart);
+        test.State.SetScheduledPrefillServiceLastActualRun(key, priorCompletedRun);
+
+        await test.Controller.SetTimingAsync(PrefillPlatform.Steam, id,
+            new() { IntervalHours = 24d, CustomSchedule = null });
+
+        Assert.Equal(priorStart, test.State.GetScheduledPrefillServiceLastRun(key));
+        Assert.Equal(priorCompletedRun, test.State.GetScheduledPrefillServiceLastActualRun(key));
+    }
+
+    [Fact]
+    public async Task SetTimingAsync_IntervalChangeUnderUnchangedCustomSchedule_KeepsPlannedRunAndLastRun()
+    {
+        using var test = new Harness();
+        Guid id = test.State.GetScheduledPrefillConfig().Steam.Schedules[0].Id;
+        string key = id.ToString("N");
+        CustomSchedule customSchedule = new() { Expression = "0 2 * * *", TimeZoneId = "UTC" };
+        await test.Controller.SetEnabledAsync(PrefillPlatform.Steam, id, new() { Enabled = true });
+        await test.Controller.SetTimingAsync(PrefillPlatform.Steam, id,
+            new() { IntervalHours = 24d, CustomSchedule = customSchedule });
+
+        DateTime priorStart = DateTime.UtcNow.AddDays(-2);
+        DateTime priorCompletedRun = DateTime.UtcNow.AddDays(-3);
+        test.State.SetScheduledPrefillServiceLastRun(key, priorStart);
+        test.State.SetScheduledPrefillServiceLastActualRun(key, priorCompletedRun);
+
+        await test.Controller.SetTimingAsync(PrefillPlatform.Steam, id,
+            new() { IntervalHours = 6d, CustomSchedule = new() { Expression = "0 2 * * *", TimeZoneId = "UTC" } });
+
+        Assert.Equal(6d, test.State.GetScheduledPrefillConfig().Steam.Schedules[0].IntervalHours);
+        Assert.Equal(priorStart, test.State.GetScheduledPrefillServiceLastRun(key));
+        Assert.Equal(priorCompletedRun, test.State.GetScheduledPrefillServiceLastActualRun(key));
+    }
+
+    [Fact]
+    public async Task SetTimingAsync_ToPausedOrStartupOnly_KeepsPlannedRunAndLastRun()
+    {
+        using var test = new Harness();
+        Guid id = test.State.GetScheduledPrefillConfig().Steam.Schedules[0].Id;
+        string key = id.ToString("N");
+        await test.Controller.SetEnabledAsync(PrefillPlatform.Steam, id, new() { Enabled = true });
+
+        DateTime priorStart = DateTime.UtcNow.AddHours(-8);
+        DateTime priorCompletedRun = DateTime.UtcNow.AddHours(-12);
+        test.State.SetScheduledPrefillServiceLastRun(key, priorStart);
+        test.State.SetScheduledPrefillServiceLastActualRun(key, priorCompletedRun);
+
+        await test.Controller.SetTimingAsync(PrefillPlatform.Steam, id,
+            new() { IntervalHours = 0d, CustomSchedule = null });
+        Assert.Equal(priorStart, test.State.GetScheduledPrefillServiceLastRun(key));
+        Assert.Equal(priorCompletedRun, test.State.GetScheduledPrefillServiceLastActualRun(key));
+
+        await test.Controller.SetTimingAsync(PrefillPlatform.Steam, id,
+            new() { IntervalHours = -1d, CustomSchedule = null });
+        Assert.Equal(priorStart, test.State.GetScheduledPrefillServiceLastRun(key));
+        Assert.Equal(priorCompletedRun, test.State.GetScheduledPrefillServiceLastActualRun(key));
     }
 
     internal static SetScheduledPrefillScheduleRequest Schedule(Guid id, string name) => new()

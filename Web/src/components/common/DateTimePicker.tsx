@@ -313,7 +313,7 @@ const DateTimePicker: React.FC<DateTimePickerProps> = ({
               className += 'text-[var(--theme-text-muted)] cursor-not-allowed opacity-40 ';
             } else if (selected) {
               className +=
-                'bg-[var(--theme-primary)] text-[var(--theme-button-text)] font-semibold cursor-pointer ';
+                'bg-[var(--theme-button-bg)] text-[var(--theme-button-text)] font-semibold cursor-pointer ';
             } else if (today) {
               className +=
                 'ring-2 ring-[var(--theme-primary)]/50 text-[var(--theme-text-primary)] hover:bg-[var(--theme-bg-tertiary)] cursor-pointer ';

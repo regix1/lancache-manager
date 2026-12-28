@@ -95,9 +95,9 @@ const SteamWebApiStatus: React.FC = () => {
       updateNotification(cardId, {
         status: 'failed',
         message: unanswered
-          ? t('common.errors.changeNoAnswer')
+          ? t('management.steamWebApi.removeModal.title')
           : t('signalr.steamWebApi.keyRemoveFailed'),
-        ...(unanswered ? {} : { error: getErrorMessage(error) }),
+        error: unanswered ? t('common.errors.changeNoAnswer') : getErrorMessage(error),
         details: { notificationType: 'error' }
       });
       scheduleAutoDismiss(cardId);

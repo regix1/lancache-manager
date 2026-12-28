@@ -47,7 +47,7 @@ test('editing a chosen community theme handles refused saves, unanswered saves, 
 
     for (const [label, saveResult, activePreview, expectReload, expectMessage] of [
       ['refused choice', 'failed', null, false, 'management.themes.notifications.failedToSave'],
-      ['unanswered choice', 'noAnswer', null, false, 'common.errors.changeNoAnswer'],
+      ['unanswered choice', 'noAnswer', null, false, 'common.notifications.runNameWithTarget'],
       ['another theme previewed', 'saved', other.meta.id, true, null]
     ]) {
       const page = await themePage();
@@ -363,7 +363,7 @@ test('deleting the active theme clears a live preview when the preference save f
         assert.equal(manager.getReloads(), 0, 'does not reload over changeNoAnswer notice');
         assert.equal(manager.getResyncs(), 1, 'resyncs preferences after noAnswer');
         assert.ok(manager.getListReads() > listReadsBefore);
-        assert.deepEqual(manager.notified, ['common.errors.changeNoAnswer']);
+        assert.deepEqual(manager.notified, ['management.themes.deleteAllCustom']);
         assert.equal(page.painted.at(-1), 'dark-default');
         assert.equal(cleanupModalIn(manager.drawn()).props.opened, false);
       } finally {

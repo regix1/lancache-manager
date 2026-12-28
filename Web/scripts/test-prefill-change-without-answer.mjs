@@ -406,7 +406,12 @@ test('a sign-in cancel without an answer says that no answer came, on the Prefil
   });
   assert.deepEqual(
     shown,
-    Object.fromEntries(Object.keys(shown).map((place) => [place, [NO_ANSWER]]))
+    Object.fromEntries(
+      Object.keys(shown).map((place) => [
+        place,
+        [place.endsWith(', admin') ? 'common.notifications.cancelPrefillLogin' : NO_ANSWER]
+      ])
+    )
   );
   assert.equal(Object.keys(shown).length, 7);
 });

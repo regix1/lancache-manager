@@ -756,7 +756,7 @@ export const EnhancedDropdown: React.FC<EnhancedDropdownProps> = ({
                   panel edge, where the rounded overflow clip finishes the corners. */}
               <div id={listboxId} role="listbox" aria-label={resolvedAriaLabel}>
                 {searchable && visibleOptions.length === 0 && (
-                  <div className="px-3 py-3 text-sm text-themed-muted">
+                  <div className="px-3 py-3 text-sm text-themed-secondary">
                     {t('ui.dropdown.noMatches')}
                   </div>
                 )}
@@ -894,7 +894,7 @@ export const EnhancedDropdown: React.FC<EnhancedDropdownProps> = ({
                                         </div>
                                         {subItem.description && (
                                           <div
-                                            className={`text-xs truncate ${isSubSelected ? 'text-[var(--theme-selected-text)]' : 'text-themed-muted'}`}
+                                            className={`text-xs truncate ${isSubSelected ? 'text-[var(--theme-selected-text)]' : 'text-themed-secondary'}`}
                                           >
                                             {subItem.description}
                                           </div>

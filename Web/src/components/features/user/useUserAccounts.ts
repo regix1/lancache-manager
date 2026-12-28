@@ -298,7 +298,10 @@ export const useUserAccounts = (): UserAccountsState => {
       );
     } catch (err: unknown) {
       if (isUnansweredError(err)) {
-        notifyError(t('common.errors.changeNoAnswer'));
+        notifyError(
+          t(disabled ? 'user.panes.menu.disableAccount' : 'user.panes.menu.enableAccount'),
+          t('common.errors.changeNoAnswer')
+        );
       } else {
         notifyError(t('user.accounts.errors.disabled'), err, {
           logLabel: 'Failed to change whether an account is disabled'

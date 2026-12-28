@@ -88,7 +88,7 @@ export const useErrorHandler = () => ({
   notifyError: (message, error, options) => {
     if (options?.silent) return;
     shownErrors.push(message);
-    shownReasons.push(error?.message);
+    shownReasons.push(typeof error === 'string' ? error : error?.message);
   }
 });`);
 
@@ -246,7 +246,8 @@ for (const [name, failWith] of [
 
     clickCancel(notifications, react.__effects);
     await new Promise((resolve) => setImmediate(resolve));
-    assert.deepEqual(errors.shownErrors, ['common.errors.changeNoAnswer']);
+    assert.deepEqual(errors.shownErrors, ['common.notifications.cancelBulkRemoval']);
+    assert.deepEqual(errors.shownReasons, ['common.errors.changeNoAnswer']);
     react.__effects.forEach((effect) => effect());
     assert.deepEqual(api.cancelCalls, ['op-1'], 'a render without a press sent the cancel again');
 

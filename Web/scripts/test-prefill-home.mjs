@@ -17,6 +17,7 @@ import {
 } from './transpile-module.mjs';
 import { shippedUtils } from './lifted-handlers.mjs';
 import { ApiError } from './login-hook-drivers.mjs';
+import { LOST_ANSWERS } from './lost-answers.mjs';
 
 const componentPath = 'src/components/features/prefill/PrefillHomePage.tsx';
 const panelPath = 'src/components/features/prefill/PrefillPanel.tsx';
@@ -465,6 +466,72 @@ test('a failed End Session or Cancel Login reaches an admin as one popup and a g
       errorLines,
       isAdmin ? [] : [['error', 'prefill.errors.cancelLoginFailed']],
       `cancelLogin admin ${isAdmin}`
+    );
+  }
+  for (const isAdmin of [true, false]) {
+    const notified = [];
+    const logged = [];
+    const timeout = LOST_ANSWERS['the answer took too long']();
+    await bindLifted(liftHookCallback(panelPath, 'useCallback', 'ApiService.endPrefillSession'), {
+      isAdmin,
+      signalR: { session: { id: 'session-a' } },
+      endingSessionsRef: { current: new Set() },
+      serviceBasePath: 'steam-daemon',
+      ApiError,
+      ApiService: {
+        endPrefillSession: async () => {
+          throw timeout;
+        }
+      },
+      addLog: (type, message) => logged.push([type, message]),
+      getErrorMessage: (error) => error.message,
+      getChangeErrorMessage: () => 'common.errors.changeNoAnswer',
+      isUnansweredError: () => true,
+      notifyError: (...popup) => notified.push(popup),
+      t: (text) => text
+    })();
+    assert.deepEqual(
+      notified,
+      isAdmin ? [['prefill.endSession', 'common.errors.changeNoAnswer']] : [],
+      `unanswered End session admin ${isAdmin}`
+    );
+    assert.deepEqual(
+      logged.filter(([type]) => type === 'error'),
+      isAdmin ? [] : [['error', 'common.errors.changeNoAnswer']],
+      `unanswered End session admin ${isAdmin}`
+    );
+  }
+  for (const isAdmin of [true, false]) {
+    const notified = [];
+    const logged = [];
+    await bindLifted(
+      liftHookCallback(panelPath, 'useCallback', "addLog('info', t('prefill.log.loginCanceled'))"),
+      {
+        isAdmin,
+        loginKey: 'Steam:session-a',
+        serviceId: 'steam',
+        hasActivePersistentLogin: () => true,
+        getPersistentLoginState: () => ({
+          authenticated: false,
+          error: { text: 'common.errors.changeNoAnswer', unanswered: true }
+        }),
+        steamAuth: { actions: { cancel: async () => false } },
+        epicAuth: { cancelLogin: async () => false },
+        xboxAuth: { cancelLogin: async () => false },
+        addLog: (type, message) => logged.push([type, message]),
+        notifyError: (...popup) => notified.push(popup),
+        t: (text) => text
+      }
+    )();
+    assert.deepEqual(
+      notified,
+      isAdmin ? [['common.notifications.cancelPrefillLogin', 'common.errors.changeNoAnswer']] : [],
+      `unanswered cancelLogin admin ${isAdmin}`
+    );
+    assert.deepEqual(
+      logged.filter(([type]) => type === 'error'),
+      isAdmin ? [] : [['error', 'common.errors.changeNoAnswer']],
+      `unanswered cancelLogin admin ${isAdmin}`
     );
   }
 });

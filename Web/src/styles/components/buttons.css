@@ -54,7 +54,7 @@
   }
   .delete-hover:hover {
     background-color: var(--theme-icon-red-subtle);
-    color: var(--theme-icon-red);
+    color: var(--theme-text-primary);
   }
 
   /* Theme-aware button border radius. The base token is the control corner shared by buttons,

@@ -35,7 +35,6 @@ const COMMANDS = 'src/components/features/prefill/PrefillCommandButtons.tsx';
 const ENGLISH_SIZE = 1000;
 const LANGUAGE_SIZE = 500;
 const SETTING_NOT_SAVED = 'prefill.errors.saveSettingsFailed';
-const NO_ANSWER = 'common.errors.changeNoAnswer';
 
 /**
  * The page of `serviceId` with one game picked. The game is current in English only; every further
@@ -246,7 +245,7 @@ test('the marks and the size follow the stored languages, with no old size from 
 test('a save that stores nothing brings the stored languages and their size back', async () => {
   for (const [name, end, notice] of [
     ['refused', (page) => page.fail(page.server.pending[0]), SETTING_NOT_SAVED],
-    ['no answer', (page) => page.runOutOfTime(page.server.pending[0]), NO_ANSWER]
+    ['no answer', (page) => page.runOutOfTime(page.server.pending[0]), 'prefill.languages.label']
   ]) {
     const page = await mountPicked();
     try {
@@ -340,7 +339,7 @@ test('a Start clicked during the save goes out after it, and never after a save 
   for (const [name, end, notices] of [
     ['stored', (page) => page.answer(page.server.pending[0]), []],
     ['refused', (page) => page.fail(page.server.pending[0]), [SETTING_NOT_SAVED]],
-    ['no answer', (page) => page.runOutOfTime(page.server.pending[0]), [NO_ANSWER]]
+    ['no answer', (page) => page.runOutOfTime(page.server.pending[0]), ['prefill.languages.label']]
   ]) {
     const page = await mountPicked();
     try {

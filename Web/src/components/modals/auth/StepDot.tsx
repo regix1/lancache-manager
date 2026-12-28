@@ -12,7 +12,7 @@ export const StepDot: React.FC<StepDotProps> = ({ number, active, completed }) =
   <span
     className={`inline-flex items-center justify-center flex-shrink-0 w-6 h-6 rounded-full border text-xs font-semibold tabular-nums ${
       active
-        ? 'bg-primary border-transparent text-themed-button'
+        ? 'bg-[var(--theme-button-bg)] border-transparent text-themed-button'
         : completed
           ? 'bg-[var(--theme-success-muted)] border-transparent text-success-text'
           : 'bg-themed-tertiary border-themed-secondary text-themed-muted'

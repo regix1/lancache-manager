@@ -596,6 +596,7 @@ interface GridCardProps {
   showCacheHitBar: boolean;
   showEventBadges: boolean;
   bannerOnly: boolean;
+  cardSize: 'small' | 'medium' | 'large';
   groupPages: Record<string, number>;
   setGroupPages: React.Dispatch<React.SetStateAction<Record<string, number>>>;
   startHoldTimer: (callback: () => void) => void;
@@ -614,6 +615,7 @@ const GridCard: React.FC<GridCardProps> = ({
   showCacheHitBar,
   showEventBadges,
   bannerOnly,
+  cardSize,
   groupPages: _groupPages,
   setGroupPages: _setGroupPages,
   startHoldTimer: _startHoldTimer,
@@ -658,7 +660,7 @@ const GridCard: React.FC<GridCardProps> = ({
         : null;
   const hasArtwork = artworkId !== null && !imageErrors.has(artworkId);
   const { isEvicted, isPartiallyEvicted } = group;
-  const placeholderIconSize = 48;
+  const placeholderIconSize = bannerOnly ? (cardSize === 'small' ? 20 : 32) : 48;
 
   useGroupDownloadAssociations(group.downloadIds, fetchAssociations, refreshVersion);
 
@@ -691,6 +693,7 @@ const GridCard: React.FC<GridCardProps> = ({
       bannerContent = (
         <div className="download-banner-placeholder">
           <ServiceIcon service={group.service} size={placeholderIconSize} />
+          {bannerOnly && <div className="card-grid-item-name line-clamp-2">{group.name}</div>}
         </div>
       );
     }
@@ -1393,6 +1396,7 @@ const NormalView: React.FC<NormalViewProps> = ({
           showCacheHitBar={showCacheHitBar}
           showEventBadges={showEventBadges}
           bannerOnly={bannerOnly}
+          cardSize={cardSize}
           groupPages={groupPages}
           setGroupPages={setGroupPages}
           startHoldTimer={startHoldTimer}

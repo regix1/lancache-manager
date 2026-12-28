@@ -83,8 +83,8 @@ const mountPicker = (onSave, onClose = () => undefined) => {
       ...hooks,
       useTranslation: () => ({ t: (key) => key }),
       useErrorHandler: () => ({
-        notifyError: (message, _error, options) => {
-          if (!options?.silent) popups.push(message);
+        notifyError: (...popup) => {
+          if (!popup[2]?.silent) popups.push([popup[0], popup[1]]);
         }
       }),
       Alert,
@@ -356,7 +356,15 @@ test('a failed selection save keeps the picks and shows its error inside the pic
     try {
       left.drawn(false);
       await left.fail(error);
-      assert.equal(left.picker.popups.length, 1, `${name}: nobody hears of it after the close`);
+      assert.deepEqual(
+        left.picker.popups,
+        [
+          name === 'no answer'
+            ? ['prefill.gameSelection.title', 'common.errors.changeNoAnswer']
+            : ['prefill.errors.saveSelectionFailed', error]
+        ],
+        `${name}: nobody hears of it after the close`
+      );
       assert.equal(left.alert(), undefined, `${name}: a later opening shows an old error`);
     } finally {
       left.picker.unmount();

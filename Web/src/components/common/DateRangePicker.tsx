@@ -256,7 +256,7 @@ const DateRangePicker: React.FC<DateRangePickerProps> = ({
             </button>
             <button
               onClick={onClose}
-              className="flex-1 px-3 py-2 text-sm bg-[var(--theme-primary)] text-[var(--theme-button-text)] rounded-lg hover:bg-[var(--theme-primary)]/90 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+              className="flex-1 px-3 py-2 text-sm bg-[var(--theme-button-bg)] text-[var(--theme-button-text)] rounded-lg enabled:hover:bg-[var(--theme-button-hover)] transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
               disabled={!startDate || !endDate}
             >
               {t('common.apply')}
@@ -311,7 +311,7 @@ const DateRangePicker: React.FC<DateRangePickerProps> = ({
 
             if (isStart || isEnd) {
               className +=
-                'bg-[var(--theme-primary)] text-[var(--theme-button-text)] font-semibold z-10 ';
+                'bg-[var(--theme-button-bg)] text-[var(--theme-button-text)] font-semibold z-10 ';
             } else if (inRange) {
               className += 'bg-[var(--theme-primary)]/20 text-[var(--theme-text-primary)] ';
             } else if (isHovered && startDate && !endDate) {

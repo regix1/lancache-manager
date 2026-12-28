@@ -135,7 +135,11 @@ test(
       } finally {
         await normal.context.close();
       }
-      const cardsView = await openDemo(browser, { width: 1440, view: 'card' });
+      const cardsView = await openDemo(browser, {
+        width: 1440,
+        view: 'card',
+        stored: { downloads_banner_only: 'false' }
+      });
       try {
         await showRows(cardsView.page, 'main .card-grid-item');
         for (const width of WIDTHS) {

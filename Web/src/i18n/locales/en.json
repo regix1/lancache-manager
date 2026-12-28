@@ -664,7 +664,7 @@
       "connectionLostBody": "Showing the last loaded data. Pages refresh when the connection is back.",
       "signInFailed": "Failed to sign in to {{platform}}",
       "invalidJsonResponse": "Invalid JSON response from server",
-      "changeNoAnswer": "The server did not answer in time, so the change may still go through. This page shows what the server keeps once it hears back."
+      "changeNoAnswer": "The server did not answer in time, so the change may still go through. The app shows what the server kept once it answers."
     },
     "time": {
       "justNow": "just now",
@@ -739,8 +739,8 @@
       "star": "Star LANCache Manager on GitHub",
       "repos": {
         "lancacheManager": "Dashboard for your game cache",
-        "monolithic": "Cache server with extras",
-        "lancachePics": "Steam depot names and artwork",
+        "monolithic": "Cache server with extra settings",
+        "lancachePics": "Matches Steam depots to games",
         "steamPrefillDaemon": "Prefills Steam games",
         "epicPrefillDaemon": "Prefills Epic games",
         "battlenetPrefillDaemon": "Prefills Battle.net games",

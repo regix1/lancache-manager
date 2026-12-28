@@ -124,7 +124,14 @@ const XboxDaemonStatus: React.FC<XboxDaemonStatusProps> = ({ mockMode, onError, 
     } catch (err) {
       if (identityRef.current !== caller) return;
       console.error('Logout failed:', err);
-      if (isUnansweredError(err)) onError?.(t('common.errors.changeNoAnswer'));
+      if (isUnansweredError(err))
+        onError?.(
+          t('common.notifications.runNameWithTarget', {
+            title: t('management.sections.integrations.xboxDaemonStatus.logout'),
+            target: t('management.sections.integrations.xboxDaemonStatus.title')
+          }),
+          t('common.errors.changeNoAnswer')
+        );
       else onError?.(t('management.sections.integrations.xboxDaemonStatus.logoutFailed'), err);
     } finally {
       if (identityRef.current === caller) setLoggingOut(false);

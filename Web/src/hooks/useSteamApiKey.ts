@@ -107,7 +107,13 @@ export function useSteamApiKey(options: UseSteamApiKeyOptions = {}): UseSteamApi
     if (busyRef.current === 'test') {
       settleWebApiCard('completed', t('signalr.steamWebApi.canceled'), 'warning', true);
     } else if (busyRef.current === 'save') {
-      settleWebApiCard('failed', t('common.errors.changeNoAnswer'), 'error');
+      settleWebApiCard(
+        'failed',
+        t('modals.steamWebApi.title'),
+        'error',
+        false,
+        t('common.errors.changeNoAnswer')
+      );
     }
     busyRef.current = null;
     webApiCardIdRef.current = null;
@@ -248,10 +254,10 @@ export function useSteamApiKey(options: UseSteamApiKeyOptions = {}): UseSteamApi
       }
       settleWebApiCard(
         'failed',
-        noAnswer ? message : t('signalr.steamWebApi.keySaveFailed'),
+        noAnswer ? t('modals.steamWebApi.title') : t('signalr.steamWebApi.keySaveFailed'),
         'error',
         false,
-        noAnswer ? undefined : message
+        message
       );
     } finally {
       if (current()) {

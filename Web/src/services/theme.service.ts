@@ -427,10 +427,11 @@ class ThemeService {
         colors: complete({
           // The button parts company with primaryColor here rather than following it: white on the
           // accent itself is 3.68:1, and the accent has to stay where it is because it is also the
-          // nav tab, the focus ring and the first chart series. A step down the same blue carries
-          // the label at 5.17:1, and the hover takes the step below that.
+          // line under the active nav tab, the focus ring and the first chart series. A step down
+          // the same blue carries the label at 5.17:1, and the hover takes the step below that.
           buttonBg: '#2563eb',
           buttonHover: '#1d4ed8',
+          navTabActive: '#60a5fa',
           // These four are shades the schema can now grow from a theme's own colors, and the
           // shades it grows land a little off the Tailwind steps this palette was cut from: the
           // ramp turns toward cyan as it lightens, and this theme's badge ground is brighter than

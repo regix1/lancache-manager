@@ -268,7 +268,7 @@ const GrafanaEndpoints: React.FC = () => {
       // newer pick replaced this one.
       if (change === refreshRateChangeRef.current) setDataRefreshRate(saves.confirmed);
       if (isUnansweredError(error)) {
-        notifyError(t('common.errors.changeNoAnswer'));
+        notifyError(t('management.grafana.dataRefreshRate'), t('common.errors.changeNoAnswer'));
         void loadStatus();
       } else {
         notifyError(t('management.grafana.errors.updateRefreshRate'), error, {
@@ -306,7 +306,7 @@ const GrafanaEndpoints: React.FC = () => {
       // newer pick replaced this one.
       if (change === topGamesChangeRef.current) setTopGames(saves.confirmed);
       if (isUnansweredError(error)) {
-        notifyError(t('common.errors.changeNoAnswer'));
+        notifyError(t('management.grafana.topGames'), t('common.errors.changeNoAnswer'));
         void loadStatus();
       } else {
         notifyError(t('management.grafana.errors.updateTopGames'), error, {

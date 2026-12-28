@@ -187,13 +187,14 @@ export const AccordionSection: React.FC<AccordionSectionProps> = ({
               {count !== undefined && (
                 <span
                   className={`themed-badge badge-count font-semibold transition duration-300 flex-shrink-0 ${
-                    isExpanded ? 'scale-105' : 'scale-100 bg-themed-tertiary text-themed-muted'
+                    isExpanded
+                      ? 'scale-105 text-themed-primary'
+                      : 'scale-100 bg-themed-tertiary text-themed-muted'
                   }`}
                   style={
                     isExpanded
                       ? {
-                          backgroundColor: themeColorVar(iconColor, 'muted'),
-                          color: themeColorVar(iconColor)
+                          backgroundColor: themeColorVar(iconColor, 'muted')
                         }
                       : undefined
                   }

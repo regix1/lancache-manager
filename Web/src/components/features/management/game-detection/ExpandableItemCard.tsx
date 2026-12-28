@@ -181,7 +181,7 @@ const ExpandableItemCard: React.FC<ExpandableItemCardProps> = ({
                   datasources.map((ds) => (
                     <span
                       key={ds}
-                      className="themed-badge bg-themed-accent-subtle text-themed-accent"
+                      className="themed-badge bg-themed-accent-subtle text-themed-primary"
                     >
                       {ds}
                     </span>

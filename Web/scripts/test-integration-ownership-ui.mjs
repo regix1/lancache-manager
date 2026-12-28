@@ -2121,8 +2121,8 @@ test('Web API save survives cancelWebApiCard and unmount, reports timeout as cha
       title: undefined,
       message: 'common.errors.changeNoAnswer'
     });
-    assert.equal(f.notificationUpdates.at(-1)?.patch.message, 'common.errors.changeNoAnswer');
-    assert.equal(f.notificationUpdates.at(-1)?.patch.error, undefined);
+    assert.equal(f.notificationUpdates.at(-1)?.patch.message, 'modals.steamWebApi.title');
+    assert.equal(f.notificationUpdates.at(-1)?.patch.error, 'common.errors.changeNoAnswer');
     assert.equal(f.keyRefreshes, 1);
     view.unmount();
   }
@@ -2167,7 +2167,7 @@ test('Web API save survives cancelWebApiCard and unmount, reports timeout as cha
     const updates = () => (f.notificationUpdates ?? []).slice(updatesBefore);
     assert.deepEqual(
       updates().map(({ patch }) => [patch.status, patch.message, patch.error]),
-      [['failed', 'common.errors.changeNoAnswer', undefined]]
+      [['failed', 'modals.steamWebApi.title', 'common.errors.changeNoAnswer']]
     );
     pending.resolve();
     await saving;

@@ -454,11 +454,13 @@ for (const action of ['download', 'scan']) {
   });
 
   test(`a ${action} that got no answer after the person closed the prompt says so in its popup`, async () => {
+    const expectedTitle =
+      action === 'scan' ? 'modals.fullScan.full.startButton' : 'modals.fullScan.github.title';
     for (const [name, lost] of Object.entries(LOST_ANSWERS)) {
       const app = await duringAction(action);
       app.dismiss();
       await failAction(app, lost());
-      assert.deepEqual(app.errors, [['common.errors.changeNoAnswer']], name);
+      assert.deepEqual(app.errors, [[expectedTitle, 'common.errors.changeNoAnswer']], name);
       app.unmount();
     }
   });

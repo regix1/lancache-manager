@@ -84,7 +84,14 @@ const SteamLoginManager: React.FC<SteamLoginManagerProps> = ({ mockMode, onError
       onSuccess?.(t('management.steamAuth.switchedToAnonymous'));
     } catch (err: unknown) {
       if (identityRef.current !== caller) return;
-      if (isUnansweredError(err)) onError?.(t('common.errors.changeNoAnswer'));
+      if (isUnansweredError(err))
+        onError?.(
+          t('common.notifications.runNameWithTarget', {
+            title: t('management.steamAuth.logout'),
+            target: t('management.gameDetection.serviceSteam')
+          }),
+          t('common.errors.changeNoAnswer')
+        );
       else onError?.(t('modals.steamAuth.errors.failedToSwitchToAnonymous'), err);
     } finally {
       if (identityRef.current === caller) {

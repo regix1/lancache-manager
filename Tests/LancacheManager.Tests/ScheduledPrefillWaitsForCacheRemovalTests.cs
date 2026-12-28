@@ -96,7 +96,10 @@ public sealed class ScheduledPrefillWaitsForCacheRemovalTests
         // A paused schedule is not due, so its row stops saying Queued at once and not only after the next tick.
         test.ChangeSteam("paused", enabled: true);
         Assert.False(test.Row(PrefillPlatform.Steam).Queued);
+        // Resuming from paused starts the interval again from the save, so Steam is not Queued until it is due again.
         test.ChangeSteam("daily", enabled: true);
+        Assert.False(test.Row(PrefillPlatform.Steam).Queued);
+        test.SetLastRun(PrefillPlatform.Steam, test.Basis);
         Assert.True(test.Row(PrefillPlatform.Steam).Queued);
 
         test.ChangeSteam("daily", enabled: false);

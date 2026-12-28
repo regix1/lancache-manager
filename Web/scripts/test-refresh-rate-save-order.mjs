@@ -320,8 +320,8 @@ test('an unanswered first pick times out at 30 s with no-answer message and send
       outAfter !== 1 ||
       JSON.stringify(timeouts) !== JSON.stringify([30000, 30000]) ||
       toastsAfterTimeout.length !== 1 ||
-      toast?.message !== 'common.errors.changeNoAnswer' ||
-      toast?.error !== undefined ||
+      toast?.message !== 'common.refreshRate.title' ||
+      toast?.error !== 'common.errors.changeNoAnswer' ||
       ended.shown !== 'SLOW' ||
       ended.pollEveryMs !== RATES.SLOW
     ) {
@@ -596,7 +596,8 @@ test('a late push for a timed-out first pick after the second pick saved keeps t
       ended.shown !== 'SLOW' ||
       ended.pollEveryMs !== RATES.SLOW ||
       client.toasts.length !== 1 ||
-      client.toasts[0]?.message !== 'common.errors.changeNoAnswer'
+      client.toasts[0]?.message !== 'common.refreshRate.title' ||
+      client.toasts[0]?.error !== 'common.errors.changeNoAnswer'
     ) {
       wrong.push(`${role}: ends=${ended.shown}, toasts=${JSON.stringify(client.toasts)}`);
     }

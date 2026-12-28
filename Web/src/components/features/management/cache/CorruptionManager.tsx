@@ -860,7 +860,20 @@ const CorruptionManager: React.FC<CorruptionManagerProps> = ({ authMode, mockMod
         });
       } catch (error: unknown) {
         if (isUnansweredError(error)) {
-          notifyError(t('common.errors.changeNoAnswer'));
+          const corruptionTitle = t('common.notifications.titles.corruptionDetection');
+          notifyError(
+            action === 'repeated_miss'
+              ? corruptionTitle
+              : t('common.notifications.runNameWithTarget', {
+                  title: t(
+                    action === 'full'
+                      ? 'management.corruption.fullScan'
+                      : 'management.corruption.incrementalScan'
+                  ),
+                  target: corruptionTitle
+                }),
+            t('common.errors.changeNoAnswer')
+          );
         } else {
           // This route answers the same 400 for a refused scan and for a fleet with unusable
           // cache-key evidence, so neither can be softened without hiding the other.

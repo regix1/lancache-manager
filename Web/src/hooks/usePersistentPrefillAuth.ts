@@ -607,10 +607,11 @@ export function usePersistentPrefillAuth({
     if (getPersistentLoginEpoch(loginKey) !== cancelVersion) return true;
     // A refusal the server named carries its reason, a cancel without an answer may still land, and any other did not.
     if (!ended) {
+      const unanswered = isUnansweredError(refusal);
       updatePersistentLoginState(loginKey, (current) => ({
         ...current,
         error: {
-          text: isUnansweredError(refusal)
+          text: unanswered
             ? t('common.errors.changeNoAnswer')
             : refusal instanceof ApiError && refusal.body?.stageKey
               ? getErrorMessage(refusal)
@@ -618,7 +619,8 @@ export function usePersistentPrefillAuth({
                   isPageKey
                     ? 'prefill.errors.cancelLoginFailed'
                     : 'prefill.persistent.loginNotCanceled'
-                )
+                ),
+          ...(unanswered ? { unanswered: true } : {})
         },
         endReason: 'cancelFailed'
       }));

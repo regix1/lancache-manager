@@ -203,7 +203,7 @@ test('an unanswered prefill defaults save shows one no-answer notice at 30 s and
       }
     );
 
-    assert.deepEqual(panel.notified, ['common.errors.changeNoAnswer']);
+    assert.deepEqual(panel.notified, ['prefill.settings.downloadThreads']);
     assert.equal(sent.length, 2);
     assert.equal(sent[1].second, 30);
     assert.deepEqual(sent[1].body, { maxConcurrency: '8' });
