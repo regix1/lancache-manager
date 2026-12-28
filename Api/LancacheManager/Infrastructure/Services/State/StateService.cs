@@ -2867,6 +2867,7 @@ public class StateService : IStateService
         state.ScheduledPrefillServiceLastActualRunUtc ??= new Dictionary<string, DateTime>();
         state.PrefillMarkingCursorsUtc ??= new Dictionary<string, DateTime>();
         state.PersistentPrefillVolumes ??= new Dictionary<string, string>();
+        state.PersistentLoginClearsOwed ??= new List<string>();
         MigrateScheduledPrefillKeys(state);
 
         // LEGACY: decrypt the migrated-away Steam auth token (present only in a pre-migration file)
@@ -3564,6 +3565,45 @@ public class StateService : IStateService
                 state.PersistentPrefillVolumes.Comparer);
             state.PersistentPrefillVolumes[platform.ToString()] = volumeName;
         });
+    }
+
+    public bool IsPersistentLoginClearOwed(PrefillPlatform platform)
+    {
+        lock (_lock)
+        {
+            return GetState().PersistentLoginClearsOwed.Contains(platform.ToString());
+        }
+    }
+
+    public void SetPersistentLoginClearOwed(PrefillPlatform platform, bool owed)
+    {
+        lock (_lock)
+        {
+            string name = platform.ToString();
+            bool present = GetState().PersistentLoginClearsOwed.Contains(name);
+            if (present == owed)
+            {
+                return;
+            }
+
+            UpdateState(state =>
+            {
+                state.PersistentLoginClearsOwed ??= new List<string>();
+                if (owed)
+                {
+                    if (!state.PersistentLoginClearsOwed.Contains(name))
+                    {
+                        state.PersistentLoginClearsOwed.Add(name);
+                    }
+                }
+                else
+                {
+                    while (state.PersistentLoginClearsOwed.Remove(name))
+                    {
+                    }
+                }
+            });
+        }
     }
 
     public async Task BumpCacheGenerationAsync(CancellationToken cancellationToken = default)

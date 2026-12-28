@@ -286,6 +286,8 @@ public interface IStateService
     string GetOrCreatePrefillInstallId();
     string? GetPersistentPrefillVolume(PrefillPlatform platform);
     void SetPersistentPrefillVolume(PrefillPlatform platform, string volumeName);
+    bool IsPersistentLoginClearOwed(PrefillPlatform platform);
+    void SetPersistentLoginClearOwed(PrefillPlatform platform, bool owed);
 
     // Epic Guest Prefill Permission Methods
     bool GetEpicGuestPrefillEnabledByDefault();

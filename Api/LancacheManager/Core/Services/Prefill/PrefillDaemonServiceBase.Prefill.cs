@@ -839,15 +839,17 @@ public abstract partial class PrefillDaemonServiceBase
                 && tracker.GetOperation(listed.OperationId) is { } ended && DeletesCachedRecords(ended)));
 
     /// <summary>
-    /// True while this platform's container is busy: an image change is pending, or its session is signing in or out,
-    /// reconnecting, closed to new runs, or out of run slots. A due schedule waits for it. False with no container, so
-    /// a run still ends by saying so.
+    /// True while this platform's container is busy: an owed login clear has not finished yet, an image change
+    /// is pending, or its session is signing in or out, reconnecting, closed to new runs, or out of run slots.
+    /// A due schedule waits for it. False with no container and no owed login clear, so a run still ends by
+    /// saying so.
     /// </summary>
     // The reasons that pass by themselves among those StartRunAsync refuses for.
     internal bool CannotTakeRunNow
     {
         get
         {
+            if (LoginClearOwed) return true;
             if (GetPendingImageChange() is { Canceled: false }) return true;
             if (GetActivePersistentSession() is not { } session) return false;
             lock (session.PrefillLock)
@@ -884,6 +886,8 @@ public abstract partial class PrefillDaemonServiceBase
 
         DaemonRun AddRun()
         {
+            if (session.IsPersistent && LoginClearOwed)
+                throw LogoutInProgressRefusal();
             if (CacheRemovalActive)
                 throw new LancacheManager.Middleware.ConflictException(
                     "Another operation is touching the same cache files. Wait for it to finish.")

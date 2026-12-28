@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // See LICENSE and NOTICE.md in the repository root.
 
+using System.Runtime.ExceptionServices;
 using FluentValidation;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Core.Services;
@@ -603,24 +604,65 @@ public class AccountsController : ControllerBase
             return EnvironmentRefused();
         }
 
-        AccountWipeResult wiped = await _accessService.DeleteEveryAccountAsync(caller.Id, session?.Id, HttpContext.RequestServices);
-
-        var clearResults = new List<ClearPersistentLoginServiceResultDto>();
-        using var clearLimit = new CancellationTokenSource(_persistentLoginClearLimit);
+        Guid callerId = caller.Id;
+        List<PrefillDaemonServiceBase> ordered = PrefillDaemonServiceBase.OrderPersistentLoginClear(HttpContext.RequestServices);
+        bool accountsGone = false;
+        AccountWipeResult? wiped = null;
+        Exception? deleteFailure = null;
         try
         {
-            await PrefillDaemonServiceBase.ClearAllPersistentLoginsAsync(
-                HttpContext.RequestServices, signedOut: null, clearResults, clearLimit.Token);
-        }
-        catch (OperationCanceledException) when (clearLimit.IsCancellationRequested)
-        {
-            _logger.LogWarning(
-                "Clearing always-on prefill logins did not finish within {Seconds} seconds after every account was deleted",
-                _persistentLoginClearLimit.TotalSeconds);
+            wiped = await _accessService.DeleteEveryAccountAsync(callerId, session?.Id, HttpContext.RequestServices);
+            accountsGone = true;
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "Could not clear always-on prefill logins after every account was deleted");
+            deleteFailure = ex;
+            try
+            {
+                await using AppDbContext checkContext = await _dbContextFactory.CreateDbContextAsync();
+                accountsGone = !await checkContext.UserAccounts.AnyAsync(account => account.Id == callerId);
+            }
+            catch (Exception checkEx)
+            {
+                _logger.LogWarning(
+                    checkEx,
+                    "Could not check whether account {AccountId} was deleted after wiping accounts failed",
+                    callerId);
+                accountsGone = false;
+            }
+        }
+
+        var clearResults = new List<ClearPersistentLoginServiceResultDto>();
+        try
+        {
+            if (accountsGone)
+            {
+                using var clearLimit = new CancellationTokenSource(_persistentLoginClearLimit);
+                try
+                {
+                    await PrefillDaemonServiceBase.ClearAllPersistentLoginsAsync(
+                        HttpContext.RequestServices, signedOut: null, clearResults, clearLimit.Token);
+                }
+                catch (OperationCanceledException) when (clearLimit.IsCancellationRequested)
+                {
+                    _logger.LogWarning(
+                        "Clearing always-on prefill logins did not finish within {Seconds} seconds after every account was deleted",
+                        _persistentLoginClearLimit.TotalSeconds);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Could not clear always-on prefill logins after every account was deleted");
+                }
+            }
+        }
+        finally
+        {
+            PrefillDaemonServiceBase.SettlePersistentLoginClear(ordered, accountsGone);
+        }
+
+        if (deleteFailure is not null)
+        {
+            ExceptionDispatchInfo.Capture(deleteFailure).Throw();
         }
 
         List<PrefillPlatform> failedLoginServices = Enum.GetValues<PrefillPlatform>()
@@ -636,7 +678,7 @@ public class AccountsController : ControllerBase
 
         _logger.LogWarning("Every account was deleted, including the one that owns the installation");
 
-        if (wiped.SessionsKept)
+        if (wiped is { SessionsKept: true })
         {
             return Ok(new AccountWipeResponse
             {

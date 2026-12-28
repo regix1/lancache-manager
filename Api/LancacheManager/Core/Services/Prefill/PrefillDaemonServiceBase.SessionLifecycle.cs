@@ -31,6 +31,31 @@ public abstract partial class PrefillDaemonServiceBase
     // Docker gets each warning once.
     private bool _dockerUnreachableLogged;
 
+    // Above the 15 seconds one logout may take in DaemonClientBase.LogoutWithReasonAsync; the removal after this
+    // limit expires carries out a person's clear order, never the limit alone.
+    private static readonly TimeSpan _owedLogoutLimit = TimeSpan.FromSeconds(20);
+
+    // True while Docker is reachable, startup work has not finished yet, and this service still owes a login clear.
+    // Never read while holding _loginClearSync, and never read inside lock (session.PrefillLock).
+    private bool LoginClearOwed
+    {
+        get
+        {
+            if (!_containerGateway.IsAvailable)
+            {
+                return false;
+            }
+
+            bool startWorkOwed;
+            lock (_dockerStartWorkSync)
+            {
+                startWorkOwed = _dockerStartWorkOwed;
+            }
+
+            return startWorkOwed && _stateService.IsPersistentLoginClearOwed(Platform);
+        }
+    }
+
     public async Task StartAsync(CancellationToken cancellationToken)
     {
         _logger.LogInformation("{ServiceName}PrefillDaemonService starting...", ServiceName);
@@ -137,6 +162,11 @@ public abstract partial class PrefillDaemonServiceBase
         // Cleanup orphaned containers from previous runs
         bool cleanedUp = await CleanupOrphanedContainersAsync(cancellationToken);
 
+        if (!await FinishOwedLoginClearAsync(cancellationToken))
+        {
+            return false;
+        }
+
         // Re-adopt persistent containers that survived this restart (reconnect, don't recreate)
         IReadOnlySet<string>? listedSessionIds = await ReadoptPersistentContainersAsync(cancellationToken);
         if (listedSessionIds is null)
@@ -168,6 +198,134 @@ public abstract partial class PrefillDaemonServiceBase
         }
 
         return cleanedUp;
+    }
+
+    private async Task<bool> FinishOwedLoginClearAsync(CancellationToken cancellationToken)
+    {
+        if (!_stateService.IsPersistentLoginClearOwed(Platform))
+        {
+            return true;
+        }
+
+        bool cleared = false;
+        using (var firstLimit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+        {
+            firstLimit.CancelAfter(_owedLogoutLimit);
+            try
+            {
+                var firstResults = new List<ClearPersistentLoginServiceResultDto>(1);
+                await ClearPersistentLoginAsync(signedOut: null, firstResults, dockerUnavailable: false, firstLimit.Token);
+                cleared = firstResults.Count > 0 && firstResults[0].Success;
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                _logger.LogWarning(
+                    "Owed persistent {ServiceName} login clear did not finish within {Seconds} seconds; removing container and volume",
+                    ServiceName, _owedLogoutLimit.TotalSeconds);
+            }
+        }
+
+        if (cleared)
+        {
+            _logger.LogInformation("Finished owed persistent {ServiceName} login clear", ServiceName);
+            return true;
+        }
+
+        if (!_containerGateway.IsAvailable)
+        {
+            return false;
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        bool hardRemoved = false;
+        try
+        {
+            if (GetActivePersistentSession() is { } active)
+            {
+                hardRemoved = await HardRemovePersistentLoginAsync(active.Id, cancellationToken)
+                    == PersistentRunningLoginClearOutcome.HardRemoved;
+            }
+            else
+            {
+                IList<ContainerListResponse> listed = await _containerGateway.ListContainersAsync(
+                    new ContainersListParameters
+                    {
+                        All = true,
+                        Filters = new Dictionary<string, IDictionary<string, bool>>
+                        {
+                            ["name"] = new Dictionary<string, bool> { [ContainerPrefix] = true }
+                        }
+                    },
+                    cancellationToken);
+                List<ContainerListResponse> matching = listed
+                    .Where(c => (c.Names ?? new List<string>()).Any(n => IsPersistentContainerNameForThisInstall(n.TrimStart('/'))))
+                    .ToList();
+                List<ContainerListResponse> owned = await FilterOwnedContainersAsync(matching, cancellationToken);
+                foreach (ContainerListResponse container in owned)
+                {
+                    await RemoveContainerForceAsync(container.ID, cancellationToken);
+                }
+            }
+
+            IList<ContainerListResponse> remainingListed = await _containerGateway.ListContainersAsync(
+                new ContainersListParameters
+                {
+                    All = true,
+                    Filters = new Dictionary<string, IDictionary<string, bool>>
+                    {
+                        ["name"] = new Dictionary<string, bool> { [ContainerPrefix] = true }
+                    }
+                },
+                cancellationToken);
+            List<ContainerListResponse> remainingMatching = remainingListed
+                .Where(c => (c.Names ?? new List<string>()).Any(n => IsPersistentContainerNameForThisInstall(n.TrimStart('/'))))
+                .ToList();
+            List<ContainerListResponse> remainingOwned = await FilterOwnedContainersAsync(remainingMatching, cancellationToken);
+            if (remainingOwned.Count > 0)
+            {
+                _logger.LogWarning(
+                    "Persistent {ServiceName} container still remains after owed login clear removal; retrying later",
+                    ServiceName);
+                return false;
+            }
+
+            if (!hardRemoved)
+            {
+                PersistentVolumeClearResult volumeResult = await ClearPersistentAuthVolumeAsync(cancellationToken);
+                string? storedVolume = _stateService.GetPersistentPrefillVolume(Platform);
+                string scopedVolume = GetPersistentConfigVolumeName(_stateService.GetOrCreatePrefillInstallId());
+                if (volumeResult == PersistentVolumeClearResult.InUse
+                    && !string.IsNullOrWhiteSpace(storedVolume)
+                    && !string.Equals(storedVolume, scopedVolume, StringComparison.Ordinal))
+                {
+                    SwitchStoredPersistentVolumeToScoped();
+                }
+            }
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            _logger.LogWarning(
+                ex, "Could not remove persistent {ServiceName} container or volume while finishing owed login clear", ServiceName);
+            return false;
+        }
+
+        using (var secondLimit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+        {
+            secondLimit.CancelAfter(_owedLogoutLimit);
+            try
+            {
+                var secondResults = new List<ClearPersistentLoginServiceResultDto>(1);
+                await ClearPersistentLoginAsync(signedOut: null, secondResults, dockerUnavailable: false, secondLimit.Token);
+                return secondResults.Count > 0 && secondResults[0].Success;
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                _logger.LogWarning(
+                    "Owed persistent {ServiceName} login clear did not finish its second attempt within {Seconds} seconds",
+                    ServiceName, _owedLogoutLimit.TotalSeconds);
+                return false;
+            }
+        }
     }
 
     /// <summary>

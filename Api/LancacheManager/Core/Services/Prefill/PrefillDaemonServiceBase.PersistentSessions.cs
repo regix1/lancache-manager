@@ -21,6 +21,10 @@ public abstract partial class PrefillDaemonServiceBase
     {
         await ConnectDockerAsync(cancellationToken);
         await RunOwedDockerStartWorkAsync(cancellationToken);
+        if (LoginClearOwed)
+        {
+            throw LogoutInProgressRefusal();
+        }
         return await AdoptRunningPersistentSessionCoreAsync(cancellationToken);
     }
 

@@ -161,6 +161,7 @@ public sealed class StateServiceSectionIsolationTests : IDisposable
     [InlineData("ScheduledPrefillServiceLastRunUtc", "ScheduledPrefillServiceLastRunUtc")]
     [InlineData("ScheduledPrefillServiceLastActualRunUtc", "ScheduledPrefillServiceLastActualRunUtc")]
     [InlineData("PersistentPrefillVolumes", "PersistentPrefillVolumes")]
+    [InlineData("PersistentLoginClearsOwed", "PersistentLoginClearsOwed")]
     [InlineData("LogProcessing", "LogProcessing")]
     [InlineData("DepotProcessing", "DepotProcessing")]
     [InlineData("ExcludedClientRules", "ExcludedClientRules,ExcludedClientIps")]
@@ -558,6 +559,7 @@ public sealed class StateServiceSectionIsolationTests : IDisposable
         CacheGenerationChangedAtUtc = new DateTime(2034, 6, 7, 8, 9, 10, DateTimeKind.Utc),
         PrefillInstallId = "a1b2c3d4e5f6",
         PersistentPrefillVolumes = new() { ["Steam"] = "lancache-prefill-persistent-steam-a1b2c3d4e5f6" },
+        PersistentLoginClearsOwed = new() { "Steam" },
         DefaultGuestMaxThreadCount = 6,
         EpicGuestPrefillEnabledByDefault = true,
         EpicGuestPrefillDurationHours = 1,
@@ -715,6 +717,9 @@ public sealed class StateServiceSectionIsolationTests : IDisposable
                 break;
             case "PersistentPrefillVolumes":
                 root[sectionKey]!.AsObject()["__corrupt__"] = 123;
+                break;
+            case "PersistentLoginClearsOwed":
+                root[sectionKey] = "not-an-array";
                 break;
             // Durable-cursor compounds: a member of the wrong type fails the deserialize (then member salvage runs).
             case "LogProcessing":

@@ -131,6 +131,9 @@ public class AppState
     // Per-platform persistent prefill auth volume name stored on first use (keyed by PrefillPlatform name).
     public Dictionary<string, string> PersistentPrefillVolumes { get; set; } = new();
 
+    // Platforms whose persistent prefill login clear was ordered and has not finished yet (PrefillPlatform names).
+    public List<string> PersistentLoginClearsOwed { get; set; } = new();
+
     // Max thread count limit for guest users (null = no limit)
     public int? DefaultGuestMaxThreadCount { get; set; } = null;
 

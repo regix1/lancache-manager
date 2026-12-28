@@ -3802,14 +3802,15 @@ public abstract partial class PrefillDaemonServiceBase
     ///      (which deletes that volume outright, after reaping any lingering stopped container) - the
     ///      only image-version-independent hard remove.
     ///
-    /// Terminating a persistent container is permitted here because this runs only from an explicit
-    /// admin action, through <see cref="ClearAllPersistentLoginsAsync(IServiceProvider, CancellationToken)"/>: Clear stored logins
-    /// (PersistentPrefillController.cs) and the database reset (DatabaseService.cs). Background reapers
-    /// still never terminate a persistent container. Because the logout gives up once a run stays
-    /// silent past its stall timeout, a stuck run's container is removed here once that timeout passes.
-    /// The escalated container is left stopped/removed with no stored login - exactly the clean state
-    /// the admin is asking for. The soft-logout-verified path leaves the container running and merely
-    /// logged out, unchanged from before.
+    /// Terminating a persistent container is permitted here because this runs only from a person's order or
+    /// the database reset, through <see cref="ClearAllPersistentLoginsAsync(IServiceProvider, CancellationToken)"/>
+    /// (Clear stored logins in PersistentPrefillController.cs), Wipe all accounts (AccountsController.cs), the
+    /// database reset (DatabaseService.cs), or startup finishing an owed login clear in
+    /// <see cref="FinishOwedLoginClearAsync"/>. Background reapers still never terminate a persistent container.
+    /// Because the logout gives up once a run stays silent past its stall timeout, a stuck run's container is
+    /// removed here once that timeout passes. The escalated container is left stopped/removed with no stored
+    /// login - exactly the clean state requested. The soft-logout-verified path leaves the container running
+    /// and merely logged out, unchanged from before.
     /// </summary>
     public async Task<PersistentRunningLoginClearOutcome> ForgetRunningPersistentLoginAsync(
         string sessionId, CancellationToken cancellationToken = default)
@@ -3853,6 +3854,12 @@ public abstract partial class PrefillDaemonServiceBase
             "and deleting its named auth volume so the stored login cannot survive",
             sessionId);
 
+        return await HardRemovePersistentLoginAsync(sessionId, cancellationToken);
+    }
+
+    private async Task<PersistentRunningLoginClearOutcome> HardRemovePersistentLoginAsync(
+        string sessionId, CancellationToken cancellationToken)
+    {
         // A Start, adopt or image pass waits until the container is gone and its volume cleared, so it never
         // removes the container under this teardown or mounts the volume this is erasing. The caller runs
         // after its adopt released the lock, and neither call below takes it.
@@ -3970,6 +3977,85 @@ public abstract partial class PrefillDaemonServiceBase
         }
     }
 
+    // Guards the open clear-order count, the prior owed flag, and the state write for this platform.
+    // Never acquire _dockerStartWorkSync or read LoginClearOwed while holding this lock.
+    private readonly object _loginClearSync = new();
+    private int _loginClearOrders;
+    private bool _loginClearOwedBefore;
+
+    internal static List<PrefillDaemonServiceBase> OrderPersistentLoginClear(IServiceProvider services)
+    {
+        var ordered = new List<PrefillDaemonServiceBase>();
+        foreach (PrefillPlatform platform in Enum.GetValues<PrefillPlatform>().Where(candidate => candidate.RequiresLogin()))
+        {
+            PrefillDaemonServiceBase? daemon;
+            try
+            {
+                daemon = ResolveDaemon(services, platform);
+            }
+            catch (Exception ex)
+            {
+                services.GetService<ILogger<PrefillDaemonServiceBase>>()?.LogWarning(
+                    ex, "Could not resolve the {Platform} daemon while ordering persistent login clear", platform);
+                continue;
+            }
+
+            if (daemon is null)
+            {
+                continue;
+            }
+
+            lock (daemon._loginClearSync)
+            {
+                if (daemon._loginClearOrders == 0)
+                {
+                    daemon._loginClearOwedBefore = daemon._stateService.IsPersistentLoginClearOwed(daemon.Platform);
+                }
+                daemon._loginClearOrders++;
+                try
+                {
+                    daemon._stateService.SetPersistentLoginClearOwed(daemon.Platform, true);
+                }
+                catch (Exception ex)
+                {
+                    daemon._logger.LogWarning(
+                        ex, "Could not record that a persistent {Platform} login clear is owed", daemon.Platform);
+                }
+            }
+
+            ordered.Add(daemon);
+        }
+
+        return ordered;
+    }
+
+    internal static void SettlePersistentLoginClear(IReadOnlyList<PrefillDaemonServiceBase> ordered, bool clearStarted)
+    {
+        foreach (PrefillDaemonServiceBase daemon in ordered)
+        {
+            lock (daemon._loginClearSync)
+            {
+                if (clearStarted && (daemon._stopping || daemon._daemonStopBudget.CanBeCanceled))
+                {
+                    daemon._loginClearOwedBefore = true;
+                }
+                daemon._loginClearOrders--;
+                if (daemon._loginClearOrders == 0 && !daemon._loginClearOwedBefore)
+                {
+                    try
+                    {
+                        daemon._stateService.SetPersistentLoginClearOwed(daemon.Platform, false);
+                    }
+                    catch (Exception ex)
+                    {
+                        daemon._logger.LogWarning(
+                            ex, "Could not clear the owed persistent {Platform} login clear mark", daemon.Platform);
+                    }
+                }
+            }
+        }
+    }
+
     /// <summary>
     /// Forgets the persistent login of every registered service that has one, with a HARD guarantee and one
     /// result row per resolvable daemon. Battle.net and Riot have no login, so their containers and volumes,
@@ -3985,8 +4071,16 @@ public abstract partial class PrefillDaemonServiceBase
         IServiceProvider provider,
         CancellationToken cancellationToken)
     {
+        List<PrefillDaemonServiceBase> ordered = OrderPersistentLoginClear(provider);
         var results = new List<ClearPersistentLoginServiceResultDto>();
-        await ClearAllPersistentLoginsAsync(provider, signedOut: null, results, cancellationToken);
+        try
+        {
+            await ClearAllPersistentLoginsAsync(provider, signedOut: null, results, cancellationToken);
+        }
+        finally
+        {
+            SettlePersistentLoginClear(ordered, clearStarted: true);
+        }
         return results;
     }
 
@@ -3998,7 +4092,7 @@ public abstract partial class PrefillDaemonServiceBase
     {
         // Every service's gateway talks to the same Docker, so after one connect times out the later services
         // report it instead of waiting for the same timeout again.
-        var dockerUnavailable = false;
+        bool dockerUnavailable = false;
 
         foreach (PrefillPlatform service in Enum.GetValues<PrefillPlatform>().Where(platform => platform.RequiresLogin()))
         {
@@ -4008,93 +4102,106 @@ public abstract partial class PrefillDaemonServiceBase
                 continue;
             }
 
-            var session = daemon.GetActivePersistentSession();
-            try
+            dockerUnavailable = await daemon.ClearPersistentLoginAsync(signedOut, results, dockerUnavailable, cancellationToken);
+        }
+    }
+
+    private async Task<bool> ClearPersistentLoginAsync(
+        ICollection<PrefillPlatform>? signedOut,
+        List<ClearPersistentLoginServiceResultDto> results,
+        bool dockerUnavailable,
+        CancellationToken cancellationToken)
+    {
+        PrefillPlatform service = Platform;
+        DaemonSession? session = GetActivePersistentSession();
+        bool cleared = false;
+        try
+        {
+            // A container kept running after a startup Docker timeout has no session until it is adopted,
+            // so its login is cleared through the daemon like any running container's.
+            if (session is null && !dockerUnavailable)
             {
-                // A container kept running after a startup Docker timeout has no session until it is adopted,
-                // so its login is cleared through the daemon like any running container's.
-                if (session is null && !dockerUnavailable)
+                try
                 {
-                    try
-                    {
-                        await daemon.ConnectDockerAsync(cancellationToken);
-                        session = await daemon.AdoptRunningPersistentSessionCoreAsync(cancellationToken);
-                    }
-                    catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
-                    {
-                        // Docker unreachable or slow, a refused removal, or a pending image update whose new
-                        // container failed: the adopt's failure is logged and the volume clear below answers
-                        // for this service. A Docker that never connected answers here instead, since the
-                        // volume clear would wait for another connect.
-                        daemon._logger.LogWarning(ex,
-                            "Could not adopt the running {Service} container while clearing its stored login", service);
-                        dockerUnavailable = !daemon._containerGateway.IsAvailable;
-                    }
+                    await ConnectDockerAsync(cancellationToken);
+                    session = await AdoptRunningPersistentSessionCoreAsync(cancellationToken);
                 }
-
-                if (session is null && dockerUnavailable)
+                catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
                 {
-                    results.Add(new ClearPersistentLoginServiceResultDto
-                    {
-                        Service = service,
-                        WasRunning = false,
-                        Success = false,
-                        Detail = PersistentVolumeClearResult.DockerUnavailable.ToString()
-                    });
-                    continue;
+                    // Docker unreachable or slow, a refused removal, or a pending image update whose new
+                    // container failed: the adopt's failure is logged and the volume clear below answers
+                    // for this service. A Docker that never connected answers here instead, since the
+                    // volume clear would wait for another connect.
+                    _logger.LogWarning(ex,
+                        "Could not adopt the running {Service} container while clearing its stored login", service);
+                    dockerUnavailable = !_containerGateway.IsAvailable;
                 }
+            }
 
-                if (session is not null)
+            if (session is null && dockerUnavailable)
+            {
+                results.Add(new ClearPersistentLoginServiceResultDto
                 {
-                    if (session.AuthState != DaemonAuthState.NotAuthenticated)
-                    {
-                        signedOut?.Add(service);
-                    }
-                    // The daemon's logout is tried first and checked against its live status. When the login
-                    // survived (an older image that reports success anyway, or a failed logout), the container
-                    // is removed with its auth volume. The result says which happened.
-                    var outcome = await daemon.ForgetRunningPersistentLoginAsync(session.Id, cancellationToken);
-                    if (outcome is not (PersistentRunningLoginClearOutcome.LoggedOut or PersistentRunningLoginClearOutcome.HardRemoved))
-                    {
-                        signedOut?.Remove(service);
-                    }
-                    results.Add(new ClearPersistentLoginServiceResultDto
-                    {
-                        Service = service,
-                        WasRunning = true,
-                        Success = outcome is PersistentRunningLoginClearOutcome.LoggedOut
-                            or PersistentRunningLoginClearOutcome.HardRemoved,
-                        Detail = outcome switch
-                        {
-                            PersistentRunningLoginClearOutcome.LoggedOut => "logged-out",
-                            PersistentRunningLoginClearOutcome.HardRemoved => "hard-removed",
-                            _ => "hard-remove-failed"
-                        }
-                    });
-                    continue;
-                }
+                    Service = service,
+                    WasRunning = false,
+                    Success = false,
+                    Detail = PersistentVolumeClearResult.DockerUnavailable.ToString()
+                });
+                return dockerUnavailable;
+            }
 
+            if (session is not null)
+            {
+                if (session.AuthState != DaemonAuthState.NotAuthenticated)
+                {
+                    signedOut?.Add(service);
+                }
+                // The daemon's logout is tried first and checked against its live status. When the login
+                // survived (an older image that reports success anyway, or a failed logout), the container
+                // is removed with its auth volume. The result says which happened.
+                PersistentRunningLoginClearOutcome outcome = await ForgetRunningPersistentLoginAsync(session.Id, cancellationToken);
+                cleared = outcome is PersistentRunningLoginClearOutcome.LoggedOut
+                    or PersistentRunningLoginClearOutcome.HardRemoved;
+                if (!cleared)
+                {
+                    signedOut?.Remove(service);
+                }
+                results.Add(new ClearPersistentLoginServiceResultDto
+                {
+                    Service = service,
+                    WasRunning = true,
+                    Success = cleared,
+                    Detail = outcome switch
+                    {
+                        PersistentRunningLoginClearOutcome.LoggedOut => "logged-out",
+                        PersistentRunningLoginClearOutcome.HardRemoved => "hard-removed",
+                        _ => "hard-remove-failed"
+                    }
+                });
+            }
+            else
+            {
                 // A person's Stop whose teardown failed is finished first, so its session ends with the
                 // Stop's own reason and the card that kept that Stop's error hears it end.
-                if (daemon.GetFailedStopSession() is { } failedStop)
+                if (GetFailedStopSession() is { } failedStop)
                 {
-                    await daemon.TerminateSessionAsync(failedStop.Id);
+                    await TerminateSessionAsync(failedStop.Id);
                 }
 
                 PersistentVolumeClearResult volumeResult;
-                await daemon._persistentStartLock.WaitAsync(cancellationToken);
+                await _persistentStartLock.WaitAsync(cancellationToken);
                 try
                 {
                     // A concurrent Start may have registered a live persistent session while this clear waited
                     // for the start lock; report InUse instead of clearing or switching its volume out from under it.
-                    if (daemon.GetActivePersistentSession() is not null)
+                    if (GetActivePersistentSession() is not null)
                     {
                         volumeResult = PersistentVolumeClearResult.InUse;
                     }
                     else
                     {
                         signedOut?.Add(service);
-                        volumeResult = await daemon.ClearPersistentAuthVolumeAsync(cancellationToken);
+                        volumeResult = await ClearPersistentAuthVolumeAsync(cancellationToken);
                         if (volumeResult != PersistentVolumeClearResult.Removed)
                         {
                             signedOut?.Remove(service);
@@ -4103,29 +4210,50 @@ public abstract partial class PrefillDaemonServiceBase
                 }
                 finally
                 {
-                    daemon._persistentStartLock.Release();
+                    _persistentStartLock.Release();
                 }
+
+                cleared = volumeResult is PersistentVolumeClearResult.Removed or PersistentVolumeClearResult.NotFound;
                 results.Add(new ClearPersistentLoginServiceResultDto
                 {
                     Service = service,
                     WasRunning = false,
-                    Success = volumeResult is PersistentVolumeClearResult.Removed or PersistentVolumeClearResult.NotFound,
+                    Success = cleared,
                     Detail = volumeResult.ToString()
                 });
             }
-            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            signedOut?.Remove(service);
+            // One service's Docker failure must not stop the others from being cleared.
+            _logger.LogWarning(ex, "Could not clear the stored {Service} login", service);
+            results.Add(new ClearPersistentLoginServiceResultDto
             {
-                signedOut?.Remove(service);
-                // One service's Docker failure must not stop the others from being cleared.
-                daemon._logger.LogWarning(ex, "Could not clear the stored {Service} login", service);
-                results.Add(new ClearPersistentLoginServiceResultDto
+                Service = service,
+                WasRunning = session is not null,
+                Success = false,
+                Detail = "remove-failed"
+            });
+        }
+
+        if (cleared)
+        {
+            lock (_loginClearSync)
+            {
+                _loginClearOwedBefore = false;
+                try
                 {
-                    Service = service,
-                    WasRunning = session is not null,
-                    Success = false,
-                    Detail = "remove-failed"
-                });
+                    _stateService.SetPersistentLoginClearOwed(Platform, false);
+                }
+                catch (Exception ex)
+                {
+                    // The login is already cleared; keep the honest cleared result.
+                    _logger.LogWarning(ex, "Could not clear the owed persistent {Platform} login clear mark", Platform);
+                }
             }
         }
+
+        return dockerUnavailable;
     }
 }
