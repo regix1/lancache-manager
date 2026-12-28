@@ -12,13 +12,26 @@ features are all welcome.
 
 ## License of contributions
 
-This project is licensed under the GNU Affero General Public License v3.0
-(AGPL-3.0, see [LICENSE](LICENSE)). By submitting a contribution (a pull request,
-patch, or any other change), you agree that:
+This project is licensed under version 3 of the GNU Affero General Public
+License only (AGPL-3.0-only, see [LICENSE](LICENSE) and
+[NOTICE.md](NOTICE.md)). By submitting a contribution (a pull request, patch,
+or any other change), you agree that:
 
-- Your contribution is licensed to the project and its users under the AGPL-3.0.
+- Your contribution is licensed to the project and its users under AGPL-3.0-only.
 - You have the right to submit the work under that license.
 - The maintainer may distribute your contribution as part of the project.
+
+Start each new source file with this header and a blank line, in the comment
+style of its language. A shebang stays on the first line, above the header.
+
+```
+LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+SPDX-License-Identifier: AGPL-3.0-only
+See LICENSE and NOTICE.md in the repository root.
+```
+
+Database migrations, generated files, JSON, tests, `Web/scripts/` and
+`docs-site/` need no header.
 
 ## Developer Certificate of Origin (DCO)
 

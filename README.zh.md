@@ -97,4 +97,8 @@ Google 和 GitHub 需要客户端 ID 和客户端密钥。Microsoft 还需要租
 
 采用 [GNU Affero 通用公共许可证 v3.0](LICENSE)。你可以自行托管、修改并按需使用。如果你为他人运行修改后的版本（包括作为托管服务），必须以相同许可证向这些用户提供修改版本的对应源代码。
 
+任何人分发 LANCache Manager 或包含其代码的应用，都必须依据 AGPL-3.0 提供所分发内容的源代码，并保留版权声明和许可声明。
+
+LANCache Manager，版权所有 (C) 2025-2026 Regix 及贡献者。完整声明见 [NOTICE.md](NOTICE.md)。
+
 `1.10.3` 及更早版本在 MIT 许可证下发布并继续保持 MIT。项目名称和 Logo 由[商标政策](TRADEMARK.md)保护。贡献内容需遵循[这些条款](CONTRIBUTING.md)。完整说明请见[支持与许可](https://regix1.github.io/lancache-manager/zh/support-and-license/)页面。

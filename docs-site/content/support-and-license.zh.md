@@ -16,10 +16,13 @@
 
 LANCache Manager 采用 [GNU Affero 通用公共许可证 v3.0（AGPL-3.0）](https://github.com/regix1/lancache-manager/blob/main/LICENSE)授权。
 
+LANCache Manager，版权所有 (C) 2025-2026 Regix 及贡献者。完整声明见 [NOTICE.md](https://github.com/regix1/lancache-manager/blob/main/NOTICE.md)。
+
 简单来说：
 
 - **自行部署、修改、随意使用**，无论是用于个人、你的局域网、你的公司，还是你的网吧。
 - **如果你为其他用户运行一个修改版**（包括作为托管服务提供），你必须向这些用户提供该修改版对应的源代码，遵循相同的许可证，并保留原始的版权声明。
+- **如果你分发 LANCache Manager，或分发包含其代码的应用**，你必须依据 AGPL-3.0 提供所分发内容的源代码，并保留版权声明和许可声明。
 - 这样可以防止一个修改后的托管版本对用户隐瞒该修改程序对应的源代码，项目也就不会被改造成一个封闭的、专有的"套皮"产品。
 
 这只是一份通俗易懂的摘要，不构成法律意见；具有法律效力的文本以 [LICENSE](https://github.com/regix1/lancache-manager/blob/main/LICENSE) 文件为准。

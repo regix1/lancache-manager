@@ -16,10 +16,13 @@ You can also choose **Star LANCache Manager on GitHub** from the **Projects** me
 
 LANCache Manager is licensed under the [GNU Affero General Public License v3.0 (AGPL-3.0)](https://github.com/regix1/lancache-manager/blob/main/LICENSE).
 
+LANCache Manager, Copyright (C) 2025-2026 Regix and contributors. The full notice is in [NOTICE.md](https://github.com/regix1/lancache-manager/blob/main/NOTICE.md).
+
 In plain terms:
 
 - **Self-host it, modify it, use it however you like** for yourself, your LAN, your business, or your gaming cafe.
 - **If you run a modified version for other users** (including as a hosted service), you must offer those users the corresponding source code of your modified version, under the same license and with the original copyright intact.
+- **If you distribute LANCache Manager, or an app that contains its code**, you must provide the source of what you distribute under AGPL-3.0 and keep the copyright and license notices.
 - This prevents a modified hosted version from withholding that modified program's corresponding source from its users, so the project cannot be turned into a closed, proprietary reskin.
 
 This is a plain-language summary, not legal advice; the [LICENSE](https://github.com/regix1/lancache-manager/blob/main/LICENSE) file is the authoritative text.
