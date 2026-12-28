@@ -221,104 +221,134 @@ public sealed class ExternalSignInService
             await context.SaveChangesAsync();
         }
 
-        if (owner && settings.OwnerAccountId != account.Id)
-        {
-            _accessService.SetOidcOwnerAccount(settings.Id, account.Id, settings.Revision);
-        }
-
-        (string RawToken, UserSession Session) session;
+        (string RawToken, UserSession Session)? session = null;
+        bool refused = false;
+        bool keyReplaced = false;
         try
         {
-            session = await _sessionService.CreateAccountSessionAsync(httpContext, account, SignInMethod.External);
+            if (owner && settings.OwnerAccountId != account.Id)
+            {
+                _accessService.SetOidcOwnerAccount(settings.Id, account.Id, settings.Revision);
+            }
+
+            (string RawToken, UserSession Session) createdSession =
+                await _sessionService.CreateAccountSessionAsync(httpContext, account, SignInMethod.External);
+            session = createdSession;
+
+            // The switch to sign-in off deletes the accounts it finds once its mode is saved. A sign-in that
+            // reads sign-in still on here saved before that delete, which removes it; one that reads it off
+            // takes its own rows back out, an owner's account included, since none may exist with sign-in off.
+            // The same look finds a person who was taken off the list, or whose account was deleted or disabled,
+            // while this ran. Such a loss ends the sessions it finds afterwards, so one of the two always ends this one.
+            bool signInOff = !setupStartedWithSignInOff && !_accessService.IsAuthenticationEnabled();
+            bool stillAllowed = setup || _accessService.IdentityStillAllowed(settings, issuer, subject, account.Id);
+            // Asked for a new account only: a person who had one keeps it on an installation without a main administrator.
+            bool ownerMissing = accountMissing
+                && !owner
+                && !await context.UserAccounts.AnyAsync(candidate => candidate.IsMainAdmin);
+            if (signInOff
+                || !stillAllowed
+                || ownerMissing
+                || !await context.UserAccounts.AnyAsync(candidate => candidate.Id == account.Id && !candidate.IsDisabled))
+            {
+                await _sessionService.RevokeSessionAsync(createdSession.Session.Id);
+                if (accountMissing && (signInOff || !stillAllowed || ownerMissing))
+                {
+                    // The delete of the account can have taken the row already. It goes also while a second sign-in of
+                    // the same person uses it, or it would be the only account and keep the first administrator out.
+                    await context.UserAccounts.Where(candidate => candidate.Id == account.Id).ExecuteDeleteAsync();
+                }
+                // With only the main administrator missing the person stays on the list and signs in once there is one.
+                if (accountMissing && (signInOff || !stillAllowed))
+                {
+                    _accessService.ForgetAccounts([account.Id]);
+                }
+                await _notifications.NotifyAllAsync(SignalREvents.AccountsChanged);
+                refused = true;
+            }
+            // The key change replaces the key and then clears the sessions, so either this finds the new key or that
+            // clear finds this session. Only the account row goes: the change keeps the list of allowed people.
+            else if (!_sessionService.IsCurrentKey(shownKeyHash))
+            {
+                await _sessionService.RevokeSessionAsync(createdSession.Session.Id);
+                if (accountMissing)
+                {
+                    if (owner)
+                    {
+                        await RemoveUnusedAccountAsync(account.Id);
+                    }
+                    else
+                    {
+                        // It goes also while a second sign-in of the same person uses it, so a callback that read
+                        // the row after this insert cannot leave the account behind after the key change.
+                        await context.UserAccounts.Where(candidate => candidate.Id == account.Id).ExecuteDeleteAsync();
+                    }
+                }
+                await _notifications.NotifyAllAsync(SignalREvents.AccountsChanged);
+                keyReplaced = true;
+            }
+            else
+            {
+                // An open Users page loads its accounts and sessions once, as the password sign-in's
+                // broadcast assumes.
+                if (accountCreated)
+                {
+                    await _notifications.NotifyAllAsync(SignalREvents.AccountsChanged);
+                }
+                await _notifications.NotifySessionAsync(SignalREvents.UserSessionCreated, new
+                {
+                    sessionId = createdSession.Session.Id.ToString(),
+                    sessionType = createdSession.Session.SessionType
+                }, new SessionAudience(createdSession.Session.Id, account.IsMainAdmin, OwnGroup: false,
+                    UserAccountId: createdSession.Session.SessionType == SessionType.User ? account.Id : null));
+            }
         }
-        catch when (accountCreated)
+        catch when (accountCreated || session is not null)
         {
             // Only the row goes. ForgetAccounts would also take the person off the allowed list and clear the
             // owner's identity; with the login's settings kept, the next try makes the account again.
             try
             {
-                await RemoveUnusedAccountAsync(account.Id);
+                if (session is { } created)
+                {
+                    await _sessionService.RevokeSessionAsync(created.Session.Id);
+                }
+                if (accountCreated)
+                {
+                    await RemoveUnusedAccountAsync(account.Id);
+                }
                 await _notifications.NotifyAllAsync(SignalREvents.AccountsChanged);
             }
             catch (Exception ex)
             {
-                _logger.LogWarning(ex, "Could not remove account {AccountId} after its first sign-in failed", account.Id);
+                if (session is { } failedSession)
+                {
+                    _logger.LogWarning(ex, "Could not take back external sign-in session {SessionId} after a failed step", failedSession.Session.Id);
+                }
+                else
+                {
+                    _logger.LogWarning(ex, "Could not remove account {AccountId} after its first sign-in failed", account.Id);
+                }
             }
             throw;
         }
 
-        // The switch to sign-in off deletes the accounts it finds once its mode is saved. A sign-in that
-        // reads sign-in still on here saved before that delete, which removes it; one that reads it off
-        // takes its own rows back out, an owner's account included, since none may exist with sign-in off.
-        // The same look finds a person who was taken off the list, or whose account was deleted or disabled,
-        // while this ran. Such a loss ends the sessions it finds afterwards, so one of the two always ends this one.
-        bool signInOff = !setupStartedWithSignInOff && !_accessService.IsAuthenticationEnabled();
-        bool stillAllowed = setup || _accessService.IdentityStillAllowed(settings, issuer, subject, account.Id);
-        // Asked for a new account only: a person who had one keeps it on an installation without a main administrator.
-        bool ownerMissing = accountMissing
-            && !owner
-            && !await context.UserAccounts.AnyAsync(candidate => candidate.IsMainAdmin);
-        if (signInOff
-            || !stillAllowed
-            || ownerMissing
-            || !await context.UserAccounts.AnyAsync(candidate => candidate.Id == account.Id && !candidate.IsDisabled))
+        if (refused)
         {
-            await _sessionService.RevokeSessionAsync(session.Session.Id);
-            if (accountMissing && (signInOff || !stillAllowed || ownerMissing))
-            {
-                // The delete of the account can have taken the row already. It goes also while a second sign-in of
-                // the same person uses it, or it would be the only account and keep the first administrator out.
-                await context.UserAccounts.Where(candidate => candidate.Id == account.Id).ExecuteDeleteAsync();
-            }
-            // With only the main administrator missing the person stays on the list and signs in once there is one.
-            if (accountMissing && (signInOff || !stillAllowed))
-            {
-                _accessService.ForgetAccounts([account.Id]);
-            }
-            await _notifications.NotifyAllAsync(SignalREvents.AccountsChanged);
             return null;
         }
 
-        // The key change replaces the key and then clears the sessions, so either this finds the new key or that
-        // clear finds this session. Only the account row goes: the change keeps the list of allowed people.
-        if (!_sessionService.IsCurrentKey(shownKeyHash))
+        if (keyReplaced)
         {
-            await _sessionService.RevokeSessionAsync(session.Session.Id);
-            if (accountMissing)
-            {
-                if (owner)
-                {
-                    await RemoveUnusedAccountAsync(account.Id);
-                }
-                else
-                {
-                    // It goes also while a second sign-in of the same person uses it, so a callback that read
-                    // the row after this insert cannot leave the account behind after the key change.
-                    await context.UserAccounts.Where(candidate => candidate.Id == account.Id).ExecuteDeleteAsync();
-                }
-            }
-            await _notifications.NotifyAllAsync(SignalREvents.AccountsChanged);
             throw new ValidationException("The API key was replaced during the sign-in");
         }
 
-        // An open Users page loads its accounts and sessions once, as the password sign-in's
-        // broadcast assumes.
-        if (accountCreated)
-        {
-            await _notifications.NotifyAllAsync(SignalREvents.AccountsChanged);
-        }
-        await _notifications.NotifySessionAsync(SignalREvents.UserSessionCreated, new
-        {
-            sessionId = session.Session.Id.ToString(),
-            sessionType = session.Session.SessionType
-        }, new SessionAudience(session.Session.Id, account.IsMainAdmin, OwnGroup: false,
-            UserAccountId: session.Session.SessionType == SessionType.User ? account.Id : null));
-
+        (string RawToken, UserSession Session) completedSession = session.Value;
         return new ExternalSignInResult(
             account.Id,
-            session.Session.Id,
-            session.RawToken,
-            session.Session.ExpiresAtUtc,
+            completedSession.Session.Id,
+            completedSession.RawToken,
+            completedSession.Session.ExpiresAtUtc,
             accountMissing);
     }
 
