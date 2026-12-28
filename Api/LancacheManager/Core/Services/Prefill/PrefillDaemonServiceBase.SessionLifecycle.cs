@@ -52,7 +52,19 @@ public abstract partial class PrefillDaemonServiceBase
                 startWorkOwed = _dockerStartWorkOwed;
             }
 
-            return startWorkOwed && _stateService.IsPersistentLoginClearOwed(Platform);
+            if (!startWorkOwed)
+            {
+                return false;
+            }
+
+            lock (_loginClearSync)
+            {
+                if (_loginClearPaid)
+                {
+                    return false;
+                }
+                return _stateService.IsPersistentLoginClearOwed(Platform);
+            }
         }
     }
 
@@ -202,9 +214,20 @@ public abstract partial class PrefillDaemonServiceBase
 
     private async Task<bool> FinishOwedLoginClearAsync(CancellationToken cancellationToken)
     {
-        if (!_stateService.IsPersistentLoginClearOwed(Platform))
+        lock (_loginClearSync)
         {
-            return true;
+            if (_loginClearPaid)
+            {
+                return true;
+            }
+            if (_loginClearOrders > 0 && !_loginClearOwedBefore)
+            {
+                return false;
+            }
+            if (!_stateService.IsPersistentLoginClearOwed(Platform))
+            {
+                return true;
+            }
         }
 
         bool cleared = false;
@@ -575,6 +598,7 @@ public abstract partial class PrefillDaemonServiceBase
         }
         finally
         {
+            RetryOwedLoginClearMark();
             _persistentStartLock.Release();
         }
 

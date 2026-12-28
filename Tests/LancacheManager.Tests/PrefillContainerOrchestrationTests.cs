@@ -5127,8 +5127,8 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
     // and default/null for every other member (mirrors the DispatchProxy pattern in the sibling tests).
     private class OrchestrationStateService : DispatchProxy
     {
-        private ScheduledPrefillConfigDto? _config;
-        private int _validityDays;
+        protected ScheduledPrefillConfigDto? _config;
+        protected int _validityDays;
         private string _installId = TestInstallId;
         private readonly Dictionary<PrefillPlatform, string> _persistentVolumes = new();
         private readonly HashSet<PrefillPlatform> _loginClearsOwed = new();

@@ -422,12 +422,15 @@ public abstract partial class PrefillDaemonServiceBase
             }
             takeOver = stop.Token;
             session.StartupSignIn = signIn.Task;
+            session.SavedSignInOwed = false;
         }
+        bool startAnother = false;
+        LoginAttemptOutcome? outcome = null;
         try
         {
             // A person's sign-in that took over leaves no retry behind it; a refused log-on or no response
             // starts the Steam retry.
-            LoginAttemptOutcome? outcome = await AttemptHeadlessPersistentSelfAuthAsync(session, takeOver);
+            outcome = await AttemptHeadlessPersistentSelfAuthAsync(session, takeOver);
             if (outcome is LoginAttemptOutcome.NoResponse or LoginAttemptOutcome.Failed
                 && Platform == PrefillPlatform.Steam
                 && !takeOver.IsCancellationRequested)
@@ -438,19 +441,33 @@ public abstract partial class PrefillDaemonServiceBase
         }
         finally
         {
-            // Ended before the token is cleared, so a sign-in that reads this try as running also
-            // reads its token.
-            signIn.TrySetResult();
-            if (installed is not null)
+            lock (session.PrefillLock)
             {
-                lock (session.PrefillLock)
+                if (session.SavedSignInOwed)
                 {
-                    // A drop during this try reuses this source for its retry. Clearing it
-                    // here would leave that retry with a token a person's Cancel cannot see.
-                    if (ReferenceEquals(session.SignInAgainCancel, installed)
-                        && session.SignInAgainAfterDrop is null)
-                        session.SignInAgainCancel = null;
+                    session.SavedSignInOwed = false;
+                    startAnother = outcome is not null and not LoginAttemptOutcome.Authenticated
+                        && !takeOver.IsCancellationRequested
+                        && session.Status == DaemonSessionStatus.Active
+                        && IsSessionLive(session)
+                        && session.AuthState != DaemonAuthState.Authenticated
+                        && session.LoginOperationId is null
+                        && !session.SignedOut
+                        && !session.LoginCanceledByPerson;
                 }
+                // Ended before the token is cleared, so a sign-in that reads this try as running also
+                // reads its token.
+                signIn.TrySetResult();
+                // A drop during this try reuses this source for its retry. Clearing it
+                // here would leave that retry with a token a person's Cancel cannot see.
+                if (installed is not null
+                    && ReferenceEquals(session.SignInAgainCancel, installed)
+                    && session.SignInAgainAfterDrop is null)
+                    session.SignInAgainCancel = null;
+            }
+            if (startAnother)
+            {
+                SignInWithSavedLoginInBackground(session);
             }
         }
     }
@@ -3982,6 +3999,34 @@ public abstract partial class PrefillDaemonServiceBase
     private readonly object _loginClearSync = new();
     private int _loginClearOrders;
     private bool _loginClearOwedBefore;
+    private bool _loginClearPaid;
+
+    private void TryClearOwedMarkLocked()
+    {
+        try
+        {
+            _stateService.SetPersistentLoginClearOwed(Platform, false);
+            _loginClearPaid = false;
+        }
+        catch (Exception ex)
+        {
+            _loginClearPaid = true;
+            _logger.LogWarning(
+                ex, "Could not clear the owed persistent {Platform} login clear mark", Platform);
+        }
+    }
+
+    private void RetryOwedLoginClearMark()
+    {
+        lock (_loginClearSync)
+        {
+            if (!_loginClearPaid || _loginClearOrders > 0)
+            {
+                return;
+            }
+            TryClearOwedMarkLocked();
+        }
+    }
 
     internal static List<PrefillDaemonServiceBase> OrderPersistentLoginClear(IServiceProvider services)
     {
@@ -4009,8 +4054,10 @@ public abstract partial class PrefillDaemonServiceBase
             {
                 if (daemon._loginClearOrders == 0)
                 {
-                    daemon._loginClearOwedBefore = daemon._stateService.IsPersistentLoginClearOwed(daemon.Platform);
+                    daemon._loginClearOwedBefore = !daemon._loginClearPaid
+                        && daemon._stateService.IsPersistentLoginClearOwed(daemon.Platform);
                 }
+                daemon._loginClearPaid = false;
                 daemon._loginClearOrders++;
                 try
                 {
@@ -4035,22 +4082,15 @@ public abstract partial class PrefillDaemonServiceBase
         {
             lock (daemon._loginClearSync)
             {
-                if (clearStarted && (daemon._stopping || daemon._daemonStopBudget.CanBeCanceled))
+                // A paid mark proves this service signed out after the newest order, so shutdown must not re-owe it.
+                if (clearStarted && !daemon._loginClearPaid && (daemon._stopping || daemon._daemonStopBudget.CanBeCanceled))
                 {
                     daemon._loginClearOwedBefore = true;
                 }
                 daemon._loginClearOrders--;
                 if (daemon._loginClearOrders == 0 && !daemon._loginClearOwedBefore)
                 {
-                    try
-                    {
-                        daemon._stateService.SetPersistentLoginClearOwed(daemon.Platform, false);
-                    }
-                    catch (Exception ex)
-                    {
-                        daemon._logger.LogWarning(
-                            ex, "Could not clear the owed persistent {Platform} login clear mark", daemon.Platform);
-                    }
+                    daemon.TryClearOwedMarkLocked();
                 }
             }
         }
@@ -4242,15 +4282,8 @@ public abstract partial class PrefillDaemonServiceBase
             lock (_loginClearSync)
             {
                 _loginClearOwedBefore = false;
-                try
-                {
-                    _stateService.SetPersistentLoginClearOwed(Platform, false);
-                }
-                catch (Exception ex)
-                {
-                    // The login is already cleared; keep the honest cleared result.
-                    _logger.LogWarning(ex, "Could not clear the owed persistent {Platform} login clear mark", Platform);
-                }
+                // The login is already cleared; a failed write records the mark as paid and keeps the cleared result.
+                TryClearOwedMarkLocked();
             }
         }
 

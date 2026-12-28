@@ -37,11 +37,10 @@ public sealed partial class PrefillContainerOrchestrationTests
 
     private static (RecordingContainerGateway Gateway, string VolumeName, string InstallId) SeedOwnedRunningPersistentContainer(
         IStateService state,
-        string sessionId,
-        string? volumeName = null)
+        string sessionId)
     {
         string installId = state.GetOrCreatePrefillInstallId();
-        string resolvedVolume = volumeName ?? $"lancache-prefill-persistent-steam-{installId}";
+        string resolvedVolume = $"lancache-prefill-persistent-steam-{installId}";
         state.SetPersistentPrefillVolume(PrefillPlatform.Steam, resolvedVolume);
         var gateway = new RecordingContainerGateway();
         gateway.Volumes.Add(resolvedVolume);
@@ -51,76 +50,30 @@ public sealed partial class PrefillContainerOrchestrationTests
         return (gateway, resolvedVolume, installId);
     }
 
-    private class ThrowingOwedSetterState : DispatchProxy
+    private class ThrowingOwedSetterState : OrchestrationStateService
     {
-        private ScheduledPrefillConfigDto? _config;
-        private string _installId = TestInstallId;
-        private readonly Dictionary<PrefillPlatform, string> _volumes = new();
-        private readonly HashSet<PrefillPlatform> _owed = new();
-
         public bool ThrowOnClear { get; set; }
 
         public IStateService Service => (IStateService)(object)this;
-
-        public void SetOwedDirectly(PrefillPlatform platform, bool owed)
-        {
-            if (owed)
-            {
-                _owed.Add(platform);
-            }
-            else
-            {
-                _owed.Remove(platform);
-            }
-        }
 
         public static ThrowingOwedSetterState New(ScheduledPrefillConfigDto config)
         {
             IStateService proxy = Create<IStateService, ThrowingOwedSetterState>();
             var self = (ThrowingOwedSetterState)(object)proxy;
             self._config = config;
+            self._validityDays = 90;
             return self;
         }
 
         protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
         {
-            if (targetMethod?.Name == nameof(IStateService.GetScheduledPrefillConfig))
+            if (targetMethod?.Name == nameof(IStateService.SetPersistentLoginClearOwed)
+                && !(bool)args![1]!
+                && ThrowOnClear)
             {
-                return _config;
+                throw new ServiceUnavailableException("state.json cannot be written");
             }
-            if (targetMethod?.Name == nameof(IStateService.GetAdminPersistentLoginValidityDays))
-            {
-                return 90;
-            }
-            if (targetMethod?.Name is nameof(IStateService.GetPrefillInstallId) or nameof(IStateService.GetOrCreatePrefillInstallId))
-            {
-                return _installId;
-            }
-            if (targetMethod?.Name == nameof(IStateService.GetPersistentPrefillVolume))
-            {
-                return _volumes.TryGetValue((PrefillPlatform)args![0]!, out string? volume) ? volume : null;
-            }
-            if (targetMethod?.Name == nameof(IStateService.SetPersistentPrefillVolume))
-            {
-                _volumes[(PrefillPlatform)args![0]!] = (string)args[1]!;
-                return null;
-            }
-            if (targetMethod?.Name == nameof(IStateService.IsPersistentLoginClearOwed))
-            {
-                return _owed.Contains((PrefillPlatform)args![0]!);
-            }
-            if (targetMethod?.Name == nameof(IStateService.SetPersistentLoginClearOwed))
-            {
-                PrefillPlatform platform = (PrefillPlatform)args![0]!;
-                bool owed = (bool)args[1]!;
-                if (!owed && ThrowOnClear)
-                {
-                    throw new ServiceUnavailableException("state.json cannot be written");
-                }
-                SetOwedDirectly(platform, owed);
-                return null;
-            }
-            return OrchestrationStateService.DefaultReturn(targetMethod?.ReturnType);
+            return base.Invoke(targetMethod, args);
         }
     }
 
@@ -556,7 +509,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         string sessionId = await SeedActivePersistentRowAsync(sessions, DateTime.UtcNow.AddDays(30));
         (RecordingContainerGateway gateway, _, _) = SeedOwnedRunningPersistentContainer(state.Service, sessionId);
         string containerId = $"container-{sessionId}";
-        state.SetOwedDirectly(PrefillPlatform.Steam, true);
+        state.Service.SetPersistentLoginClearOwed(PrefillPlatform.Steam, true);
         state.ThrowOnClear = true;
 
         bool loggedOut = false;

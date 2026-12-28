@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // See LICENSE and NOTICE.md in the repository root.
 
+using System.Runtime.CompilerServices;
 using LancacheManager.Models;
 
 namespace LancacheManager.Core.Services.SteamPrefill;
@@ -97,8 +98,14 @@ public class DaemonSession
     public SemaphoreSlim SessionUpdateSend { get; } = new(1, 1);
     public string Id { get; init; } = string.Empty;
     public Guid UserId { get; init; }
+    private StrongBox<SessionAudience>? _audience;
+
     /// <summary>Cached audience for events about this session.</summary>
-    internal SessionAudience? Audience { get; set; }
+    internal SessionAudience? Audience
+    {
+        get => Volatile.Read(ref _audience)?.Value;
+        set => Volatile.Write(ref _audience, value is { } audience ? new StrongBox<SessionAudience>(audience) : null);
+    }
     public string ContainerId { get; set; } = string.Empty;
     public string ContainerName { get; set; } = string.Empty;
     public string ConfiguredImage { get; set; } = string.Empty;
@@ -268,6 +275,13 @@ public class DaemonSession
     /// <see cref="PrefillLock"/>; transient, not persisted.
     /// </summary>
     internal bool DaemonRestarted { get; set; }
+
+    /// <summary>
+    /// True when an Epic or Xbox container restarted while an automatic saved-login sign-in was already running,
+    /// so one more try runs after that one finishes unless a person took over or signed out. Guarded by
+    /// <see cref="PrefillLock"/>; transient, not persisted.
+    /// </summary>
+    internal bool SavedSignInOwed { get; set; }
 
     /// <summary>
     /// Lets one write of the session's login state (<see cref="LoginCanceledByPerson"/>,

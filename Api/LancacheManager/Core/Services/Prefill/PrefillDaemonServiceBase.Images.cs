@@ -486,6 +486,8 @@ public abstract partial class PrefillDaemonServiceBase
 
     internal async Task ReconcilePersistentImageAsync(CancellationToken cancellationToken)
     {
+        RetryOwedLoginClearMark();
+
         // Docker was not ready at the start: this check connects it and makes up for that start's work, so nobody
         // has to press Start first.
         bool startWorkOwed;

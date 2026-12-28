@@ -1312,12 +1312,22 @@ public abstract partial class PrefillDaemonServiceBase
         if (instanceChanged && status.Status != "logged-in")
         {
             session.DaemonRestarted = true;
-            startSavedSignIn = session.IsPersistent
+            bool wantsSavedSignIn = session.IsPersistent
                 && Platform is PrefillPlatform.Epic or PrefillPlatform.Xbox
                 && session.LoginOperationId is null
                 && !session.SignedOut
-                && !session.LoginCanceledByPerson
-                && session.StartupSignIn is not { IsCompleted: false };
+                && !session.LoginCanceledByPerson;
+            if (wantsSavedSignIn)
+            {
+                if (session.StartupSignIn is { IsCompleted: false })
+                {
+                    session.SavedSignInOwed = true;
+                }
+                else
+                {
+                    startSavedSignIn = true;
+                }
+            }
         }
         session.Capabilities = status;
         return startSavedSignIn;
