@@ -198,6 +198,11 @@ public static class ScheduleTiming
         {
             return null;
         }
+        catch (System.Security.SecurityException)
+        {
+            // On Linux, a zone-folder name such as "Europe" raises SecurityException instead of TimeZoneNotFoundException.
+            return null;
+        }
     }
 
     private static bool IsUtcId(string timeZoneId)
