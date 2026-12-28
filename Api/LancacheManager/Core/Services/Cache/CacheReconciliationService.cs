@@ -1628,16 +1628,22 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
 
         OperationStateService repairOwner = scope.ServiceProvider.GetRequiredService<OperationStateService>();
         OperationRepair storedRepair = repairOwner.GetPendingRepairs().Single(candidate => candidate.Id == repair.Id);
+        HashSet<string> appliedDatasources = repair.Sources
+            .Select(source => source.Datasource)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        List<OperationRepairSource> redoSources = storedRepair.Sources
+            .Where(source => appliedDatasources.Contains(source.Datasource))
+            .ToList();
         // For an eviction removal, LogPositionsKept is set only after the database commit, so one marked
-        // source proves that the log purge and row deletes of all sources are already done.
-        if (storedRepair.Sources.Any(OperationStateService.LogStepUnfinished)
+        // source (changed or not) proves that the log purge and row deletes of all sources are already done.
+        if (redoSources.Any(OperationStateService.LogStepUnfinished)
             && !storedRepair.Sources.Any(source => source.LogPositionsKept))
         {
             await RunEvictionLogStepAsync(
                 scope.ServiceProvider.GetRequiredService<AppDbContext>(),
                 repair.Id,
                 metrics.Selection,
-                storedRepair.Sources,
+                redoSources,
                 cancellationToken);
         }
 
