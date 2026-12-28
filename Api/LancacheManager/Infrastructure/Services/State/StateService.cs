@@ -3588,19 +3588,13 @@ public class StateService : IStateService
 
             UpdateState(state =>
             {
-                state.PersistentLoginClearsOwed ??= new List<string>();
                 if (owed)
                 {
-                    if (!state.PersistentLoginClearsOwed.Contains(name))
-                    {
-                        state.PersistentLoginClearsOwed.Add(name);
-                    }
+                    state.PersistentLoginClearsOwed.Add(name);
                 }
                 else
                 {
-                    while (state.PersistentLoginClearsOwed.Remove(name))
-                    {
-                    }
+                    state.PersistentLoginClearsOwed.Remove(name);
                 }
             });
         }
