@@ -3,8 +3,9 @@
 // See LICENSE and NOTICE.md in the repository root.
 
 import React, { use, useCallback, useEffect, useState } from 'react';
-import { useTranslation } from 'react-i18next';
+import { Trans, useTranslation } from 'react-i18next';
 import ApiService from '@services/api.service';
+import { Modal } from '@components/ui/Modal';
 import { useSignalR } from '@contexts/SignalRContext/useSignalR';
 import { useReconnectRefetch } from '@hooks/useReconnectRefetch';
 import { MANAGER_REPO_URL } from '@utils/constants';
@@ -48,6 +49,7 @@ const Footer: React.FC = () => {
   const [version, setVersion] = useState<VersionResponse | null>(
     () => cachedVersion ?? initialVersion
   );
+  const [licenseOpened, setLicenseOpened] = useState(false);
   const { isConnected } = useSignalR();
   const { t } = useTranslation();
 
@@ -68,13 +70,12 @@ const Footer: React.FC = () => {
 
   const renderContent = (): React.ReactNode => {
     if (!version || !version.version) {
-      return t('footer.name');
+      return null;
     }
 
     if (version.channel === 'latest') {
       return (
         <>
-          {t('footer.name')}{' '}
           <a
             href={`${MANAGER_REPO_URL}/releases/tag/v${version.version}`}
             target="_blank"
@@ -104,7 +105,7 @@ const Footer: React.FC = () => {
       const shortCommit = version.commit.slice(0, 7);
       return (
         <>
-          {t('footer.name')} {t('footer.dev')}
+          {t('footer.dev')}
           {' · '}
           <a
             href={`${MANAGER_REPO_URL}/commit/${version.commit}`}
@@ -131,14 +132,81 @@ const Footer: React.FC = () => {
       );
     }
 
-    return `${t('footer.name')} ${t('footer.versionNumber', { version: version.version })}`;
+    return t('footer.versionNumber', { version: version.version });
   };
+
+  const release = version?.channel === 'latest' && version.version ? `v${version.version}` : null;
+  const build = version?.channel === 'dev' && version.commit ? version.commit : release;
+  const content = renderContent();
 
   return (
     <footer className="py-4 text-center text-sm border-t bg-themed-nav border-themed-nav text-themed-secondary">
       <div className="container mx-auto px-4">
-        <p>{renderContent()}</p>
+        <p>
+          {t('footer.name')}
+          {content && ' '}
+          <span className="whitespace-nowrap">
+            {content}
+            {' · '}
+            <button
+              type="button"
+              className={BUILD_LINK_CLASS}
+              onClick={() => setLicenseOpened(true)}
+            >
+              {t('footer.license')}
+            </button>
+          </span>
+        </p>
       </div>
+      <Modal
+        opened={licenseOpened}
+        onClose={() => setLicenseOpened(false)}
+        title={t('footer.license')}
+      >
+        <div className="space-y-4 text-sm text-themed-secondary">
+          <p className="text-themed-primary font-medium">{t('footer.licenseCopyright')}</p>
+          <p>
+            <Trans
+              i18nKey="footer.licenseTerms"
+              components={{ nowrap: <span className="whitespace-nowrap" /> }}
+            />
+          </p>
+          <p>
+            <Trans
+              i18nKey="footer.licenseSteamKit"
+              components={{ nowrap: <span className="whitespace-nowrap" /> }}
+            />
+          </p>
+          <p className="font-medium">
+            <a
+              href={`${MANAGER_REPO_URL}/blob/${build ?? 'HEAD'}/LICENSE`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className={BUILD_LINK_CLASS}
+            >
+              {t('footer.license')}
+            </a>
+            {' · '}
+            <a
+              href={build ? `${MANAGER_REPO_URL}/tree/${build}` : MANAGER_REPO_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className={BUILD_LINK_CLASS}
+            >
+              {t('footer.sourceCode')}
+            </a>
+            {' · '}
+            <a
+              href={`${MANAGER_REPO_URL}/blob/${build ?? 'HEAD'}/THIRD-PARTY-NOTICES.txt`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className={BUILD_LINK_CLASS}
+            >
+              {t('footer.thirdPartyNotices')}
+            </a>
+          </p>
+        </div>
+      </Modal>
     </footer>
   );
 };

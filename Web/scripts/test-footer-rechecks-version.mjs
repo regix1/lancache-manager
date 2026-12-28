@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import React from 'react';
 import { mount, turns } from './component-hooks.mjs';
 import { elementsIn, textsIn } from './component-tree.mjs';
 import { appTranslator, declaredValue } from './transpile-module.mjs';
@@ -12,6 +13,7 @@ import { appTranslator, declaredValue } from './transpile-module.mjs';
 
 const SIX_HOURS_MS = 6 * 60 * 60 * 1000;
 const REPO_URL = declaredValue('src/utils/constants.ts', 'MANAGER_REPO_URL');
+const DEV_COMMIT = 'a05e93b1234567890abcdef1234567890abcdef1';
 const t = appTranslator.getFixedT('en');
 
 const releaseResponse = (newerVersion) => ({
@@ -22,6 +24,8 @@ const releaseResponse = (newerVersion) => ({
   newerCommit: null
 });
 
+const ModalStub = ({ children }) => React.createElement('license-modal', null, children);
+
 const linksIn = (tree) =>
   elementsIn(tree)
     .filter((node) => node.type === 'a')
@@ -29,6 +33,26 @@ const linksIn = (tree) =>
       href: node.props?.href,
       text: textsIn(node).join('').trim()
     }));
+
+const footerLinksIn = (tree) => {
+  const results = [];
+  const walk = (node) => {
+    if (!node) return;
+    if (Array.isArray(node)) {
+      node.forEach(walk);
+      return;
+    }
+    if (typeof node !== 'object') return;
+    if (node.type === ModalStub) return;
+    if (node.type === 'a') {
+      results.push({ href: node.props?.href, text: textsIn(node).join('').trim() });
+      return;
+    }
+    walk(node.props?.children);
+  };
+  walk(tree);
+  return results;
+};
 
 test('an open footer checks /api/version again every 6 hours and shows the update link without reconnecting', async (tContext) => {
   const originalWindow = globalThis.window;
@@ -42,6 +66,8 @@ test('an open footer checks /api/version again every 6 hours and shows the updat
     use: () => initial,
     useTranslation: () => ({ t }),
     useSignalR: () => ({ isConnected: true }),
+    Modal: ModalStub,
+    Trans: ({ i18nKey }) => i18nKey,
     ApiService: {
       getVersionResponse: async () => {
         calls += 1;
@@ -52,7 +78,8 @@ test('an open footer checks /api/version again every 6 hours and shows the updat
   });
 
   try {
-    const firstLinks = linksIn(draw({}));
+    const firstTree = draw({});
+    const firstLinks = footerLinksIn(firstTree);
     await turns(4);
     assert.equal(calls, 1, 'initial render must fetch /api/version once');
     assert.deepEqual(
@@ -69,7 +96,8 @@ test('an open footer checks /api/version again every 6 hours and shows the updat
     current = releaseResponse('1.10.8');
     tContext.mock.timers.tick(SIX_HOURS_MS);
     await turns(6);
-    const updatedLinks = linksIn(draw({}));
+    const updatedTree = draw({});
+    const updatedLinks = footerLinksIn(updatedTree);
 
     const expectedUpdate = {
       href: `${REPO_URL}/releases/tag/v1.10.8`,
@@ -93,5 +121,63 @@ test('an open footer checks /api/version again every 6 hours and shows the updat
   } finally {
     unmount();
     globalThis.window = originalWindow;
+  }
+});
+
+test('footer dialog links point at the running release, dev commit, or repo fallback', () => {
+  const cases = [
+    {
+      name: 'release',
+      version: releaseResponse(null),
+      licenseHref: `${REPO_URL}/blob/v1.10.7/LICENSE`,
+      sourceHref: `${REPO_URL}/tree/v1.10.7`,
+      noticesHref: `${REPO_URL}/blob/v1.10.7/THIRD-PARTY-NOTICES.txt`
+    },
+    {
+      name: 'dev',
+      version: {
+        version: '1.10.7',
+        channel: 'dev',
+        commit: DEV_COMMIT,
+        newerVersion: null,
+        newerCommit: null
+      },
+      licenseHref: `${REPO_URL}/blob/${DEV_COMMIT}/LICENSE`,
+      sourceHref: `${REPO_URL}/tree/${DEV_COMMIT}`,
+      noticesHref: `${REPO_URL}/blob/${DEV_COMMIT}/THIRD-PARTY-NOTICES.txt`
+    },
+    {
+      name: 'null',
+      version: null,
+      licenseHref: `${REPO_URL}/blob/HEAD/LICENSE`,
+      sourceHref: REPO_URL,
+      noticesHref: `${REPO_URL}/blob/HEAD/THIRD-PARTY-NOTICES.txt`
+    }
+  ];
+
+  for (const item of cases) {
+    const footer = mount('src/components/layout/Footer.tsx', 'Footer', {
+      use: () => item.version,
+      useTranslation: () => ({ t }),
+      useSignalR: () => ({ isConnected: true }),
+      Modal: ModalStub,
+      Trans: ({ i18nKey }) => i18nKey,
+      ApiService: {
+        getVersionResponse: async () => item.version
+      },
+      MANAGER_REPO_URL: REPO_URL
+    });
+    try {
+      const tree = footer.draw({});
+      const modal = elementsIn(tree).find((node) => node.type === ModalStub);
+      assert.ok(modal, `${item.name}: license dialog missing`);
+      assert.deepEqual(linksIn(modal), [
+        { href: item.licenseHref, text: t('footer.license') },
+        { href: item.sourceHref, text: t('footer.sourceCode') },
+        { href: item.noticesHref, text: t('footer.thirdPartyNotices') }
+      ]);
+    } finally {
+      footer.unmount();
+    }
   }
 });

@@ -756,7 +756,13 @@
     "versionNumber": "v{{version}}",
     "dev": "dev",
     "updateAvailable": "Update available",
-    "updateAvailableVersion": "Update available: v{{version}}"
+    "updateAvailableVersion": "Update available: v{{version}}",
+    "license": "License",
+    "licenseCopyright": "Copyright © 2025-2026 Regix and contributors",
+    "licenseTerms": "LANCache Manager is free software. You may redistribute it under <nowrap>AGPL-3.0</nowrap>. It comes with no warranty.",
+    "licenseSteamKit": "It uses SteamKit2, Copyright (C) 2018 Ryan Stecker & SteamRE Team, under <nowrap>LGPL-2.1</nowrap>.",
+    "sourceCode": "Source code",
+    "thirdPartyNotices": "Third-party notices"
   },
   "dashboard": {
     "done": "Done",

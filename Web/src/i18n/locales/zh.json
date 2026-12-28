@@ -756,7 +756,13 @@
     "versionNumber": "v{{version}}",
     "dev": "dev",
     "updateAvailable": "有可用更新",
-    "updateAvailableVersion": "有可用更新：v{{version}}"
+    "updateAvailableVersion": "有可用更新：v{{version}}",
+    "license": "许可证",
+    "licenseCopyright": "版权所有 © 2025-2026 Regix 及贡献者",
+    "licenseTerms": "LANCache Manager 是自由软件。您可以依据 <nowrap>AGPL-3.0</nowrap> 再分发此应用。此应用不提供任何担保。",
+    "licenseSteamKit": "此应用使用 SteamKit2，Copyright (C) 2018 Ryan Stecker & SteamRE Team，依据 <nowrap>LGPL-2.1</nowrap> 许可。",
+    "sourceCode": "源代码",
+    "thirdPartyNotices": "第三方声明"
   },
   "dashboard": {
     "done": "完成",
