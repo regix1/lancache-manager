@@ -1078,7 +1078,17 @@ public abstract class AuthFileStorageServiceBase<TAuthData, TPersistedAuthData>
 
                 if (NeedsSavedReEncryption(persisted, decrypted))
                 {
-                    persisted = SaveFile(path, decrypted, savedLogin: true);
+                    try
+                    {
+                        persisted = SaveFile(path, decrypted, savedLogin: true);
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogWarning(
+                            ex,
+                            "Failed to re-encrypt the saved {AuthDataLabel} login - the existing file is unchanged and still usable",
+                            AuthDataLabel);
+                    }
                 }
 
                 _savedLogins[accountId] = persisted;
