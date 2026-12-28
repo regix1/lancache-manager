@@ -4005,7 +4005,7 @@ public abstract partial class PrefillDaemonServiceBase
     {
         try
         {
-            _stateService.SetPersistentLoginClearOwed(Platform, false);
+            _stateService.SetPersistentLoginClearOrder(Platform, null);
             _loginClearPaid = false;
         }
         catch (Exception ex)

@@ -3575,30 +3575,6 @@ public class StateService : IStateService
         }
     }
 
-    public void SetPersistentLoginClearOwed(PrefillPlatform platform, bool owed)
-    {
-        lock (_lock)
-        {
-            string platformKey = platform.ToString();
-            if (!owed && !GetState().PersistentLoginClearsOwed.ContainsKey(platformKey))
-            {
-                return;
-            }
-
-            UpdateState(state =>
-            {
-                if (owed)
-                {
-                    state.PersistentLoginClearsOwed[platformKey] = new PersistentLoginClearOrder(DateTime.UtcNow);
-                }
-                else
-                {
-                    state.PersistentLoginClearsOwed.Remove(platformKey);
-                }
-            });
-        }
-    }
-
     public PersistentLoginClearOrder? GetPersistentLoginClearOrder(PrefillPlatform platform)
     {
         lock (_lock)
@@ -3609,11 +3585,27 @@ public class StateService : IStateService
         }
     }
 
-    public void SetPersistentLoginClearOrder(PrefillPlatform platform, PersistentLoginClearOrder order)
+    public void SetPersistentLoginClearOrder(PrefillPlatform platform, PersistentLoginClearOrder? order)
     {
         lock (_lock)
         {
-            UpdateState(state => state.PersistentLoginClearsOwed[platform.ToString()] = order);
+            string platformKey = platform.ToString();
+            if (order is null && !GetState().PersistentLoginClearsOwed.ContainsKey(platformKey))
+            {
+                return;
+            }
+
+            UpdateState(state =>
+            {
+                if (order is null)
+                {
+                    state.PersistentLoginClearsOwed.Remove(platformKey);
+                }
+                else
+                {
+                    state.PersistentLoginClearsOwed[platformKey] = order;
+                }
+            });
         }
     }
 

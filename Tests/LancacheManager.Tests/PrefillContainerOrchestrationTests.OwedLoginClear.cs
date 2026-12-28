@@ -19,12 +19,13 @@ namespace LancacheManager.Tests;
 
 public sealed partial class PrefillContainerOrchestrationTests
 {
-    private static bool IsOwedContainerSignedOutOrRemoved(
+    internal static bool IsOwedContainerSignedOutOrRemoved(
         RecordingContainerGateway gateway,
         string containerId,
         string volumeName,
         FakeReconnectDaemonClient client,
-        TestSteamDaemon daemon)
+        PrefillDaemonServiceBase daemon,
+        int logoutsBefore = 0)
     {
         if (!gateway.ContainsContainer(containerId))
         {
@@ -32,7 +33,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         }
 
         DaemonSession? session = daemon.GetActivePersistentSession();
-        return client.LogoutCount > 0 && session is { AuthState: not DaemonAuthState.Authenticated };
+        return client.LogoutCount > logoutsBefore && session is { AuthState: not DaemonAuthState.Authenticated };
     }
 
     private static (RecordingContainerGateway Gateway, string VolumeName, string InstallId) SeedOwnedRunningPersistentContainer(
@@ -67,8 +68,8 @@ public sealed partial class PrefillContainerOrchestrationTests
 
         protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
         {
-            if (targetMethod?.Name == nameof(IStateService.SetPersistentLoginClearOwed)
-                && !(bool)args![1]!
+            if (targetMethod?.Name == nameof(IStateService.SetPersistentLoginClearOrder)
+                && args![1] is null
                 && ThrowOnClear)
             {
                 throw new ServiceUnavailableException("state.json cannot be written");
@@ -279,7 +280,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         var sessions = new PrefillSessionService(database, NullLogger<PrefillSessionService>.Instance);
         string sessionId = await SeedActivePersistentRowAsync(sessions, DateTime.UtcNow.AddDays(30));
         (RecordingContainerGateway gateway, string volumeName, _) = SeedOwnedRunningPersistentContainer(state, sessionId);
-        state.SetPersistentLoginClearOwed(PrefillPlatform.Steam, true);
+        state.SetPersistentLoginClearOrder(PrefillPlatform.Steam, new PersistentLoginClearOrder(DateTime.UtcNow));
         string containerId = $"container-{sessionId}";
         var hangingClient = new FakeReconnectDaemonClient
         {
@@ -316,7 +317,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         var sessions = new PrefillSessionService(database, NullLogger<PrefillSessionService>.Instance);
         string sessionId = await SeedActivePersistentRowAsync(sessions, DateTime.UtcNow.AddDays(30));
         (RecordingContainerGateway gateway, string volumeName, _) = SeedOwnedRunningPersistentContainer(state, sessionId);
-        state.SetPersistentLoginClearOwed(PrefillPlatform.Steam, true);
+        state.SetPersistentLoginClearOrder(PrefillPlatform.Steam, new PersistentLoginClearOrder(DateTime.UtcNow));
         string containerId = $"container-{sessionId}";
         var unreachableClient = new FakeReconnectDaemonClient
         {
@@ -355,7 +356,7 @@ public sealed partial class PrefillContainerOrchestrationTests
             }
             return Task.CompletedTask;
         };
-        state.SetPersistentLoginClearOwed(PrefillPlatform.Steam, true);
+        state.SetPersistentLoginClearOrder(PrefillPlatform.Steam, new PersistentLoginClearOrder(DateTime.UtcNow));
         gateway.ListRefusal = Refused();
 
         IDaemonClient persistentClientProxy = DispatchProxy.Create<IDaemonClient, RunClient>();
@@ -433,7 +434,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         (DbContextOptions<AppDbContext> _, IDbContextFactory<AppDbContext> database) = NewDatabase();
         var sessions = new PrefillSessionService(database, NullLogger<PrefillSessionService>.Instance);
         var gateway = new RecordingContainerGateway(available: false) { HoldGetVersion = true };
-        state.SetPersistentLoginClearOwed(PrefillPlatform.Steam, true);
+        state.SetPersistentLoginClearOrder(PrefillPlatform.Steam, new PersistentLoginClearOrder(DateTime.UtcNow));
         using var daemon = new TestSteamDaemon(
             MakeDeps(database, sessions, config) with { StateService = state },
             gateway);
@@ -459,7 +460,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         string sessionId = await SeedActivePersistentRowAsync(sessions, DateTime.UtcNow.AddDays(30));
         (RecordingContainerGateway gateway, _, _) = SeedOwnedRunningPersistentContainer(state, sessionId);
         gateway.Reset();
-        state.SetPersistentLoginClearOwed(PrefillPlatform.Steam, true);
+        state.SetPersistentLoginClearOrder(PrefillPlatform.Steam, new PersistentLoginClearOrder(DateTime.UtcNow));
         gateway.HoldGetVersion = true;
 
         bool loggedOut = false;
@@ -509,7 +510,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         string sessionId = await SeedActivePersistentRowAsync(sessions, DateTime.UtcNow.AddDays(30));
         (RecordingContainerGateway gateway, _, _) = SeedOwnedRunningPersistentContainer(state.Service, sessionId);
         string containerId = $"container-{sessionId}";
-        state.Service.SetPersistentLoginClearOwed(PrefillPlatform.Steam, true);
+        state.Service.SetPersistentLoginClearOrder(PrefillPlatform.Steam, new PersistentLoginClearOrder(DateTime.UtcNow));
         state.ThrowOnClear = true;
 
         bool loggedOut = false;
@@ -550,7 +551,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         string scopedVolume = $"lancache-prefill-persistent-steam-{installId}";
         string targetVolume = sharedVolume ? SharedSteamLoginVolume : scopedVolume;
         state.SetPersistentPrefillVolume(PrefillPlatform.Steam, targetVolume);
-        state.SetPersistentLoginClearOwed(PrefillPlatform.Steam, true);
+        state.SetPersistentLoginClearOrder(PrefillPlatform.Steam, new PersistentLoginClearOrder(DateTime.UtcNow));
 
         (DbContextOptions<AppDbContext> _, IDbContextFactory<AppDbContext> database) = NewDatabase();
         var sessions = new PrefillSessionService(database, NullLogger<PrefillSessionService>.Instance);

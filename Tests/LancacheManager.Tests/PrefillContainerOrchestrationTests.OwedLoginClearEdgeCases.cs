@@ -26,7 +26,7 @@ public sealed partial class PrefillContainerOrchestrationTests
         var sessions = new PrefillSessionService(database, NullLogger<PrefillSessionService>.Instance);
         string sessionId = await SeedActivePersistentRowAsync(sessions, DateTime.UtcNow.AddDays(30));
         (RecordingContainerGateway gateway, _, _) = SeedOwnedRunningPersistentContainer(state.Service, sessionId);
-        state.Service.SetPersistentLoginClearOwed(PrefillPlatform.Steam, true);
+        state.Service.SetPersistentLoginClearOrder(PrefillPlatform.Steam, new PersistentLoginClearOrder(DateTime.UtcNow));
         state.ThrowOnClear = true;
 
         bool loggedOut = false;

@@ -29,7 +29,7 @@ public sealed class ScheduledPrefillOwedClearBusyTests
             await using Harness test = await Harness.CreateAsync("daily");
             StateService daemonState = StateTestMethods.CreateStateService(stateRoot);
             daemonState.SetScheduledPrefillConfig(ScheduledPrefillConfigFactory.CreateDefault());
-            daemonState.SetPersistentLoginClearOwed(PrefillPlatform.Steam, true);
+            daemonState.SetPersistentLoginClearOrder(PrefillPlatform.Steam, new PersistentLoginClearOrder(DateTime.UtcNow));
 
             string installId = daemonState.GetOrCreatePrefillInstallId();
             string volumeName = $"lancache-prefill-persistent-steam-{installId}";

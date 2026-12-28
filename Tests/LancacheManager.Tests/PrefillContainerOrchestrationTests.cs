@@ -5193,20 +5193,6 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
                 return _loginClearsOwed.ContainsKey((PrefillPlatform)args![0]!);
             }
 
-            if (targetMethod?.Name == nameof(IStateService.SetPersistentLoginClearOwed))
-            {
-                PrefillPlatform platform = (PrefillPlatform)args![0]!;
-                if ((bool)args[1]!)
-                {
-                    _loginClearsOwed[platform] = new PersistentLoginClearOrder(DateTime.UtcNow);
-                }
-                else
-                {
-                    _loginClearsOwed.Remove(platform);
-                }
-                return null;
-            }
-
             if (targetMethod?.Name == nameof(IStateService.GetPersistentLoginClearOrder))
             {
                 return _loginClearsOwed.TryGetValue((PrefillPlatform)args![0]!, out PersistentLoginClearOrder? order)
@@ -5216,7 +5202,15 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
 
             if (targetMethod?.Name == nameof(IStateService.SetPersistentLoginClearOrder))
             {
-                _loginClearsOwed[(PrefillPlatform)args![0]!] = (PersistentLoginClearOrder)args[1]!;
+                PrefillPlatform platform = (PrefillPlatform)args![0]!;
+                if (args[1] is PersistentLoginClearOrder order)
+                {
+                    _loginClearsOwed[platform] = order;
+                }
+                else
+                {
+                    _loginClearsOwed.Remove(platform);
+                }
                 return null;
             }
 
@@ -5325,20 +5319,6 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
                 return _loginClearsOwed.ContainsKey((PrefillPlatform)args![0]!);
             }
 
-            if (targetMethod?.Name == nameof(IStateService.SetPersistentLoginClearOwed))
-            {
-                PrefillPlatform platform = (PrefillPlatform)args![0]!;
-                if ((bool)args[1]!)
-                {
-                    _loginClearsOwed[platform] = new PersistentLoginClearOrder(DateTime.UtcNow);
-                }
-                else
-                {
-                    _loginClearsOwed.Remove(platform);
-                }
-                return null;
-            }
-
             if (targetMethod?.Name == nameof(IStateService.GetPersistentLoginClearOrder))
             {
                 return _loginClearsOwed.TryGetValue((PrefillPlatform)args![0]!, out PersistentLoginClearOrder? order)
@@ -5348,7 +5328,15 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
 
             if (targetMethod?.Name == nameof(IStateService.SetPersistentLoginClearOrder))
             {
-                _loginClearsOwed[(PrefillPlatform)args![0]!] = (PersistentLoginClearOrder)args[1]!;
+                PrefillPlatform platform = (PrefillPlatform)args![0]!;
+                if (args[1] is PersistentLoginClearOrder order)
+                {
+                    _loginClearsOwed[platform] = order;
+                }
+                else
+                {
+                    _loginClearsOwed.Remove(platform);
+                }
                 return null;
             }
 
