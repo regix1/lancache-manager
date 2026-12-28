@@ -78,7 +78,7 @@ test('deleting every account with authentication on reloads the page without a r
           ok: true,
           status: 200,
           headers: new Headers(),
-          json: async () => ({ message: 'Every account was deleted.' })
+          json: async () => ({ message: 'Every account was deleted.', failedLoginServices: [] })
         };
       const answer = await windowFetch(url, init);
       if (url.endsWith(LOGOUT_URL)) signOutStatuses.push(answer.status);

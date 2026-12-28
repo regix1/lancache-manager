@@ -97,7 +97,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
     return () => {
       if (released) return;
       released = true;
-      sessionHoldCountRef.current = Math.max(0, sessionHoldCountRef.current - 1);
+      sessionHoldCountRef.current -= 1;
     };
   }, []);
 

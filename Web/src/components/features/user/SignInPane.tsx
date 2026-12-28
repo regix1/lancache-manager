@@ -140,10 +140,10 @@ const SignInPane: React.FC = () => {
       const result = await ApiService.handleResponse<{
         message: string;
         stageKey?: string | null;
-        failedLoginServices?: string[] | null;
+        failedLoginServices: string[];
       }>(response);
       stageKey = result.stageKey;
-      failedLoginServices = result.failedLoginServices ?? [];
+      failedLoginServices = result.failedLoginServices;
     } catch (err: unknown) {
       const title = t('user.accounts.errors.wipe');
       setWipeError(failedWith(changeFailure(title, err)));
