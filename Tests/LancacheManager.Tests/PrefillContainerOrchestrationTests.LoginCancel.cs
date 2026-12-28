@@ -412,9 +412,9 @@ public sealed partial class PrefillContainerOrchestrationTests
             SessionEndedReasonKey((EventRecordingNotificationsProxy)(object)notifications));
     }
 
-    // An Xbox saved-login sign-in whose daemon socket drops, after which a new daemon instance answers (at once, or after
-    // a read that failed while it still restarted), ends as a failed sign-in with no cancel-login and frees the login
-    // lock; the session stays up.
+    // An Xbox saved-login sign-in whose daemon socket drops, after which a new daemon instance answers, ends without a
+    // cancel-login and frees the login lock while the session stays up: a read that fails while the daemon restarts
+    // leaves the sign-in failed, and a daemon already back at the first read gets one more saved-login sign-in.
     [Theory]
     [InlineData(true, false)]
     [InlineData(false, false)]
@@ -428,7 +428,9 @@ public sealed partial class PrefillContainerOrchestrationTests
         var clock = new CacheStatusClock(DateTimeOffset.UtcNow);
         var client = new ScriptedLoginDaemonClient { NeverAuthenticates = true, HoldStartLogin = dropBeforeTheWait };
         var thirdRead = ThirdXboxStatusReadAfterLogin(client, instance, () => dropped
-            ? (true, restarted || Interlocked.Increment(ref readsAfterDrop) > 1 ? XboxSignedOut(newInstance) : null)
+            ? (true, restarted && client.StartLoginCallCount > 1
+                ? IdleStatus(newInstance)
+                : restarted || Interlocked.Increment(ref readsAfterDrop) > 1 ? XboxSignedOut(newInstance) : null)
             : (false, null));
         var (daemon, _, session) = await StartXboxSigningInAsync(client, clock: clock);
         using var ownedDaemon = daemon;
@@ -437,13 +439,13 @@ public sealed partial class PrefillContainerOrchestrationTests
             await thirdRead.WaitAsync(TestTimeout);
         }
 
+        Task attempt = daemon.LastHeadlessSelfAuthAttempt!;
         dropped = true;
         await client.RaiseDisconnectedAsync();
         if (dropBeforeTheWait)
         {
             client.ReleaseStartLogin.SetResult();
         }
-        var attempt = daemon.LastHeadlessSelfAuthAttempt!;
         // Steps the clock through the pauses between status reads, well short of the 2-minute bound.
         await WaitUntilAsync(() =>
         {
@@ -453,7 +455,18 @@ public sealed partial class PrefillContainerOrchestrationTests
 
         Assert.True(attempt.IsCompleted, "The sign-in still waits after its daemon went away.");
         Assert.Equal(0, client.CancelLoginCallCount);
-        Assert.Equal(DaemonAuthState.NotAuthenticated, session.AuthState);
+        if (restarted)
+        {
+            await WaitUntilAsync(() => !ReferenceEquals(daemon.LastHeadlessSelfAuthAttempt, attempt));
+            await daemon.LastHeadlessSelfAuthAttempt!.WaitAsync(TestTimeout);
+            Assert.Equal(0, client.CancelLoginCallCount);
+            Assert.Equal(2, client.StartLoginCallCount);
+            Assert.Equal(DaemonAuthState.Authenticated, session.AuthState);
+        }
+        else
+        {
+            Assert.Equal(DaemonAuthState.NotAuthenticated, session.AuthState);
+        }
         Assert.True(session.LoginSettled);
         Assert.Equal(1, session.LoginLock.CurrentCount);
         Assert.Equal(DaemonSessionStatus.Active, session.Status);
