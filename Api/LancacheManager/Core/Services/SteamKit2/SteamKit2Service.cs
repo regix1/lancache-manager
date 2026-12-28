@@ -21,7 +21,7 @@ namespace LancacheManager.Core.Services.SteamKit2;
 /// SteamKit2 service for real-time Steam depot mapping using PICS.
 /// Extends ConfigurableScheduledService for runtime-adjustable periodic PICS crawls.
 /// </summary>
-public partial class SteamKit2Service : ConfigurableScheduledService, IDisposable
+public partial class SteamKit2Service : ConfigurableScheduledService, IDisposable, ISessionLoginCanceler
 {
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly SteamService _steamService;
@@ -183,7 +183,7 @@ public partial class SteamKit2Service : ConfigurableScheduledService, IDisposabl
     public IntegrationAccess GetIntegrationAccess(IntegrationCaller caller)
     {
         IntegrationAccess access = _steamAuthRepository.GetIntegrationAccess(caller);
-        // The store forgets the sign-in of a deleted account at once, but Steam's answer to it is still waited for.
+        // True while a sign-in still runs after its pending record left the store (for example, while Steam answers a canceled request).
         return _loginReporter is null ? access : access.WhileLoginRuns();
     }
 
@@ -230,6 +230,7 @@ public partial class SteamKit2Service : ConfigurableScheduledService, IDisposabl
         // The status is read from the store, so an account delete leaves nothing to clear here.
         _steamAuthRepository.ActiveLoginRemovalEnded += () =>
             PushOrder.Send(() => _notifications.NotifyAdminAsync(SignalREvents.SteamAuthStatusChanged));
+        _steamAuthRepository.PendingLoginDropped += CancelDroppedLogin;
 
         // Use range 16384-65535 to avoid collision with steam-prefill-daemon (0-16383)
         _steamLoginId = (uint)new Random().Next(16384, 65536);

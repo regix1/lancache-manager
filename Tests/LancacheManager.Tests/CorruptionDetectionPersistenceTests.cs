@@ -1531,6 +1531,68 @@ public sealed class CorruptionDetectionPersistenceTests
         return scanId;
     }
 
+    [LinuxFact]
+    public async Task RepeatedMissScanWithUnreadLogsWarnsOnceWithBothDatasourcesAsync()
+    {
+        // PersistCompletedScanAsync uses ExecuteUpdateAsync, which EF Core's in-memory provider rejects.
+        await using TestDatabase database = await TestDatabase.CreateAsync();
+        await using var fixture = new CorruptionRemovalContractTests.RemovalRun(
+            CorruptionDetectionMethod.RepeatedMiss,
+            transport: false,
+            datasourceCount: 2,
+            databaseContexts: database.Factory);
+        var pathResolver = (LancacheManager.Core.Interfaces.IPathResolver)typeof(CorruptionDetectionService)
+            .GetField("_pathResolver", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .GetValue(fixture.Detection)!;
+        string binary = pathResolver.GetRustCorruptionManagerPath();
+        Directory.CreateDirectory(Path.GetDirectoryName(binary)!);
+        ExecutableFile.Write(
+            binary,
+            """
+            #!/bin/bash
+            started=""
+            while [ $# -gt 0 ]; do
+              if [ "$1" = "--scan-started-utc" ]; then
+                started="$2"
+                shift 2
+              else
+                shift
+              fi
+            done
+            echo "WARNING: repeated-MISS scan coverage gaps: malformed_lines=0 unsupported_ranges=0 unreadable_log_files=1 qualified_without_safe_file=0" >&2
+            printf '{"contract_version":4,"canceled":false,"detection_method":"repeated_miss","settings":{"threshold":3,"lookback_days":30},"scan_started_utc":"%s","service_counts":{},"detection_counts":{"repeated_miss":0},"total":0,"candidates":[]}\n' "$started"
+            """);
+
+        Guid? operationId = await fixture.Detection.StartDetectionAsync(
+            threshold: 3,
+            lookbackDays: LookbackDays,
+            detectionMethod: CorruptionDetectionMethod.RepeatedMiss);
+        Assert.NotNull(operationId);
+
+        DateTime deadline = DateTime.UtcNow.AddSeconds(20);
+        OperationRun? row = null;
+        while (DateTime.UtcNow < deadline)
+        {
+            row = fixture.Tracker.GetRuns().Runs
+                .FirstOrDefault(item => item.OperationId == operationId.Value);
+            if (row is not null && !string.Equals(row.Status, "running", StringComparison.Ordinal))
+            {
+                break;
+            }
+            await Task.Delay(50);
+        }
+
+        Assert.NotNull(row);
+        string errorDetail = row.FailureReason?.Context.GetValueOrDefault("errorDetail")?.ToString() ?? string.Empty;
+        Assert.True(
+            string.Equals(row.Status, "completed", StringComparison.Ordinal),
+            $"status={row.Status} message={row.Message} detail={errorDetail}");
+        RunWarning warning = Assert.Single(
+            row.Warnings,
+            item => item.StageKey == "common.notifications.warnings.corruptionLogsUnread");
+        Assert.Equal("default, secondary", warning.Context["datasources"]?.ToString());
+    }
+
     internal static CorruptionDetectionService NewService(TestDbContextFactory factory) =>
         new(
             NullLogger<CorruptionDetectionService>.Instance,

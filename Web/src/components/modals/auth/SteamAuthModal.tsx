@@ -138,6 +138,7 @@ export const SteamAuthModal: React.FC<SteamAuthModalProps> = ({
     // manager's own flow: both are this dismiss ending the sign-in, so neither is gated on the mode.
     if (waitingForMobileConfirmation) {
       cancelAuthModalLogin({
+        setIsSubmitting,
         cancelPendingRequest,
         resetAuthForm: actions.resetAuthForm,
         onCancelLogin,
@@ -152,9 +153,8 @@ export const SteamAuthModal: React.FC<SteamAuthModalProps> = ({
   };
 
   const handleExplicitCancel = () => {
-    // The canceled submit may still wait for a status read; the next sign-in does not wait for it.
-    setIsSubmitting(false);
     cancelAuthModalLogin({
+      setIsSubmitting,
       cancelPendingRequest,
       resetAuthForm: actions.resetAuthForm,
       onCancelLogin: actions.cancelLogin ?? onCancelLogin,

@@ -3542,7 +3542,6 @@ public sealed partial class CacheScanDetectionPhaseTests
     [Theory]
     [InlineData("none", true)]
     [InlineData("both", true)]
-    [InlineData("monolithic", false)]
     public async Task AClearWithoutAKeyRecipeOrOfAnEmptyRootEvictsTheDownloadsThatEndedBeforeIt(
         string layout,
         bool cacheFiles)
@@ -3572,6 +3571,154 @@ public sealed partial class CacheScanDetectionPhaseTests
         var evicted = await verify.Downloads.ToDictionaryAsync(row => row.ClientIp, row => row.IsEvicted);
         Assert.True(evicted["before"]);
         Assert.False(evicted["after"]);
+    }
+
+    [Fact]
+    public async Task AClearOfOnlyAnEmptyRootKeepsItsDownloadsAndPrefillMarksAndWarnsAsync()
+    {
+        await using RepairRun run = await RepairRun.CreateAsync(("alpha", ["access.log"], false));
+        await using (var seed = new AppDbContext(run.Database.Options))
+        {
+            seed.Downloads.AddRange(
+                ClearedDownload("before", "Alpha", DateTime.UtcNow.AddHours(-1), steamAppId: 10),
+                ClearedDownload("after", "Alpha", DateTime.UtcNow.AddHours(1), steamAppId: 11));
+            AddPrefillRows(seed);
+            await seed.SaveChangesAsync();
+        }
+
+        Guid clearId = Assert.IsType<Guid>(await run.Clearing.StartCacheClearAsync());
+
+        OperationInfo terminal = await WaitForTerminalAsync(run.Tracker, clearId);
+        Assert.True(terminal.Status == OperationStatus.Completed, terminal.Message);
+        Assert.Equal(OperationStatus.Completed, (await run.WaitForCompletedRepairAsync(clearId)).Outcome);
+        Assert.Empty(run.Rust.ClearedPaths);
+        await using var verify = new AppDbContext(run.Database.Options);
+        Dictionary<string, bool> evicted = await verify.Downloads.ToDictionaryAsync(row => row.ClientIp, row => row.IsEvicted);
+        Assert.False(evicted["before"]);
+        Assert.False(evicted["after"]);
+        Assert.Single(await verify.PrefillCachedDepots.ToListAsync());
+        Assert.Single(await verify.PrefillCachedApps.ToListAsync());
+        Assert.Equal(0, run.Notifications.Count(SignalREvents.PrefillCacheChanged));
+        OperationRun row = Assert.Single(run.Tracker.GetRuns().Runs, item => item.OperationId == clearId);
+        RunWarning warning = Assert.Single(row.Warnings);
+        Assert.Equal("common.notifications.warnings.cacheFoldersNothingToClear", warning.StageKey);
+        Assert.Equal("alpha", warning.Context["datasources"]?.ToString());
+        SignalRNotifications.CacheClearComplete complete = Assert.IsType<SignalRNotifications.CacheClearComplete>(
+            await run.Notifications.WaitForAsync(
+                SignalREvents.CacheClearingComplete,
+                sent => sent is SignalRNotifications.CacheClearComplete item && item.OperationId == clearId));
+        Assert.Equal("signalr.cacheClear.cleared", complete.StageKey);
+        Assert.Equal(0, complete.DatasourcesCleared);
+        Assert.Equal(0, Convert.ToInt32(complete.Context!["count"]));
+        Assert.Equal(string.Empty, complete.Context["datasources"]?.ToString());
+    }
+
+    [Fact]
+    public async Task AClearOfAnEmptyAndAPopulatedRootEvictsOnlyThePopulatedOneAndExcludesTheEmptyOneFromSuccessTextAsync()
+    {
+        await using RepairRun run = await RepairRun.CreateAsync(
+            ("alpha", ["access.log"], false),
+            ("beta", ["access.log"], true));
+        await using (var seed = new AppDbContext(run.Database.Options))
+        {
+            seed.Downloads.AddRange(
+                ClearedDownload("alpha-before", "Alpha", DateTime.UtcNow.AddHours(-1), steamAppId: 10),
+                ClearedDownload("beta-before", "Beta", DateTime.UtcNow.AddHours(-1), steamAppId: 20));
+            await seed.SaveChangesAsync();
+        }
+
+        Guid clearId = Assert.IsType<Guid>(await run.Clearing.StartCacheClearAsync());
+
+        OperationInfo terminal = await WaitForTerminalAsync(run.Tracker, clearId);
+        Assert.True(terminal.Status == OperationStatus.Completed, terminal.Message);
+        Assert.Equal(OperationStatus.Completed, (await run.WaitForCompletedRepairAsync(clearId)).Outcome);
+        Assert.Equal([run.Datasources.GetDatasource("beta")!.CachePath], run.Rust.ClearedPaths);
+        await using var verify = new AppDbContext(run.Database.Options);
+        Dictionary<string, bool> evicted = await verify.Downloads.ToDictionaryAsync(row => row.ClientIp, row => row.IsEvicted);
+        Assert.False(evicted["alpha-before"]);
+        Assert.True(evicted["beta-before"]);
+        OperationRun row = Assert.Single(run.Tracker.GetRuns().Runs, item => item.OperationId == clearId);
+        RunWarning warning = Assert.Single(row.Warnings);
+        Assert.Equal("common.notifications.warnings.cacheFoldersNothingToClear", warning.StageKey);
+        Assert.Equal("alpha", warning.Context["datasources"]?.ToString());
+        SignalRNotifications.CacheClearComplete complete = Assert.IsType<SignalRNotifications.CacheClearComplete>(
+            await run.Notifications.WaitForAsync(
+                SignalREvents.CacheClearingComplete,
+                sent => sent is SignalRNotifications.CacheClearComplete item && item.OperationId == clearId));
+        Assert.Equal("signalr.cacheClear.cleared", complete.StageKey);
+        Assert.Equal(1, complete.DatasourcesCleared);
+        Assert.Equal(1, Convert.ToInt32(complete.Context!["count"]));
+        Assert.Equal("beta", complete.Context["datasources"]?.ToString());
+        Assert.DoesNotContain("alpha", complete.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task AClearCanceledBeforeAnEmptyRootStillWarnsAboutItAsync()
+    {
+        await using RepairRun run = await RepairRun.CreateAsync(
+            ("alpha", ["access.log"], true),
+            ("beta", ["access.log"], true),
+            ("gamma", ["access.log"], false));
+        string alpha = run.Datasources.GetDatasource("alpha")!.CachePath;
+        run.Rust.OnClear = (path, operationId) =>
+        {
+            if (path == alpha)
+            {
+                run.Tracker.CancelOperation(operationId);
+            }
+            return Task.CompletedTask;
+        };
+
+        Guid clearId = Assert.IsType<Guid>(await run.Clearing.StartCacheClearAsync());
+
+        OperationInfo terminal = await WaitForTerminalAsync(run.Tracker, clearId);
+        Assert.Equal(OperationStatus.Canceled, terminal.Status);
+        Assert.Equal([alpha], run.Rust.ClearedPaths);
+        OperationRun row = Assert.Single(run.Tracker.GetRuns().Runs, item => item.OperationId == clearId);
+        RunWarning warning = Assert.Single(row.Warnings);
+        Assert.Equal("common.notifications.warnings.cacheFoldersNothingToClear", warning.StageKey);
+        Assert.Equal("gamma", warning.Context["datasources"]?.ToString());
+    }
+
+    [Fact]
+    public async Task AClearOfAnEmptyAndAFailingRootEndsFailedAndWarnsAboutTheEmptyOneAsync()
+    {
+        await using RepairRun run = await RepairRun.CreateAsync(
+            ("alpha", ["access.log"], false),
+            ("beta", [], true));
+        string beta = run.Datasources.GetDatasource("beta")!.CachePath;
+        run.Rust.Clears[beta] = (
+            JsonSerializer.Serialize(new
+            {
+                isProcessing = false,
+                percentComplete = 0.0,
+                status = "failed",
+                stageKey = "signalr.cacheClear.error.fatal",
+                context = new { errorDetail = "failed to enumerate cache root: Input/output error (os error 5)" },
+                directoriesProcessed = 0,
+                totalDirectories = 1,
+                bytesDeleted = 0,
+                filesDeleted = 0,
+                activeDirectories = Array.Empty<string>(),
+                activeCount = 0,
+                timestamp = "2026-10-02T00:00:00Z",
+                undeletedFiles = 0
+            }),
+            1,
+            "Error: failed to enumerate cache root: Input/output error (os error 5)");
+
+        Guid clearId = Assert.IsType<Guid>(await run.Clearing.StartCacheClearAsync());
+
+        OperationInfo terminal = await WaitForTerminalAsync(run.Tracker, clearId);
+        Assert.Equal(OperationStatus.Failed, terminal.Status);
+        Assert.Equal("signalr.cacheClear.error.fatal", terminal.Message);
+        OperationRun row = Assert.Single(run.Tracker.GetRuns().Runs, item => item.OperationId == clearId);
+        RunWarning warning = Assert.Single(row.Warnings);
+        Assert.Equal("common.notifications.warnings.cacheFoldersNothingToClear", warning.StageKey);
+        Assert.Equal("alpha", warning.Context["datasources"]?.ToString());
+        OperationRepair repair = await run.WaitForCompletedRepairAsync(clearId);
+        Assert.Equal(OperationStatus.Failed, repair.Outcome);
+        Assert.False(repair.RunCompleted);
     }
 
     [Fact]

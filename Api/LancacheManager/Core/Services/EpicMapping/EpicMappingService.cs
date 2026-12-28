@@ -14,7 +14,7 @@ namespace LancacheManager.Core.Services.EpicMapping;
 /// Unified Epic Games mapping service for game discovery and download resolution.
 /// Extends ConfigurableScheduledService for runtime-adjustable periodic catalog refresh.
 /// </summary>
-public partial class EpicMappingService : ConfigurableScheduledService, IDisposable
+public partial class EpicMappingService : ConfigurableScheduledService, IDisposable, ISessionLoginCanceler
 {
     private readonly EpicApiDirectClient _epicApiClient;
     private readonly EpicAuthStorageService _authStorage;
@@ -83,6 +83,7 @@ public partial class EpicMappingService : ConfigurableScheduledService, IDisposa
         _authStorage.ActiveLoginRemoved += ClearSession;
         _authStorage.ActiveLoginRemovalEnded += () =>
             PushOrder.Send(() => _notifications.NotifyAdminAsync(SignalREvents.EpicAuthStatusChanged));
+        _authStorage.PendingLoginDropped += CancelDroppedLogin;
 
         // Apply user-saved interval and run-on-startup overrides before the loop starts.
         LoadStateOverrides(stateService, ScheduleServiceKey);

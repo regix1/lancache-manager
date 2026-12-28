@@ -88,6 +88,19 @@ public sealed class NginxWriterProofTests : IDisposable
         Assert.Contains(reason, error, StringComparison.Ordinal);
     }
 
+    [LinuxFact]
+    public void IsOpenRefused_TreatsLinkLoopAsRefusedAndMissingPathsAsGone()
+    {
+        string loop = Path.Combine(_root, "loop.log");
+        File.CreateSymbolicLink(loop, loop);
+        string missingFile = Path.Combine(_root, "missing.log");
+        string missingFolderFile = Path.Combine(_root, "missing-folder", "access.log");
+
+        Assert.True(NginxWriterProbe.IsOpenRefused(loop));
+        Assert.False(NginxWriterProbe.IsOpenRefused(missingFile));
+        Assert.False(NginxWriterProbe.IsOpenRefused(missingFolderFile));
+    }
+
     [Fact]
     public async Task MixedCheck_InvalidHeldProofFailsValidationAndReleasesOnDisposeAsync()
     {

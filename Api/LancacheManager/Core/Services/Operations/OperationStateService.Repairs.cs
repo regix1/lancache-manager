@@ -267,7 +267,6 @@ public partial class OperationStateService
         // A step on a datasource with no start position yet has none to lower. Saved now, because the first-start
         // seed can store one before the repair runs. The answer holds for every later try of the step: the seeded
         // position is the line the install starts at, and a reset would import every line before it.
-        // An eviction removal's redo also marks its finished sources, which keep their answer.
         bool startUnset = _stateService.IsLogStartUnset(datasource);
         // A later try of such a step can find the position the seed stored since. The rewrite can take out lines it
         // counts, and a stop before the lowered position is saved would skip as many new ones. So the seed counts the
@@ -281,7 +280,7 @@ public partial class OperationStateService
         }
         return SaveRepairSourceAsync(operationId, datasource, source =>
         {
-            if (startUnset && !source.LogPositionsKept)
+            if (startUnset)
             {
                 source.ResetLogPositions = false;
             }
@@ -2494,8 +2493,11 @@ public partial class OperationStateService
                 case OperationType.CacheClearing:
                     await services.GetRequiredService<CacheClearingService>()
                         .ResumeRepairAsync(applied, cancellationToken);
-                    await services.GetRequiredService<CacheReconciliationService>()
-                        .EvictClearedSourcesAsync(applied, skipsCacheScan, cancellationToken);
+                    if (repair.Sources.Any(source => source.NativeLaunchAuthorized))
+                    {
+                        await services.GetRequiredService<CacheReconciliationService>()
+                            .EvictClearedSourcesAsync(applied, skipsCacheScan, cancellationToken);
+                    }
                     break;
                 case OperationType.LogProcessing:
                     await services.GetRequiredService<RustLogProcessorService>()
@@ -2644,9 +2646,9 @@ public partial class OperationStateService
         IServiceProvider services,
         CancellationToken cancellationToken)
     {
-        // A log step that started and did not keep its positions is redone by the family resume, so
-        // its datasource imports from the start again. Only such a source takes the lock, so a clean
-        // repair never pauses the import.
+        // A log step that started and did not keep its positions imports from the start again: other
+        // removals redo it, and an eviction removal skips the redo once another source kept its
+        // positions. Only such a source takes the lock, so a clean repair never pauses the import.
         if (launchedSources.Any(source => source.ResetLogPositions && LogStepUnfinished(source)))
         {
             await using (await LockLogFilesAsync(repair.Id, repair.Type, LogFileLockKind.Rows, cancellationToken))

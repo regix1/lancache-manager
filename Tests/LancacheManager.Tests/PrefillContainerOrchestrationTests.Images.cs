@@ -447,6 +447,145 @@ public sealed partial class PrefillContainerOrchestrationTests
             SessionEndedReasonKey((EventRecordingNotificationsProxy)(object)notifications));
     }
 
+    [Theory]
+    [InlineData(PersistenceMode.KillOnRestart)]
+    [InlineData(PersistenceMode.KeepAcrossRestart)]
+    [InlineData(PersistenceMode.FullPersistence)]
+    public async Task ImageUpdate_KeptLoginStopWaitsSevenSecondsInEveryModeAsync(PersistenceMode mode)
+    {
+        (_, IDbContextFactory<AppDbContext> database) = NewDatabase();
+        var sessions = new PrefillSessionService(database, NullLogger<PrefillSessionService>.Instance);
+        string daemonInstanceId = Guid.NewGuid().ToString();
+        DaemonStatus status = IdleStatus(daemonInstanceId);
+        var client = new FakeReconnectDaemonClient { StatusHandler = _ => Task.FromResult<DaemonStatus?>(status) };
+        var gateway = new RecordingContainerGateway { ResolvedImageId = "sha256:image-b" };
+        using var daemon = new TestSteamDaemon(
+            MakeDeps(database, sessions, Config(mode, true)),
+            gateway,
+            () => client);
+        DaemonSession session = InjectedPersistentSession(daemon, client);
+        session.ContainerId = "container-a";
+        session.ContainerName = SteamPersistentContainerName;
+        session.ConfiguredImage = "ghcr.io/regix1/steam-prefill-daemon:latest";
+        session.ImageId = "sha256:image-a";
+        session.Capabilities = status;
+        session.LoginSettled = true;
+        session.AuthState = DaemonAuthState.Authenticated;
+        gateway.AddContainer(new FakeContainer
+        {
+            Id = session.ContainerId,
+            Name = session.ContainerName,
+            Running = true,
+            ImageId = session.ImageId
+        });
+
+        await daemon.ReconcilePersistentImageAsync(CancellationToken.None);
+
+        (string id, ContainerStopParameters stopParams) = Assert.Single(gateway.Stops);
+        Assert.Equal("container-a", id);
+        Assert.Equal(7u, stopParams.WaitBeforeKillSeconds);
+        int stopIndex = gateway.Calls.IndexOf("Stop:container-a");
+        int killIndex = gateway.Calls.IndexOf("Kill:container-a");
+        int removeIndex = gateway.Calls.IndexOf("Remove:container-a");
+        Assert.True(stopIndex >= 0 && killIndex > stopIndex && removeIndex > killIndex);
+    }
+
+    [Theory]
+    [InlineData(PrefillPlatform.Riot, "ghcr.io/regix1/riot-prefill-daemon:latest", "riot-prefill-persistent")]
+    [InlineData(PrefillPlatform.BattleNet, "ghcr.io/regix1/battlenet-prefill-daemon:latest", "battlenet-prefill-persistent")]
+    public async Task ImageUpdate_ServiceWithoutLoginDoesNotWait_KeptLoginAsync(
+        PrefillPlatform platform, string configuredImage, string containerName)
+    {
+        (_, IDbContextFactory<AppDbContext> database) = NewDatabase();
+        var sessions = new PrefillSessionService(database, NullLogger<PrefillSessionService>.Instance);
+        string daemonInstanceId = Guid.NewGuid().ToString();
+        DaemonStatus status = IdleStatus(daemonInstanceId);
+        var client = new FakeReconnectDaemonClient { StatusHandler = _ => Task.FromResult<DaemonStatus?>(status) };
+        var gateway = new RecordingContainerGateway { ResolvedImageId = "sha256:image-b" };
+        using PrefillDaemonServiceBase daemon = BuildDaemon(
+            platform,
+            MakeDeps(database, sessions, Config(PersistenceMode.FullPersistence, true)),
+            gateway);
+        DateTime createdAt = DateTime.UtcNow;
+        var session = new DaemonSession
+        {
+            Id = Guid.NewGuid().ToString("N")[..16],
+            UserId = ScheduledPrefillConstants.DeriveSystemUserId(),
+            Status = DaemonSessionStatus.Active,
+            IsPersistent = true,
+            AuthState = DaemonAuthState.Authenticated,
+            CreatedAt = createdAt,
+            LastLoginAt = createdAt,
+            ExpiresAt = createdAt.AddDays(30),
+            Client = client,
+            ContainerId = "container-a",
+            ContainerName = containerName,
+            ConfiguredImage = configuredImage,
+            ImageId = "sha256:image-a",
+            Capabilities = status,
+            LoginSettled = true
+        };
+        SessionsOf(daemon)[session.Id] = session;
+        gateway.AddContainer(new FakeContainer
+        {
+            Id = session.ContainerId,
+            Name = session.ContainerName,
+            Running = true,
+            ImageId = session.ImageId
+        });
+
+        await daemon.ReconcilePersistentImageAsync(CancellationToken.None);
+
+        Assert.DoesNotContain(gateway.Stops, stop => stop.Parameters.WaitBeforeKillSeconds == 7u);
+        Assert.Contains(gateway.Removals, removal => removal.Id == "container-a");
+    }
+
+    [Fact]
+    public async Task ImageUpdate_CanceledUpdateDoesNotWait_KeptLoginAsync()
+    {
+        (_, IDbContextFactory<AppDbContext> database) = NewDatabase();
+        var sessions = new PrefillSessionService(database, NullLogger<PrefillSessionService>.Instance);
+        string daemonInstanceId = Guid.NewGuid().ToString();
+        DaemonStatus status = IdleStatus(daemonInstanceId);
+        var client = new FakeReconnectDaemonClient { StatusHandler = _ => Task.FromResult<DaemonStatus?>(status) };
+        var gateway = new RecordingContainerGateway { ResolvedImageId = "sha256:image-b" };
+        using var daemon = new TestSteamDaemon(
+            MakeDeps(database, sessions, Config(PersistenceMode.FullPersistence, true)),
+            gateway,
+            () => client);
+        DaemonSession session = InjectedPersistentSession(daemon, client);
+        session.ContainerId = "container-a";
+        session.ContainerName = SteamPersistentContainerName;
+        session.ConfiguredImage = "ghcr.io/regix1/steam-prefill-daemon:latest";
+        session.ImageId = "sha256:image-a";
+        session.Capabilities = status;
+        session.LoginSettled = true;
+        session.AuthState = DaemonAuthState.Authenticated;
+        await sessions.CreateSessionAsync(
+            session.Id, session.UserId, session.ContainerId, session.ContainerName, session.ExpiresAt,
+            session.LastLoginAt, PrefillPlatform.Steam.ToString());
+        gateway.AddContainer(new FakeContainer
+        {
+            Id = session.ContainerId,
+            Name = session.ContainerName,
+            Running = true,
+            ImageId = session.ImageId
+        });
+        // Keep the container running during the first uncanceled pass so the pending change stays open for Stop.
+        gateway.HoldStopContainer = true;
+        gateway.FailNextKillContainer(RecordingContainerGateway.NoAnswer());
+        gateway.HoldRemoveContainer = true;
+        Assert.NotNull(await Record.ExceptionAsync(() => daemon.ReconcilePersistentImageAsync(CancellationToken.None)));
+        gateway.HoldStopContainer = false;
+        gateway.HoldRemoveContainer = false;
+        gateway.Stops.Clear();
+
+        await daemon.StopPersistentSessionAsync(session.Id, "admin");
+
+        Assert.DoesNotContain(gateway.Stops, stop => stop.Parameters.WaitBeforeKillSeconds == 7u);
+        Assert.False(gateway.ContainsContainer("container-a"));
+    }
+
     // A container that carries the ceiling is never replaced for it, whatever the daemon advertises: a pinned
     // older image reports 0 requests and a session whose status was never read has no capabilities.
     [Theory]

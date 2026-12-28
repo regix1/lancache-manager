@@ -1415,6 +1415,35 @@ public sealed class ClientHostnameServiceTests
     }
 
     [Fact]
+    public async Task APublicDnsServerIsRefusedWithAKeyAndLeavesTheStoredAddressAsync()
+    {
+        using IntegrationFixture fixture = new();
+        ClientHostnameService service = CreateStoredService(fixture.State);
+        Assert.True(service.SetSettings(new ClientHostnameSettings { Resolver = "172.16.1.222" }));
+
+        DbContextOptions<AppDbContext> options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseInMemoryDatabase($"client-hostnames-{Guid.NewGuid():N}")
+            .Options;
+        await using AppDbContext context = new(options);
+        ClientHostnamesController controller = SignedInAs(SessionType.Admin, new ClientHostnamesController(
+            context,
+            service,
+            CreateDefaultProxy<ISignalRNotificationService>(),
+            fixture.State));
+
+        ActionResult<ClientHostnameSettings> result =
+            await controller.SetSettingsAsync(new ClientHostnameSettings { Resolver = "8.8.8.8" });
+
+        BadRequestObjectResult badRequest = Assert.IsType<BadRequestObjectResult>(result.Result);
+        ErrorResponse body = Assert.IsType<ErrorResponse>(badRequest.Value);
+        Assert.Equal("management.sections.clients.hostnames.resolverNotPrivate", body.StageKey);
+        Assert.Equal(
+            "resolver must be a private or loopback IPv4 address, or empty to discover one.",
+            body.Error);
+        Assert.Equal("172.16.1.222", service.GetSettings().Resolver);
+    }
+
+    [Fact]
     public async Task ClearingTheNamedAddressHandsTheChoiceBackToDiscoveryAsync()
     {
         var service = CreateService(

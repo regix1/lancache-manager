@@ -196,11 +196,12 @@ public sealed class FirstStartSeedRepairTests : IDisposable
     }
 
     /// <summary>
-    /// An eviction removal began on two datasources before the count and stopped after it saved the first as finished.
-    /// Its redo purges the first one again when more of its downloads were evicted since.
+    /// An eviction removal began on two datasources with saved positions and stopped after it saved the first as
+    /// finished. Because that mark is written only after the database commit, its redo starts no log run, keeps the
+    /// finished datasource's position, and resets the unfinished one's.
     /// </summary>
     [Fact]
-    public async Task AnEvictionRemovalsRedoPurgesAFinishedDatasourceAgainAndCompletesAsync()
+    public async Task AnEvictionRemovalsRedoSkipsLogsWhenOneDatasourceIsKeptAndResetsTheOtherAsync()
     {
         await using CacheScanDetectionPhaseTests.RepairRun run = await CacheScanDetectionPhaseTests.RepairRun.CreateAsync(
             ("alpha", ["access.log"], false), ("beta", ["access.log"], false));
@@ -234,13 +235,13 @@ public sealed class FirstStartSeedRepairTests : IDisposable
         {
             await run.Repairs.StartWorkAsync(removal.Id, datasource, CancellationToken.None);
         }
-        await run.Repairs.MarkLogRewriteStartedAsync(removal.Id, "alpha");
-        await run.Repairs.MarkLogRewriteStartedAsync(removal.Id, "beta");
-        await run.Repairs.MarkLogPositionsKeptAsync(removal.Id, "alpha");
         foreach (string name in new[] { "alpha", "beta" })
         {
             run.State.SetLogSourcePositions(name, new Dictionary<string, long> { ["access.log"] = 10 });
         }
+        await run.Repairs.MarkLogRewriteStartedAsync(removal.Id, "alpha");
+        await run.Repairs.MarkLogRewriteStartedAsync(removal.Id, "beta");
+        await run.Repairs.MarkLogPositionsKeptAsync(removal.Id, "alpha");
         await CacheScanDetectionPhaseTests.SeedEvictedDownloadAsync(run.Database, "alpha", "/alpha-evicted-later");
 
         await run.Repairs.FinishRepairAsync(removal.Id, success: false, canceled: true, error: null);
@@ -248,9 +249,8 @@ public sealed class FirstStartSeedRepairTests : IDisposable
             { Phase: OperationRepairPhase.Completed } or { RetryAtUtc: not null });
 
         Assert.Equal(OperationRepairPhase.Completed, run.ReadRepair(removal.Id).Phase);
-        // A bulk removal purges each datasource's logs of every evicted download's address.
-        Assert.Equal(["alpha", "beta"], run.Rust.Runs.Select(purge => Path.GetFileName(purge.Logs)));
-        // Moved by the purge's one removed line, not set back to the beginning.
-        Assert.Equal(9, run.State.GetLogSourcePositions("alpha")["access.log"]);
+        Assert.Empty(run.Rust.Runs);
+        Assert.Equal(10, run.State.GetLogSourcePositions("alpha")["access.log"]);
+        Assert.Equal(0, run.State.GetLogSourcePositions("beta")["access.log"]);
     }
 }

@@ -736,6 +736,13 @@ public class CorruptionDetectionService
                 scanMode,
                 scanStartedUtc,
                 scanSummary);
+            if (repeatedMissStderrObserver?.HasUnreadLogs == true)
+            {
+                await _operationStateService.AddRunWarningDatasourceAsync(
+                    operationId,
+                    "common.notifications.warnings.corruptionLogsUnread",
+                    datasourceName);
+            }
             return new DatasourceCorruptionReport(
                 datasourceName,
                 report,

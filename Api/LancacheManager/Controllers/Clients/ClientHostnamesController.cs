@@ -194,8 +194,11 @@ public class ClientHostnamesController : ControllerBase
     {
         if (!_hostnameService.SetSettings(request))
         {
-            return BadRequest(ApiResponse.Invalid(
-                "resolver must be a private or loopback IPv4 address, or empty to discover one."));
+            return BadRequest(new ErrorResponse
+            {
+                Error = "resolver must be a private or loopback IPv4 address, or empty to discover one.",
+                StageKey = "management.sections.clients.hostnames.resolverNotPrivate"
+            });
         }
 
         // Changing which server is asked changes the names on every row, exactly as the toggle

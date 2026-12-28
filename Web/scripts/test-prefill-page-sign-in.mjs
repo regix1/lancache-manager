@@ -37,6 +37,7 @@ const answerStarts = (flow, replies) => {
 const cancelInDialog = (page) => {
   const { actions } = page.render();
   cancelAuthModalLogin({
+    setIsSubmitting: () => undefined,
     cancelPendingRequest: actions.cancelPendingRequest,
     resetAuthForm: actions.resetAuthForm,
     onClose: () => undefined

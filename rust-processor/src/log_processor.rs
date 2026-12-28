@@ -1115,6 +1115,15 @@ impl Processor {
                             self.lines_parsed.fetch_add(mark.records, Ordering::Relaxed);
                         }
                         mark.may_hold_unread |= !is_refused;
+                        // Store the link identity while the link refuses so later passes resume
+                        // past it without line skipping; once it answers, byte matching re-pairs it.
+                        if let Some(identity) = listed
+                            .identity
+                            .as_ref()
+                            .filter(|identity| log_purge::is_link_identity(identity))
+                        {
+                            mark.identity = identity.clone();
+                        }
                     }
 
                     if file_result.is_err() && frozen_source_position.is_none() {
@@ -1279,10 +1288,15 @@ impl Processor {
                         Err(error) => {
                             let message = format!("{error}");
                             let database_error = is_database_error(&error);
+                            let is_refused_link = refused.iter().any(|(path, identity)| {
+                                path == &log_file.path && log_purge::is_link_identity(identity)
+                            });
                             // The fallback log is never imported, so failing to read it loses nothing.
                             if source.kind != SourceKind::Fallback {
                                 if file_resume.permission_denied {
                                     self.refused_files += 1;
+                                    refused_current_logs += 1;
+                                } else if is_refused_link {
                                     refused_current_logs += 1;
                                 }
                                 self.files_with_errors.push(format!(

@@ -719,6 +719,7 @@ public class StatsController : ControllerBase
         await _reconciliationService.UnevictDetectionsAsync(_context, CancellationToken.None);
         await _notifications.NotifyAllAsync(SignalREvents.DownloadsRefresh, new SignalRNotifications.HistoryRefresh());
         await _notifications.NotifyAllAsync(SignalREvents.DownloadHistoryChanged);
+        await _notifications.NotifyAllAsync(SignalREvents.PrefillCacheChanged);
         return Ok(new EvictionResetResponse { Reset = resetCount.Value });
     }
 

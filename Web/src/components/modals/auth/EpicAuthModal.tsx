@@ -92,6 +92,7 @@ export const EpicAuthModal: React.FC<EpicAuthModalProps> = ({
     }
     if (loading || isSubmitting || needsAuthorizationCode) {
       cancelAuthModalLogin({
+        setIsSubmitting,
         cancelPendingRequest,
         resetAuthForm: actions.resetAuthForm,
         onCancelLogin,
@@ -105,6 +106,7 @@ export const EpicAuthModal: React.FC<EpicAuthModalProps> = ({
 
   const handleExplicitCancel = () => {
     cancelAuthModalLogin({
+      setIsSubmitting,
       cancelPendingRequest,
       resetAuthForm: actions.resetAuthForm,
       onCancelLogin: actions.cancelLogin ?? onCancelLogin,

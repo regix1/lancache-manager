@@ -84,7 +84,9 @@ test('SSO over plain HTTP is blocked only for the services that need HTTPS there
     accessSource,
     /const httpsBlocks = \(candidate: LoginKind\): boolean =>\s+candidate === 'apple'\s+\? !https \|\|\s+window\.location\.hostname === 'localhost' \|\|\s+\/\^\[\\d\.\]\+\$\|\^\\\[\/\.test\(window\.location\.hostname\)\s+: \(candidate === 'google' \|\| candidate === 'microsoft'\) && !window\.isSecureContext;/
   );
-  assert.ok(accessSource.includes('const modeBlocked = oidc && httpsBlocks(kind)'));
+  assert.ok(
+    accessSource.includes('const modeBlocked = blockedKind !== null && httpsBlocks(blockedKind)')
+  );
   assert.ok(
     accessSource.includes(
       'const testBlocked = pendingLoginKind !== null && httpsBlocks(pendingLoginKind)'
@@ -105,14 +107,14 @@ test('SSO over plain HTTP is blocked only for the services that need HTTPS there
   assert.ok(accessSource.includes('disabled={modeBlocked || !apiKey.trim()}'));
   assert.ok(!accessSource.includes("group.id === 'sso' && !https"));
   assert.ok(
-    accessSource.includes("t('accessSetup.ssoRequiresHttps', { name: serviceLabel(kind) })")
+    accessSource.includes("t('accessSetup.ssoRequiresHttps', { name: serviceLabel(blockedKind) })")
   );
   assert.ok(accessSource.includes("t('accessSetup.ssoRequiresHttps', { name: pendingName })"));
   // Apple is also refused over HTTPS on localhost or an IP address, so its warning names the
   // address Apple needs instead of asking for HTTPS.
   assert.match(
     accessSource,
-    /kind === 'apple'\s+\? t\('accessSetup\.services\.apple\.addresses'\)\s+: t\('accessSetup\.ssoRequiresHttps', \{ name: serviceLabel\(kind\) \}\)/
+    /blockedKind === 'apple'\s+\? t\('accessSetup\.services\.apple\.addresses'\)\s+: t\('accessSetup\.ssoRequiresHttps', \{ name: serviceLabel\(blockedKind\) \}\)/
   );
   assert.match(
     accessSource,

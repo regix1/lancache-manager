@@ -12,6 +12,7 @@ using LancacheManager.Middleware;
 using LancacheManager.Models;
 using LancacheManager.Security;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -59,6 +60,22 @@ public sealed class GameLoginOfADeletedAccountTests
         Exists,
         ExistsWithSignInOff,
         NoneWithSignInOff
+    }
+
+    public enum SessionEnd
+    {
+        SignOut,
+        Revoke,
+        Replace,
+        DisableAccount
+    }
+
+    public enum RowFault
+    {
+        Revoked,
+        Expired,
+        AccountDisabled,
+        SessionDeleted
     }
 
     /// <summary>
@@ -292,6 +309,436 @@ public sealed class GameLoginOfADeletedAccountTests
         Assert.True(letIn.Count == 0, $"a sign-in whose account is gone is let in by {string.Join(", ", letIn)}");
     }
 
+    [Theory]
+    [InlineData(SessionEnd.SignOut)]
+    [InlineData(SessionEnd.Revoke)]
+    [InlineData(SessionEnd.Replace)]
+    [InlineData(SessionEnd.DisableAccount)]
+    public async Task EndingASessionCancelsAPendingXboxSignInAsync(SessionEnd end)
+    {
+        await using Installation app = await Installation.CreateAsync();
+        app.Start(signInOn: true);
+        Person person = await app.PersonAsync(Deletion.OneAccount);
+        IntegrationCaller other = await app.OtherCallerAsync(person);
+        XboxStub xboxStub = new();
+        app.OverrideHttp = xboxStub.HandleAsync;
+        XboxCatalogMappingService xbox = app.Get<XboxCatalogMappingService>();
+
+        XboxDeviceCodeChallenge challenge = await xbox.StartLoginAsync(person.Caller);
+        await xboxStub.PendingReturned.Task.WaitAsync(_limit);
+
+        await app.EndSessionAsync(end, person);
+
+        await OperationRepairTests.WaitForAsync(() =>
+            xbox.GetAuthStatus(person.Caller, challenge.AttemptId).LoginEnding is not null);
+        Assert.True(app.Get<XboxAuthStorageService>().GetIntegrationAccess(other).CanSignIn);
+        IntegrationLoginEnding ending = xbox.GetAuthStatus(person.Caller, challenge.AttemptId).LoginEnding!;
+        Assert.Equal(OperationStatus.Canceled, ending.Status);
+
+        xboxStub.Approve();
+        await OperationRepairTests.WaitForAsync(() => !xbox.GetAuthStatus().LoginInProgress);
+
+        Assert.Empty(app.LoginFilesOf(person.Account));
+        Assert.False(xbox.IsAuthenticated);
+        Assert.Equal(OperationStatus.Canceled, xbox.GetAuthStatus(person.Caller, challenge.AttemptId).LoginEnding!.Status);
+    }
+
+    [Theory]
+    [InlineData(SessionEnd.SignOut)]
+    [InlineData(SessionEnd.Revoke)]
+    [InlineData(SessionEnd.Replace)]
+    [InlineData(SessionEnd.DisableAccount)]
+    public async Task EndingASessionCancelsAPendingSteamSignInAsync(SessionEnd end)
+    {
+        await using Installation app = await Installation.CreateAsync();
+        app.Start(signInOn: true);
+        Person person = await app.PersonAsync(Deletion.OneAccount);
+        IntegrationCaller other = await app.OtherCallerAsync(person);
+        TaskCompletionSource waitingForPhone = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource phoneAnswer = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        app.Steam.BeforeTheAnswerCancelable = cancellationToken =>
+        {
+            waitingForPhone.TrySetResult();
+            // TaskCompletionSource.Task takes no token
+            return phoneAnswer.Task.WaitAsync(cancellationToken);
+        };
+        await app.Steam.ConnectAsync();
+
+        Task<bool> signIn = Task.Run(() => app.SignInToSteamAsync(person.Session));
+        await waitingForPhone.Task.WaitAsync(_limit);
+
+        await app.EndSessionAsync(end, person);
+
+        bool signedIn = await signIn.WaitAsync(TimeSpan.FromSeconds(10));
+        phoneAnswer.TrySetResult();
+        Assert.False(signedIn);
+        Assert.True(app.Steam.GetIntegrationAccess(other).CanSignIn);
+        Assert.Empty(app.LoginFilesOf(person.Account));
+        IntegrationLoginEnding? ending = app.Steam.GetIntegrationLoginEnding(
+            person.Caller, FindLastSteamAttempt(app, person.Caller));
+        Assert.NotNull(ending);
+        Assert.Equal(OperationStatus.Canceled, ending.Status);
+    }
+
+    [Theory]
+    [InlineData(SessionEnd.SignOut)]
+    [InlineData(SessionEnd.Revoke)]
+    [InlineData(SessionEnd.Replace)]
+    [InlineData(SessionEnd.DisableAccount)]
+    public async Task EndingASessionCancelsAPendingEpicSignInAsync(SessionEnd end)
+    {
+        await using Installation app = await Installation.CreateAsync();
+        app.Start(signInOn: true);
+        Person person = await app.PersonAsync(Deletion.OneAccount);
+        IntegrationCaller other = await app.OtherCallerAsync(person);
+        EpicMappingService epic = app.Get<EpicMappingService>();
+
+        EpicLoginUrlResponse start = await epic.GetAuthorizationUrl(person.Caller);
+        await app.EndSessionAsync(end, person);
+
+        Assert.True(epic.GetIntegrationAccess(other).CanSignIn);
+        IntegrationLoginEnding? ending = epic.GetAuthStatus(person.Caller, start.AttemptId).LoginEnding;
+        Assert.NotNull(ending);
+        Assert.Equal(OperationStatus.Canceled, ending.Status);
+        Assert.Equal("errors.integration.signInCanceled", ending.StageKey);
+
+        await Assert.ThrowsAsync<ConflictException>(() => epic.OnAuthCodeReceivedAsync("code", person.Caller, start.AttemptId));
+        Assert.Empty(app.LoginFilesOf(person.Account));
+        Assert.Equal(OperationStatus.Canceled, epic.GetAuthStatus(person.Caller, start.AttemptId).LoginEnding!.Status);
+    }
+
+    [Theory]
+    [InlineData(Deletion.OneAccount)]
+    [InlineData(Deletion.EveryAccount)]
+    [InlineData(Deletion.SwitchToNoSignIn)]
+    public async Task DeletingOrWipingAnAccountCancelsAPendingSteamSignInAndLetsAnotherStartAsync(Deletion deletion)
+    {
+        await using Installation app = await Installation.CreateAsync();
+        app.Start(signInOn: true);
+        Person person = await app.PersonAsync(deletion);
+        TaskCompletionSource asked = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource answer = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        app.Steam.BeforeTheAnswer = () =>
+        {
+            asked.TrySetResult();
+            return answer.Task;
+        };
+        await app.Steam.ConnectAsync();
+        Task<bool> signIn = Task.Run(() => app.SignInToSteamAsync(person.Session));
+        await asked.Task.WaitAsync(_limit);
+        Guid attemptId = app.Steam.GetIntegrationAccess(person.Caller).AttemptId!.Value;
+
+        await app.DeleteAsync(deletion, person);
+
+        IntegrationCaller other = deletion == Deletion.OneAccount
+            ? new IntegrationCaller(person.Deleter.AccountId, person.Deleter.Id, true, true)
+            : _anybody;
+        Assert.True(app.Steam.GetIntegrationAccess(other).CanSignIn);
+        IntegrationLoginEnding? duringEnding = app.Steam.GetIntegrationLoginEnding(person.Caller, attemptId);
+        Assert.NotNull(duringEnding);
+        Assert.Equal(OperationStatus.Canceled, duringEnding.Status);
+        IntegrationLogin replacement = await app.Get<SteamAuthStorageService>().BeginIntegrationLoginAsync(
+            deletion == Deletion.EveryAccount ? await app.NewAdminCallerAsync() : other);
+        Assert.NotEqual(attemptId, replacement.AttemptId);
+
+        answer.TrySetResult();
+        Assert.False(await signIn.WaitAsync(_limit));
+        Assert.Empty(app.LoginFilesOf(person.Account));
+        Assert.Equal(OperationStatus.Canceled, app.Steam.GetIntegrationLoginEnding(person.Caller, attemptId)!.Status);
+    }
+
+    [Theory]
+    [InlineData(Deletion.OneAccount)]
+    [InlineData(Deletion.EveryAccount)]
+    [InlineData(Deletion.SwitchToNoSignIn)]
+    public async Task DeletingOrWipingAnAccountCancelsAPendingXboxSignInAndLetsAnotherStartAsync(Deletion deletion)
+    {
+        await using Installation app = await Installation.CreateAsync();
+        app.Start(signInOn: true);
+        Person person = await app.PersonAsync(deletion);
+        XboxStub xboxStub = new();
+        app.OverrideHttp = xboxStub.HandleAsync;
+        XboxCatalogMappingService xbox = app.Get<XboxCatalogMappingService>();
+        XboxDeviceCodeChallenge challenge = await xbox.StartLoginAsync(person.Caller);
+        await xboxStub.PendingReturned.Task.WaitAsync(_limit);
+
+        await app.DeleteAsync(deletion, person);
+
+        IntegrationCaller other = deletion switch
+        {
+            Deletion.OneAccount => new IntegrationCaller(person.Deleter.AccountId, person.Deleter.Id, true, true),
+            Deletion.EveryAccount => await app.NewAdminCallerAsync(),
+            _ => _anybody
+        };
+        Assert.True(app.Get<XboxAuthStorageService>().GetIntegrationAccess(other).CanSignIn);
+        IntegrationLogin replacement = await app.Get<XboxAuthStorageService>().BeginIntegrationLoginAsync(other);
+        Assert.NotEqual(challenge.AttemptId, replacement.AttemptId);
+
+        await OperationRepairTests.WaitForAsync(() =>
+            xbox.GetAuthStatus(person.Caller, challenge.AttemptId).LoginEnding is not null);
+        Assert.Equal(OperationStatus.Canceled, xbox.GetAuthStatus(person.Caller, challenge.AttemptId).LoginEnding!.Status);
+        await OperationRepairTests.WaitForAsync(() => !xbox.GetAuthStatus().LoginInProgress);
+        xboxStub.Approve();
+        Assert.Empty(app.LoginFilesOf(person.Account));
+        Assert.False(xbox.IsAuthenticated);
+    }
+
+    [Theory]
+    [InlineData(RowFault.Revoked)]
+    [InlineData(RowFault.Expired)]
+    [InlineData(RowFault.AccountDisabled)]
+    [InlineData(RowFault.SessionDeleted)]
+    public async Task ARowChangedBeforeSteamSaveRefusesTheLoginAsync(RowFault fault)
+    {
+        await using Installation app = await Installation.CreateAsync();
+        app.Start(signInOn: true);
+        Person person = await app.PersonAsync(Deletion.OneAccount);
+        app.Steam.BeforeTheAnswer = () => app.ApplyRowFaultAsync(person, fault);
+        await app.Steam.ConnectAsync();
+
+        bool signedIn = await app.SignInToSteamAsync(person.Session);
+
+        Assert.False(signedIn);
+        Assert.Empty(app.LoginFilesOf(person.Account));
+    }
+
+    [Theory]
+    [InlineData(RowFault.Revoked)]
+    [InlineData(RowFault.Expired)]
+    [InlineData(RowFault.AccountDisabled)]
+    [InlineData(RowFault.SessionDeleted)]
+    public async Task ARowChangedBeforeEpicSaveRefusesTheLoginAsync(RowFault fault)
+    {
+        await using Installation app = await Installation.CreateAsync();
+        app.Start(signInOn: true);
+        Person person = await app.PersonAsync(Deletion.OneAccount);
+        bool faulted = false;
+        app.OverrideHttp = async (request, cancellationToken) =>
+        {
+            string body = request.Content is null ? string.Empty : await request.Content.ReadAsStringAsync(cancellationToken);
+            if (!faulted && body.Contains("grant_type=authorization_code", StringComparison.Ordinal))
+            {
+                faulted = true;
+                await app.ApplyRowFaultAsync(person, fault);
+            }
+            return null;
+        };
+        EpicMappingService epic = app.Get<EpicMappingService>();
+        EpicLoginUrlResponse start = await epic.GetAuthorizationUrl(person.Caller);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            epic.OnAuthCodeReceivedAsync("code", person.Caller, start.AttemptId));
+
+        Assert.True(faulted);
+        Assert.Empty(app.LoginFilesOf(person.Account));
+        IntegrationLoginEnding? ending = epic.GetAuthStatus(person.Caller, start.AttemptId).LoginEnding;
+        Assert.NotNull(ending);
+        Assert.Equal(OperationStatus.Canceled, ending.Status);
+    }
+
+    [Theory]
+    [InlineData(RowFault.Revoked)]
+    [InlineData(RowFault.Expired)]
+    [InlineData(RowFault.AccountDisabled)]
+    [InlineData(RowFault.SessionDeleted)]
+    public async Task ARowChangedBeforeXboxSaveRefusesTheLoginAsync(RowFault fault)
+    {
+        await using Installation app = await Installation.CreateAsync();
+        app.Start(signInOn: true);
+        Person person = await app.PersonAsync(Deletion.OneAccount);
+        XboxStub xboxStub = new() { Approved = true };
+        bool faulted = false;
+        app.OverrideHttp = async (request, cancellationToken) =>
+        {
+            if (!faulted && request.RequestUri!.ToString() == XboxAuthConstants.XstsAuthUrl)
+            {
+                faulted = true;
+                await app.ApplyRowFaultAsync(person, fault);
+            }
+            return await xboxStub.HandleAsync(request, cancellationToken);
+        };
+        XboxCatalogMappingService xbox = app.Get<XboxCatalogMappingService>();
+        XboxDeviceCodeChallenge challenge = await xbox.StartLoginAsync(person.Caller);
+
+        await OperationRepairTests.WaitForAsync(() =>
+            xbox.GetAuthStatus(person.Caller, challenge.AttemptId).LoginEnding is not null && !xbox.GetAuthStatus().LoginInProgress);
+
+        Assert.True(faulted);
+        Assert.Empty(app.LoginFilesOf(person.Account));
+        Assert.False(xbox.IsAuthenticated);
+        Assert.Equal(OperationStatus.Canceled, xbox.GetAuthStatus(person.Caller, challenge.AttemptId).LoginEnding!.Status);
+    }
+
+    [Fact]
+    public async Task EndingAnotherSessionOfTheSameAccountLeavesPendingSignInsRunningAsync()
+    {
+        await using Installation app = await Installation.CreateAsync();
+        app.Start(signInOn: true);
+        Person person = await app.PersonAsync(Deletion.OneAccount);
+        UserSession otherSession = await app.AdditionalSessionAsync(person.Account);
+        XboxStub xboxStub = new();
+        app.OverrideHttp = xboxStub.HandleAsync;
+        XboxCatalogMappingService xbox = app.Get<XboxCatalogMappingService>();
+        EpicMappingService epic = app.Get<EpicMappingService>();
+
+        XboxDeviceCodeChallenge xboxStart = await xbox.StartLoginAsync(person.Caller);
+        await xboxStub.PendingReturned.Task.WaitAsync(_limit);
+        await app.RevokeSessionAsync(otherSession.Id, signedOut: true, replaced: false);
+        xboxStub.Approve();
+        await OperationRepairTests.WaitForAsync(() => xbox.IsAuthenticated);
+        Assert.Equal(OperationStatus.Completed, xbox.GetAuthStatus(person.Caller, xboxStart.AttemptId).LoginEnding!.Status);
+
+        app.OverrideHttp = null;
+        EpicLoginUrlResponse epicStart = await epic.GetAuthorizationUrl(person.Caller);
+        await app.RevokeSessionAsync(otherSession.Id, signedOut: true, replaced: false);
+        await epic.OnAuthCodeReceivedAsync("code", person.Caller, epicStart.AttemptId);
+        await OperationRepairTests.WaitForAsync(() => DepotImportTests.Get<IntegrationLogin?>(epic, "_processingLogin") is null);
+        Assert.True(epic.IsAuthenticated);
+
+        TaskCompletionSource waitingForPhone = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource phoneAnswer = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        app.Steam.BeforeTheAnswerCancelable = cancellationToken =>
+        {
+            waitingForPhone.TrySetResult();
+            // TaskCompletionSource.Task takes no token
+            return phoneAnswer.Task.WaitAsync(cancellationToken);
+        };
+        await app.Steam.ConnectAsync();
+        Task<bool> steamSignIn = Task.Run(() => app.SignInToSteamAsync(person.Session));
+        await waitingForPhone.Task.WaitAsync(_limit);
+        await app.RevokeSessionAsync(otherSession.Id, signedOut: true, replaced: false);
+        phoneAnswer.TrySetResult();
+        Assert.True(await steamSignIn.WaitAsync(_limit));
+    }
+
+    [Fact]
+    public async Task ChangingPasswordInTheSameSessionLeavesPendingSignInRunningAsync()
+    {
+        await using Installation app = await Installation.CreateAsync();
+        app.Start(signInOn: true);
+        Person person = await app.PersonAsync(Deletion.OneAccount);
+        await app.SetPasswordAsync(person.Account, "OldPassword!1");
+        UserSession otherSession = await app.AdditionalSessionAsync(person.Account);
+        XboxStub xboxStub = new();
+        app.OverrideHttp = xboxStub.HandleAsync;
+        XboxCatalogMappingService xbox = app.Get<XboxCatalogMappingService>();
+        XboxDeviceCodeChallenge start = await xbox.StartLoginAsync(person.Caller);
+        await xboxStub.PendingReturned.Task.WaitAsync(_limit);
+
+        await app.ChangePasswordAsync(person.Session, "OldPassword!1", "NewPassword!2");
+
+        Assert.True((await app.SessionRowAsync(otherSession.Id))!.IsRevoked);
+        Assert.False((await app.SessionRowAsync(person.Session.Id))!.IsRevoked);
+        Assert.Null(xbox.GetAuthStatus(person.Caller, start.AttemptId).LoginEnding);
+        xboxStub.Approve();
+        await OperationRepairTests.WaitForAsync(() => xbox.IsAuthenticated);
+        Assert.Equal(OperationStatus.Completed, xbox.GetAuthStatus(person.Caller, start.AttemptId).LoginEnding!.Status);
+    }
+
+    [Fact]
+    public async Task SignInWithAuthenticationOffIsNotTouchedBySessionRevokeAsync()
+    {
+        await using Installation app = await Installation.CreateAsync();
+        app.Start(signInOn: false);
+        UserAccount strayAccount = SignInModeScene.Account(Guid.NewGuid(), "stray", SessionType.Admin, mainAdmin: false);
+        UserSession straySession = await app.CreateSessionForAccountAsync(strayAccount);
+        XboxStub xboxStub = new();
+        app.OverrideHttp = xboxStub.HandleAsync;
+        XboxCatalogMappingService xbox = app.Get<XboxCatalogMappingService>();
+        XboxDeviceCodeChallenge start = await xbox.StartLoginAsync(_anybody);
+        await xboxStub.PendingReturned.Task.WaitAsync(_limit);
+
+        await app.RevokeSessionAsync(straySession.Id, signedOut: true, replaced: false);
+
+        Assert.Null(xbox.GetAuthStatus(_anybody, start.AttemptId).LoginEnding);
+        xboxStub.Approve();
+        await OperationRepairTests.WaitForAsync(() => xbox.IsAuthenticated);
+        Assert.Equal(OperationStatus.Completed, xbox.GetAuthStatus(_anybody, start.AttemptId).LoginEnding!.Status);
+    }
+
+    [Fact]
+    public async Task RevokingASessionOrDisablingAnAccountKeepsSavedGameLoginsAsync()
+    {
+        await using Installation app = await Installation.CreateAsync();
+        app.Start(signInOn: true);
+        Person person = await app.PersonAsync(Deletion.OneAccount);
+        await app.SignInToAllAsync(person.Session, person.Caller);
+        int filesBefore = app.LoginFilesOf(person.Account).Count;
+        Assert.True(filesBefore >= 3);
+
+        await app.RevokeSessionAsync(person.Session.Id, signedOut: true, replaced: false);
+        await app.DisableAccountAsync(person);
+
+        Assert.Equal(filesBefore, app.LoginFilesOf(person.Account).Count);
+        Assert.True(app.Get<EpicMappingService>().IsAuthenticated);
+        Assert.True(app.Get<XboxAuthStorageService>().HasSavedCredentials());
+        Assert.False(string.IsNullOrEmpty(app.Get<SteamAuthStorageService>().GetAuthData().RefreshToken));
+    }
+
+    private static Guid FindLastSteamAttempt(Installation app, IntegrationCaller caller)
+    {
+        var endings = (System.Collections.IDictionary)typeof(AuthFileStorageServiceBase<SteamAuthData, PersistedSteamAuthData>)
+            .GetField("_loginEndings", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .GetValue(app.Get<SteamAuthStorageService>())!;
+        return endings.Keys.Cast<Guid>()
+            .Single(id => app.Steam.GetIntegrationLoginEnding(caller, id) is not null);
+    }
+
+    private sealed class XboxStub
+    {
+        private readonly TaskCompletionSource _pendingReturned = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _approved;
+
+        public bool Approved
+        {
+            get => Volatile.Read(ref _approved) == 1;
+            init => _approved = value ? 1 : 0;
+        }
+
+        public TaskCompletionSource PendingReturned => _pendingReturned;
+
+        public void Approve() => Volatile.Write(ref _approved, 1);
+
+        public Task<HttpResponseMessage?> HandleAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            string url = request.RequestUri!.ToString();
+            if (url == XboxAuthConstants.DeviceCodeUrl)
+            {
+                return Task.FromResult<HttpResponseMessage?>(StubHttpMessageHandler.JsonResponse(
+                    """{"user_code":"ABCD-EFGH","device_code":"DEV","verification_uri":"https://microsoft.com/link","interval":1,"expires_in":900}"""));
+            }
+            if (url == XboxAuthConstants.TokenUrl)
+            {
+                if (!Approved)
+                {
+                    _pendingReturned.TrySetResult();
+                    return Task.FromResult<HttpResponseMessage?>(StubHttpMessageHandler.JsonResponse("""{"error":"authorization_pending"}"""));
+                }
+                return Task.FromResult<HttpResponseMessage?>(StubHttpMessageHandler.JsonResponse(
+                    $$"""{"access_token":"xbox-access","refresh_token":"{{XboxSaved}}"}"""));
+            }
+            if (url is XboxAuthConstants.UserAuthUrl or XboxAuthConstants.DeviceAuthUrl)
+            {
+                return Task.FromResult<HttpResponseMessage?>(StubHttpMessageHandler.JsonResponse("""{"Token":"xbl-token"}"""));
+            }
+            if (url == XboxAuthConstants.XstsAuthUrl)
+            {
+                return Task.FromResult<HttpResponseMessage?>(StubHttpMessageHandler.JsonResponse(
+                    """{"Token":"xsts-token","DisplayClaims":{"xui":[{"uhs":"uhs","xid":"xuid"}]}}"""));
+            }
+            if (url.StartsWith(XboxAuthConstants.ProfileBaseUrl, StringComparison.Ordinal))
+            {
+                return Task.FromResult<HttpResponseMessage?>(StubHttpMessageHandler.JsonResponse(
+                    """{"profileUsers":[{"settings":[{"id":"Gamertag","value":"Test Gamer"}]}]}"""));
+            }
+            if (url.StartsWith(XboxAuthConstants.TitleHubBaseUrl, StringComparison.Ordinal))
+            {
+                return Task.FromResult<HttpResponseMessage?>(StubHttpMessageHandler.JsonResponse("""{"titles":[]}"""));
+            }
+            return Task.FromResult<HttpResponseMessage?>(null);
+        }
+    }
+
     /// <summary>The account that signs in to the games, and the session of whoever deletes it.</summary>
     private sealed record Person(Guid Account, UserSession Session, IntegrationCaller Caller, UserSession Deleter);
 
@@ -338,6 +785,9 @@ public sealed class GameLoginOfADeletedAccountTests
 
         /// <summary>Runs once, right before the next delete of account rows is sent.</summary>
         public Func<Task>? BeforeTheRowsGo { get; set; }
+
+        /// <summary>Answers outbound HTTP requests before the default stub when it returns a response.</summary>
+        public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage?>>? OverrideHttp { get; set; }
 
         /// <summary>Stops the request that sets this after each of its own reads of the accounts.</summary>
         public SteppedRequest HeldAtAccountReads { set => _held.Value = value; }
@@ -411,6 +861,113 @@ public sealed class GameLoginOfADeletedAccountTests
             using IServiceScope scope = _host!.Application.Services.CreateScope();
             return (await scope.ServiceProvider.GetRequiredService<SessionService>()
                 .CreateAccountSessionAsync(new DefaultHttpContext(), account)).Session;
+        }
+
+        public Task<UserSession> CreateSessionForAccountAsync(UserAccount account) => SignedInAsync(account);
+
+        public async Task<UserSession> AdditionalSessionAsync(Guid accountId)
+        {
+            await using AppDbContext context = await Get<IDbContextFactory<AppDbContext>>().CreateDbContextAsync();
+            UserAccount account = await context.UserAccounts.SingleAsync(a => a.Id == accountId);
+            using IServiceScope scope = _host!.Application.Services.CreateScope();
+            return (await scope.ServiceProvider.GetRequiredService<SessionService>()
+                .CreateAccountSessionAsync(new DefaultHttpContext(), account)).Session;
+        }
+
+        public async Task<IntegrationCaller> OtherCallerAsync(Person person)
+        {
+            UserSession other = await SignedInAsync(SignInModeScene.Account(Guid.NewGuid(), $"other-{Guid.NewGuid():N}", SessionType.Admin, mainAdmin: false));
+            return new IntegrationCaller(other.AccountId, other.Id, true);
+        }
+
+        public async Task<IntegrationCaller> NewAdminCallerAsync()
+        {
+            UserSession created = await SignedInAsync(SignInModeScene.Account(Guid.NewGuid(), $"fresh-{Guid.NewGuid():N}", SessionType.Admin, mainAdmin: true));
+            return new IntegrationCaller(created.AccountId, created.Id, true, true);
+        }
+
+        public async Task RevokeSessionAsync(Guid sessionId, bool signedOut, bool replaced)
+        {
+            using IServiceScope scope = _host!.Application.Services.CreateScope();
+            Assert.True(await scope.ServiceProvider.GetRequiredService<SessionService>()
+                .RevokeSessionAsync(sessionId, signedOut, replaced));
+        }
+
+        public async Task DisableAccountAsync(Person person)
+        {
+            using IServiceScope scope = _host!.Application.Services.CreateScope();
+            ActionResult? answer = (await Controller<AccountsController>(scope, person.Deleter)
+                .SetDisabledAsync(person.Account, new SetAccountDisabledRequest { Disabled = true })).Result;
+            Assert.True(answer is OkObjectResult, $"disabling was answered {FullDiskDeleteRoutesTests.Describe(answer)}");
+        }
+
+        public async Task EndSessionAsync(SessionEnd end, Person person)
+        {
+            switch (end)
+            {
+                case SessionEnd.SignOut:
+                    await RevokeSessionAsync(person.Session.Id, signedOut: true, replaced: false);
+                    break;
+                case SessionEnd.Revoke:
+                    await RevokeSessionAsync(person.Session.Id, signedOut: false, replaced: false);
+                    break;
+                case SessionEnd.Replace:
+                    await RevokeSessionAsync(person.Session.Id, signedOut: false, replaced: true);
+                    break;
+                case SessionEnd.DisableAccount:
+                    await DisableAccountAsync(person);
+                    break;
+                default:
+                    throw new ArgumentOutOfRangeException(nameof(end), end, null);
+            }
+        }
+
+        public async Task ApplyRowFaultAsync(Person person, RowFault fault)
+        {
+            await using AppDbContext context = await Get<IDbContextFactory<AppDbContext>>().CreateDbContextAsync();
+            switch (fault)
+            {
+                case RowFault.Revoked:
+                    await context.UserSessions.Where(s => s.Id == person.Session.Id)
+                        .ExecuteUpdateAsync(s => s.SetProperty(row => row.IsRevoked, true));
+                    break;
+                case RowFault.Expired:
+                    await context.UserSessions.Where(s => s.Id == person.Session.Id)
+                        .ExecuteUpdateAsync(s => s.SetProperty(row => row.ExpiresAtUtc, DateTime.UtcNow.AddMinutes(-5)));
+                    break;
+                case RowFault.AccountDisabled:
+                    await context.UserAccounts.Where(a => a.Id == person.Account)
+                        .ExecuteUpdateAsync(a => a.SetProperty(row => row.IsDisabled, true));
+                    break;
+                case RowFault.SessionDeleted:
+                    await context.UserSessions.Where(s => s.Id == person.Session.Id).ExecuteDeleteAsync();
+                    break;
+                default:
+                    throw new ArgumentOutOfRangeException(nameof(fault), fault, null);
+            }
+        }
+
+        public async Task SetPasswordAsync(Guid accountId, string password)
+        {
+            await using AppDbContext context = await Get<IDbContextFactory<AppDbContext>>().CreateDbContextAsync();
+            UserAccount account = await context.UserAccounts.SingleAsync(a => a.Id == accountId);
+            PasswordHasher<UserAccount> hasher = new();
+            account.PasswordHash = hasher.HashPassword(account, password);
+            await context.SaveChangesAsync();
+        }
+
+        public async Task ChangePasswordAsync(UserSession session, string currentPassword, string newPassword)
+        {
+            using IServiceScope scope = _host!.Application.Services.CreateScope();
+            ActionResult? answer = (await Controller<AuthController>(scope, session).ChangePasswordAsync(
+                new ChangePasswordRequest { CurrentPassword = currentPassword, NewPassword = newPassword })).Result;
+            Assert.True(answer is OkObjectResult, $"changing password was answered {FullDiskDeleteRoutesTests.Describe(answer)}");
+        }
+
+        public async Task<UserSession?> SessionRowAsync(Guid sessionId)
+        {
+            await using AppDbContext context = await Get<IDbContextFactory<AppDbContext>>().CreateDbContextAsync();
+            return await context.UserSessions.AsNoTracking().FirstOrDefaultAsync(s => s.Id == sessionId);
         }
 
         public async Task DeleteAsync(Deletion deletion, Person person)
@@ -585,6 +1142,8 @@ public sealed class GameLoginOfADeletedAccountTests
         // Epic takes the code of a sign-in. Every other request is answered as by a busy server, which ends no login.
         private async Task<HttpResponseMessage> AnswerAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
+            if (OverrideHttp is { } custom && await custom(request, cancellationToken) is { } response)
+                return response;
             string body = request.Content is null ? string.Empty : await request.Content.ReadAsStringAsync(cancellationToken);
             if (body.Contains("grant_type=authorization_code", StringComparison.Ordinal))
             {
@@ -677,6 +1236,9 @@ public sealed class GameLoginOfADeletedAccountTests
         /// <summary>Awaited before Steam takes the password.</summary>
         public Func<Task>? BeforeTheAnswer { get; set; }
 
+        /// <summary>Awaited before Steam takes the password, observing the sign-in's cancellation token.</summary>
+        public Func<CancellationToken, Task>? BeforeTheAnswerCancelable { get; set; }
+
         protected override async Task InitializeAsync(CancellationToken cancellationToken)
         {
             await base.InitializeAsync(cancellationToken);
@@ -735,6 +1297,8 @@ public sealed class GameLoginOfADeletedAccountTests
             string username, string password, string? twoFactorCode, string? emailCode,
             bool allowMobileConfirmation, CancellationToken cancellationToken)
         {
+            if (BeforeTheAnswerCancelable is { } cancelable)
+                await cancelable(cancellationToken);
             if (BeforeTheAnswer is { } step)
                 await step();
             return new CredentialsAuthPollOutcome { Success = true, AccountName = username, RefreshToken = SteamSaved };

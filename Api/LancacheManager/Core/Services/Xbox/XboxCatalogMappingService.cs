@@ -27,7 +27,7 @@ namespace LancacheManager.Core.Services.Xbox;
 /// never by a user starting a prefill download. Storage/naming are REUSED unchanged
 /// (<see cref="XboxMappingService.MergeDaemonCatalogAsync"/> + <see cref="XboxMappingService.ResolveDownloadsAsync"/>).
 /// </summary>
-public partial class XboxCatalogMappingService : ConfigurableScheduledService
+public partial class XboxCatalogMappingService : ConfigurableScheduledService, ISessionLoginCanceler
 {
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly XboxMappingService _mappingService;
@@ -86,6 +86,7 @@ public partial class XboxCatalogMappingService : ConfigurableScheduledService
         _authStorage.ActiveLoginRemoved += ClearSession;
         _authStorage.ActiveLoginRemovalEnded += () =>
             PushOrder.Send(() => _notifications.NotifyAdminAsync(SignalREvents.XboxAuthStatusChanged));
+        _authStorage.PendingLoginDropped += CancelDroppedLogin;
 
         // Apply user-saved interval + run-on-startup overrides before the loop starts (mirrors Epic).
         LoadStateOverrides(stateService, ScheduleServiceKey);

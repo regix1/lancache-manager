@@ -146,3 +146,122 @@ fn a_refused_log_is_recorded_only_when_the_check_bound_it() {
         }
     }
 }
+
+#[test]
+fn a_purge_beside_a_refused_link_leaves_the_same_lines_as_without_it() {
+    use flate2::read::GzDecoder;
+    use flate2::write::GzEncoder;
+    use flate2::Compression;
+    use std::io::{Read, Write};
+
+    let library = tempfile::tempdir().unwrap();
+    let shim = deny_open::compile_open_deny_shim(library.path());
+    let line = |depot: u32| {
+        format!(
+            "[steam] 10.0.2.9 / - - - [03/Jan/2026:12:00:00 +0000] \"GET /depot/{depot}/chunk/a HTTP/1.1\" 200 64 \"-\" \"Valve/Steam HTTP Client 1.0\" \"MISS\" \"lancache.steamcontent.com\" \"-\"\n"
+        )
+    };
+    let both = format!("{}{}", line(1), line(2));
+
+    for keep_unread in [false, true] {
+        let base_temp = tempfile::tempdir().unwrap();
+        let base_logs = base_temp.path().join("logs");
+        fs::create_dir_all(&base_logs).unwrap();
+        fs::write(base_logs.join("access.log"), &both).unwrap();
+        let base_request = base_temp.path().join("request.json");
+        fs::write(&base_request, json!({ "urls": [], "depot_ids": [1] }).to_string()).unwrap();
+        let base_report = base_temp.path().join("report.json");
+        let base_positions = base_temp.path().join("positions.json");
+        fs::write(&base_positions, json!({ "access.log": 2 }).to_string()).unwrap();
+        let mut base_args = vec![
+            std::ffi::OsStr::new("--stem-positions"),
+            base_positions.as_os_str(),
+        ];
+        if keep_unread {
+            base_args.push(std::ffi::OsStr::new("--keep-unread-lines"));
+        }
+        let base_output = purge_run::run_log_purge(&base_logs, &base_request, &base_report, &base_args, &[]);
+        assert!(base_output.status.success(), "{}", String::from_utf8_lossy(&base_output.stderr));
+        let expected_lines = fs::read_to_string(base_logs.join("access.log")).unwrap();
+        assert_eq!(expected_lines, line(2), "keep_unread={keep_unread}");
+
+        for variable in [
+            "LANCACHE_TEST_STATUS_ERROR_PATH",
+            "LANCACHE_TEST_STATUS_REFUSED_PATH",
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let logs = temp.path().join("logs");
+            fs::create_dir_all(&logs).unwrap();
+            let target = temp.path().join("target.log");
+            fs::write(&target, &both).unwrap();
+            let link = logs.join("access.log.1");
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            fs::write(logs.join("access.log"), &both).unwrap();
+            let request = temp.path().join("request.json");
+            fs::write(&request, json!({ "urls": [], "depot_ids": [1] }).to_string()).unwrap();
+            let report = temp.path().join("report.json");
+            let positions = temp.path().join("positions.json");
+            fs::write(&positions, json!({ "access.log": 2 }).to_string()).unwrap();
+            let mut args = vec![
+                std::ffi::OsStr::new("--stem-positions"),
+                positions.as_os_str(),
+            ];
+            if keep_unread {
+                args.push(std::ffi::OsStr::new("--keep-unread-lines"));
+            }
+            let output = purge_run::run_log_purge(
+                &logs,
+                &request,
+                &report,
+                &args,
+                &[
+                    ("LD_PRELOAD", shim.as_os_str()),
+                    (variable, link.as_os_str()),
+                ],
+            );
+            assert!(
+                output.status.success(),
+                "keep_unread={keep_unread} {variable}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert_eq!(
+                fs::read_to_string(logs.join("access.log")).unwrap(),
+                expected_lines,
+                "keep_unread={keep_unread} {variable}"
+            );
+            assert_eq!(fs::read_to_string(&target).unwrap(), both);
+        }
+    }
+
+    // A refused plain-named link must not hide a readable archive of the same rotation number.
+    let temp = tempfile::tempdir().unwrap();
+    let logs = temp.path().join("logs");
+    fs::create_dir_all(&logs).unwrap();
+    let target = temp.path().join("target.log");
+    fs::write(&target, &both).unwrap();
+    let link = logs.join("access.log.1");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let archive = logs.join("access.log.1.gz");
+    let mut encoder = GzEncoder::new(fs::File::create(&archive).unwrap(), Compression::fast());
+    encoder.write_all(both.as_bytes()).unwrap();
+    encoder.finish().unwrap();
+    let request = temp.path().join("request.json");
+    fs::write(&request, json!({ "urls": [], "depot_ids": [1] }).to_string()).unwrap();
+    let report = temp.path().join("report.json");
+    let output = purge_run::run_log_purge(
+        &logs,
+        &request,
+        &report,
+        &[],
+        &[
+            ("LD_PRELOAD", shim.as_os_str()),
+            ("LANCACHE_TEST_STATUS_ERROR_PATH", link.as_os_str()),
+        ],
+    );
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let mut decoded = String::new();
+    GzDecoder::new(fs::File::open(&archive).unwrap())
+        .read_to_string(&mut decoded)
+        .unwrap();
+    assert_eq!(decoded, line(2));
+}

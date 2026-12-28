@@ -55,10 +55,19 @@ internal static class NginxWriterProbe
         {
             return true;
         }
-        catch (IOException)
+        catch (FileNotFoundException)
         {
             // Removed by logrotate since the listing; the reopen check skips a missing file too.
             return false;
+        }
+        catch (DirectoryNotFoundException)
+        {
+            // Parent folder removed since the listing; the reopen check skips a missing file too.
+            return false;
+        }
+        catch (IOException)
+        {
+            return true;
         }
     }
 

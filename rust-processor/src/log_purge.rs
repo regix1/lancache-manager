@@ -173,8 +173,19 @@ pub fn file_identity_of(_file: &File) -> Result<FileIdentity> {
     anyhow::bail!("file identity is unsupported on this platform")
 }
 
+/// Device marker assigned only to a refused symbolic link. Real Unix device numbers and Windows
+/// volume serial numbers never take this value, so the identity matches no saved mark of a real log.
+const LINK_IDENTITY_FIRST: u64 = u64::MAX;
+
+/// Whether `identity` was synthesized for a symbolic link whose status could not be read.
+pub fn is_link_identity(identity: &FileIdentity) -> bool {
+    identity.first == LINK_IDENTITY_FIRST
+}
+
 /// The identity of a log whose status cannot be read: its folder still lists its number, and it
-/// is on the folder's device. None for a symbolic link, whose entry holds the link's own number.
+/// is on the folder's device. A symbolic link uses a marker device and the bitwise complement of
+/// its directory entry number so it matches no saved mark of a real log, never presents the link's
+/// own file number as the log's, and stays the same on every pass.
 #[cfg(unix)]
 fn listed_identity(path: &Path) -> Option<FileIdentity> {
     use std::os::unix::fs::DirEntryExt;
@@ -185,7 +196,10 @@ fn listed_identity(path: &Path) -> Option<FileIdentity> {
         .flatten()
         .find(|entry| Some(entry.file_name().as_os_str()) == path.file_name())?;
     if entry.file_type().is_ok_and(|kind| kind.is_symlink()) {
-        return None;
+        return Some(FileIdentity {
+            first: LINK_IDENTITY_FIRST,
+            second: !entry.ino(),
+        });
     }
     Some(FileIdentity {
         first: file_identity(folder).ok()?.first,
@@ -208,26 +222,44 @@ pub fn refused_logs(source_set: &SourceSet) -> Vec<(PathBuf, FileIdentity)> {
         .collect()
 }
 
-/// `files` with the refused logs of `stem` at their rotation places.
+/// `files` with the refused logs of `stem` at their rotation places. A refused symbolic link
+/// must not hide a readable compressed archive that carries the same rotation number.
 pub fn with_refused_logs(
     files: &[LogFile],
     stem: &str,
     refused: &[(PathBuf, FileIdentity)],
 ) -> Vec<LogFile> {
     let mut series = files.to_vec();
-    series.extend(
-        refused
-            .iter()
-            .filter(|(path, _)| {
-                path.file_name()
-                    .and_then(|name| name.to_str())
-                    .and_then(logical_stem)
-                    .as_deref()
-                    == Some(stem)
+    let mut refused_links = Vec::new();
+    for (path, identity) in refused {
+        if path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(logical_stem)
+            .as_deref()
+            != Some(stem)
+        {
+            continue;
+        }
+        let entry = LogFile::from_path(path);
+        if is_link_identity(identity)
+            && !entry.is_compressed
+            && series.iter().any(|existing| {
+                existing.is_compressed
+                    && existing.rotation_number.is_some()
+                    && existing.rotation_number == entry.rotation_number
             })
-            .map(|(path, _)| LogFile::from_path(path)),
-    );
+        {
+            refused_links.push(entry);
+        } else {
+            series.push(entry);
+        }
+    }
     order_log_series(&mut series);
+    if !refused_links.is_empty() {
+        series.extend(refused_links);
+        series.sort();
+    }
     series
 }
 
@@ -886,10 +918,11 @@ where
             // The record says how many lines of a log it names were read, whatever its length is.
             let named_log = saved_entry.zip(named[index]);
             let read_records = named_log.map(|(entry, mark)| entry.records(mark));
-            if refused.iter().any(|(path, _)| path == &log_file.path) {
+            if let Some((_, identity)) = refused.iter().find(|(path, _)| path == &log_file.path) {
                 match read_records {
                     Some(records) => series_offset += records,
-                    None => read_limit = read_limit.map(|_| 0),
+                    None if !is_link_identity(identity) => read_limit = read_limit.map(|_| 0),
+                    None => {}
                 }
                 continue;
             }

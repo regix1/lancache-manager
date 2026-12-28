@@ -3635,11 +3635,13 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
         errored.Status = DaemonSessionStatus.Failed;
         await sessionService.CreateSessionAsync(
             errored.Id, errored.UserId, errored.ContainerId, SteamPersistentContainerName, errored.ExpiresAt, DateTime.UtcNow, PrefillPlatform.Steam.ToString());
+        gateway.HoldStopContainer = true;
         gateway.FailNextKillContainer(RecordingContainerGateway.NoAnswer());
         gateway.HoldRemoveContainer = true;
         Assert.NotNull(await Record.ExceptionAsync(() =>
             daemon.StartPersistentSessionAsync(PrefillPlatform.Steam, ScheduledPrefillConstants.DeriveSystemUserId())));
         gateway.HoldRemoveContainer = false;
+        gateway.HoldStopContainer = false;
 
         var adopted = await daemon.AdoptRunningPersistentSessionAsync(CancellationToken.None);
 
@@ -3690,11 +3692,13 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
         errored.Status = DaemonSessionStatus.Failed;
         await sessionService.CreateSessionAsync(
             errored.Id, errored.UserId, errored.ContainerId, SteamPersistentContainerName, errored.ExpiresAt, DateTime.UtcNow, PrefillPlatform.Steam.ToString());
+        gateway.HoldStopContainer = true;
         gateway.FailNextKillContainer(RecordingContainerGateway.NoAnswer());
         gateway.HoldRemoveContainer = true;
         Assert.NotNull(await Record.ExceptionAsync(() =>
             daemon.StartPersistentSessionAsync(PrefillPlatform.Steam, ScheduledPrefillConstants.DeriveSystemUserId())));
         gateway.HoldRemoveContainer = false;
+        gateway.HoldStopContainer = false;
         Assert.Equal(PrefillSessionStatus.Orphaned, (await GetRowAsync(options, errored.Id))!.Status);
         failing.Armed = true;
         await Assert.ThrowsAsync<DbUpdateException>(() => daemon.StopPersistentSessionAsync(errored.Id, "admin"));
@@ -4176,6 +4180,380 @@ public sealed partial class PrefillContainerOrchestrationTests : IDisposable
         Assert.True(SessionsOf(daemon).Values.Single(s => s.IsPersistent).EnvHasRequestCeiling);
 
         daemon.Dispose();
+    }
+
+    [Theory]
+    [InlineData(PersistenceMode.KillOnRestart)]
+    [InlineData(PersistenceMode.KeepAcrossRestart)]
+    [InlineData(PersistenceMode.FullPersistence)]
+    public async Task ErroredSessionReplaced_KeptLoginWaitsSevenSecondsOnlyWithFullAsync(PersistenceMode mode)
+    {
+        (_, IDbContextFactory<AppDbContext> database) = NewDatabase();
+        var sessionService = new PrefillSessionService(database, NullLogger<PrefillSessionService>.Instance);
+        var gateway = new RecordingContainerGateway();
+        using var daemon = new TestSteamDaemon(
+            MakeDeps(database, sessionService, Config(mode, steamEnabled: true)), gateway, () => new FakeReconnectDaemonClient());
+        DaemonSession errored = InjectedPersistentSession(daemon, new FakeReconnectDaemonClient());
+        FakeContainer container = gateway.AddContainer(RunningPersistentContainer(errored.Id));
+        errored.ContainerId = container.Id;
+        errored.ContainerName = SteamPersistentContainerName;
+        errored.Status = DaemonSessionStatus.Failed;
+        await sessionService.CreateSessionAsync(
+            errored.Id, errored.UserId, errored.ContainerId, SteamPersistentContainerName, errored.ExpiresAt, DateTime.UtcNow, PrefillPlatform.Steam.ToString());
+
+        await daemon.StartPersistentSessionAsync(PrefillPlatform.Steam, ScheduledPrefillConstants.DeriveSystemUserId());
+
+        if (mode == PersistenceMode.FullPersistence)
+        {
+            (string id, Docker.DotNet.Models.ContainerStopParameters stopParams) = Assert.Single(gateway.Stops);
+            Assert.Equal(container.Id, id);
+            Assert.Equal(7u, stopParams.WaitBeforeKillSeconds);
+            Assert.True(gateway.Calls.IndexOf($"Stop:{container.Id}") < gateway.Calls.IndexOf($"Remove:{container.Id}"));
+        }
+        else
+        {
+            Assert.DoesNotContain(gateway.Stops, stop => stop.Parameters.WaitBeforeKillSeconds == 7u);
+        }
+    }
+
+    [Fact]
+    public async Task ErroredSessionReplacedRetryAfterRefusedRemoval_KeptLoginWaitsSevenSecondsAgainAsync()
+    {
+        (_, IDbContextFactory<AppDbContext> database) = NewDatabase();
+        var sessionService = new PrefillSessionService(database, NullLogger<PrefillSessionService>.Instance);
+        var gateway = new RecordingContainerGateway();
+        using var daemon = new TestSteamDaemon(
+            MakeDeps(database, sessionService, Config(PersistenceMode.FullPersistence, steamEnabled: true)), gateway, () => new FakeReconnectDaemonClient());
+        DaemonSession errored = InjectedPersistentSession(daemon, new FakeReconnectDaemonClient());
+        FakeContainer container = gateway.AddContainer(RunningPersistentContainer(errored.Id));
+        errored.ContainerId = container.Id;
+        errored.ContainerName = SteamPersistentContainerName;
+        errored.Status = DaemonSessionStatus.Failed;
+        await sessionService.CreateSessionAsync(
+            errored.Id, errored.UserId, errored.ContainerId, SteamPersistentContainerName, errored.ExpiresAt, DateTime.UtcNow, PrefillPlatform.Steam.ToString());
+        gateway.HoldStopContainer = true;
+        gateway.FailNextKillContainer(RecordingContainerGateway.NoAnswer());
+        gateway.FailNextRemoveContainer(new DockerApiException(HttpStatusCode.InternalServerError, "refused"));
+
+        Assert.NotNull(await Record.ExceptionAsync(() =>
+            daemon.StartPersistentSessionAsync(PrefillPlatform.Steam, ScheduledPrefillConstants.DeriveSystemUserId())));
+        gateway.HoldStopContainer = false;
+
+        await daemon.StartPersistentSessionAsync(PrefillPlatform.Steam, ScheduledPrefillConstants.DeriveSystemUserId());
+
+        Assert.Equal(2, gateway.Stops.Count);
+        Assert.All(gateway.Stops, stop =>
+        {
+            Assert.Equal(container.Id, stop.Id);
+            Assert.Equal(7u, stop.Parameters.WaitBeforeKillSeconds);
+        });
+    }
+
+    [Fact]
+    public async Task ReadoptExtraRunningCopies_KeptLoginStopsSideBySideBeforeRemovalAsync()
+    {
+        (_, IDbContextFactory<AppDbContext> database) = NewDatabase();
+        var sessionService = new PrefillSessionService(database, NullLogger<PrefillSessionService>.Instance);
+        string activeSessionId = await SeedActivePersistentRowAsync(sessionService, DateTime.UtcNow.AddDays(30));
+        var gateway = new RecordingContainerGateway();
+        FakeContainer extraOne = RunningPersistentContainer("extra-1", $"{SteamPersistentContainerName}-1");
+        extraOne.Labels["lancache.prefill.install"] = TestInstallId;
+        FakeContainer extraTwo = RunningPersistentContainer("extra-2", $"{SteamPersistentContainerName}-2");
+        extraTwo.Labels["lancache.prefill.install"] = TestInstallId;
+        FakeContainer stoppedExtra = StoppedPersistentContainer("extra-stopped");
+        stoppedExtra.Name = $"{SteamPersistentContainerName}-3";
+        stoppedExtra.Labels["lancache.prefill.install"] = TestInstallId;
+        FakeContainer target = RunningPersistentContainer(activeSessionId);
+        target.Labels["lancache.prefill.install"] = TestInstallId;
+        gateway.AddContainer(extraOne);
+        gateway.AddContainer(extraTwo);
+        gateway.AddContainer(stoppedExtra);
+        gateway.AddContainer(target);
+        int entered = 0;
+        var bothEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        gateway.OnStop = async () =>
+        {
+            if (Interlocked.Increment(ref entered) == 2)
+            {
+                bothEntered.TrySetResult();
+            }
+            await bothEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        };
+        using var daemon = new TestSteamDaemon(
+            MakeDeps(database, sessionService, Config(PersistenceMode.KeepAcrossRestart, steamEnabled: true)), gateway);
+
+        await daemon.StartAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(2, gateway.Stops.Count);
+        Assert.All(gateway.Stops, stop => Assert.Equal(7u, stop.Parameters.WaitBeforeKillSeconds));
+        Assert.DoesNotContain(gateway.Stops, stop => stop.Id == stoppedExtra.Id);
+        int firstRunningExtraRemove = gateway.Calls.FindIndex(call =>
+            gateway.Stops.Any(stop => call == $"Remove:{stop.Id}"));
+        int lastStopIndex = gateway.Calls.FindLastIndex(call => call.StartsWith("Stop:", StringComparison.Ordinal));
+        Assert.True(firstRunningExtraRemove > lastStopIndex);
+    }
+
+    [Fact]
+    public async Task StartExtraRunningCopies_KeptLoginStopsSideBySideBeforeRemovalAsync()
+    {
+        (_, IDbContextFactory<AppDbContext> database) = NewDatabase();
+        var sessionService = new PrefillSessionService(database, NullLogger<PrefillSessionService>.Instance);
+        string activeSessionId = await SeedActivePersistentRowAsync(sessionService, DateTime.UtcNow.AddDays(30));
+        var gateway = new RecordingContainerGateway();
+        FakeContainer extraOne = RunningPersistentContainer("extra-1", ScopedSteamContainerName);
+        extraOne.Labels["lancache.prefill.install"] = TestInstallId;
+        FakeContainer extraTwo = RunningPersistentContainer("extra-2", ScopedSteamContainerName);
+        extraTwo.Labels["lancache.prefill.install"] = TestInstallId;
+        FakeContainer stoppedExtra = StoppedPersistentContainer("extra-stopped");
+        stoppedExtra.Name = ScopedSteamContainerName;
+        stoppedExtra.Labels["lancache.prefill.install"] = TestInstallId;
+        FakeContainer target = RunningPersistentContainer(activeSessionId, ScopedSteamContainerName);
+        target.Labels["lancache.prefill.install"] = TestInstallId;
+        gateway.AddContainer(extraOne);
+        gateway.AddContainer(extraTwo);
+        gateway.AddContainer(stoppedExtra);
+        gateway.AddContainer(target);
+        int entered = 0;
+        var bothEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        gateway.OnStop = async () =>
+        {
+            if (Interlocked.Increment(ref entered) == 2)
+            {
+                bothEntered.TrySetResult();
+            }
+            await bothEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        };
+        using var daemon = new TestSteamDaemon(
+            MakeDeps(database, sessionService, Config(PersistenceMode.KeepAcrossRestart, steamEnabled: true)), gateway);
+
+        await daemon.CreateSessionAsync(ScheduledPrefillConstants.DeriveSystemUserId(), isPersistent: true)
+            .WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(2, gateway.Stops.Count);
+        Assert.All(gateway.Stops, stop => Assert.Equal(7u, stop.Parameters.WaitBeforeKillSeconds));
+        Assert.DoesNotContain(gateway.Stops, stop => stop.Id == stoppedExtra.Id);
+        int firstRunningExtraRemove = gateway.Calls.FindIndex(call =>
+            gateway.Stops.Any(stop => call == $"Remove:{stop.Id}"));
+        int lastStopIndex = gateway.Calls.FindLastIndex(call => call.StartsWith("Stop:", StringComparison.Ordinal));
+        Assert.True(firstRunningExtraRemove > lastStopIndex);
+    }
+
+    [Theory]
+    [InlineData(PrefillPlatform.Riot, "riot-prefill-persistent")]
+    [InlineData(PrefillPlatform.BattleNet, "battlenet-prefill-persistent")]
+    public async Task ExtraRunningCopies_ServiceWithoutLoginDoesNotWait_KeptLoginAsync(
+        PrefillPlatform platform, string containerName)
+    {
+        (_, IDbContextFactory<AppDbContext> database) = NewDatabase();
+        var sessionService = new PrefillSessionService(database, NullLogger<PrefillSessionService>.Instance);
+        string activeSessionId = await SeedActivePersistentRowAsync(sessionService, DateTime.UtcNow.AddDays(30), platform, containerName);
+        var gateway = new RecordingContainerGateway();
+        FakeContainer extraOne = RunningPersistentContainer("extra-1", $"{containerName}-1", platform);
+        extraOne.Labels["lancache.prefill.install"] = TestInstallId;
+        FakeContainer extraTwo = RunningPersistentContainer("extra-2", $"{containerName}-2", platform);
+        extraTwo.Labels["lancache.prefill.install"] = TestInstallId;
+        FakeContainer target = RunningPersistentContainer(activeSessionId, containerName, platform);
+        target.Labels["lancache.prefill.install"] = TestInstallId;
+        gateway.AddContainer(extraOne);
+        gateway.AddContainer(extraTwo);
+        gateway.AddContainer(target);
+        using PrefillDaemonServiceBase daemon = BuildDaemon(
+            platform,
+            MakeDeps(database, sessionService, Config(PersistenceMode.FullPersistence, steamEnabled: true)),
+            gateway);
+
+        await daemon.StartAsync(CancellationToken.None);
+
+        Assert.DoesNotContain(gateway.Stops, stop => stop.Parameters.WaitBeforeKillSeconds == 7u);
+        Assert.Equal(2, gateway.Removals.Count);
+    }
+
+    [Theory]
+    [InlineData(PersistenceMode.KillOnRestart)]
+    [InlineData(PersistenceMode.KeepAcrossRestart)]
+    [InlineData(PersistenceMode.FullPersistence)]
+    public async Task StartFailedAdoption_KeptLoginWaitsSevenSecondsOnlyWithFullAsync(PersistenceMode mode)
+    {
+        (_, IDbContextFactory<AppDbContext> database) = NewDatabase();
+        var sessionService = new PrefillSessionService(database, NullLogger<PrefillSessionService>.Instance);
+        string sessionId = await SeedActivePersistentRowAsync(sessionService, DateTime.UtcNow.AddDays(30));
+        var gateway = new RecordingContainerGateway();
+        FakeContainer container = RunningPersistentContainer(sessionId, ScopedSteamContainerName);
+        container.Labels["lancache.prefill.install"] = TestInstallId;
+        container.Env.Remove("PREFILL_SOCKET_SECRET=deadbeefsecret");
+        gateway.AddContainer(container);
+        using var daemon = new TestSteamDaemon(
+            MakeDeps(database, sessionService, Config(mode, steamEnabled: true)), gateway);
+
+        await daemon.StartPersistentSessionAsync(PrefillPlatform.Steam, ScheduledPrefillConstants.DeriveSystemUserId());
+
+        if (mode == PersistenceMode.FullPersistence)
+        {
+            (string id, Docker.DotNet.Models.ContainerStopParameters stopParams) = Assert.Single(gateway.Stops);
+            Assert.Equal(container.Id, id);
+            Assert.Equal(7u, stopParams.WaitBeforeKillSeconds);
+            Assert.True(gateway.Calls.IndexOf($"Stop:{container.Id}") < gateway.Calls.IndexOf($"Remove:{container.Id}"));
+        }
+        else
+        {
+            Assert.DoesNotContain(gateway.Stops, stop => stop.Parameters.WaitBeforeKillSeconds == 7u);
+        }
+    }
+
+    [Theory]
+    [InlineData(PersistenceMode.KillOnRestart)]
+    [InlineData(PersistenceMode.KeepAcrossRestart)]
+    [InlineData(PersistenceMode.FullPersistence)]
+    public async Task StartFailedBuild_KeptLoginWaitsSevenSecondsOnlyWithFullAsync(PersistenceMode mode)
+    {
+        (_, IDbContextFactory<AppDbContext> database) = NewDatabase();
+        var sessionService = new PrefillSessionService(database, NullLogger<PrefillSessionService>.Instance);
+        var gateway = new RecordingContainerGateway();
+        using var daemon = new TestSteamDaemon(
+            MakeDeps(database, sessionService, Config(mode, steamEnabled: true)),
+            gateway,
+            () => new FakeReconnectDaemonClient
+            {
+                ConnectHandler = _ => throw new IOException("handshake lost")
+            });
+        await daemon.StartAsync(CancellationToken.None);
+
+        Assert.NotNull(await Record.ExceptionAsync(() =>
+            daemon.StartPersistentSessionAsync(PrefillPlatform.Steam, ScheduledPrefillConstants.DeriveSystemUserId())));
+
+        string createdId = Assert.Single(gateway.Removals).Id;
+        if (mode == PersistenceMode.FullPersistence)
+        {
+            (string id, Docker.DotNet.Models.ContainerStopParameters stopParams) = Assert.Single(gateway.Stops);
+            Assert.Equal(createdId, id);
+            Assert.Equal(7u, stopParams.WaitBeforeKillSeconds);
+            Assert.True(gateway.Calls.IndexOf($"Stop:{createdId}") < gateway.Calls.IndexOf($"Remove:{createdId}"));
+        }
+        else
+        {
+            Assert.DoesNotContain(gateway.Stops, stop => stop.Parameters.WaitBeforeKillSeconds == 7u);
+        }
+    }
+
+    [Fact]
+    public async Task StartExitedBuild_DoesNotWait_KeptLoginAsync()
+    {
+        (_, IDbContextFactory<AppDbContext> database) = NewDatabase();
+        var sessionService = new PrefillSessionService(database, NullLogger<PrefillSessionService>.Instance);
+        var gateway = new RecordingContainerGateway { ExitOnStart = true };
+        using var daemon = new TestSteamDaemon(
+            MakeDeps(database, sessionService, Config(PersistenceMode.FullPersistence, steamEnabled: true)), gateway);
+        await daemon.StartAsync(CancellationToken.None);
+
+        Assert.NotNull(await Record.ExceptionAsync(() =>
+            daemon.StartPersistentSessionAsync(PrefillPlatform.Steam, ScheduledPrefillConstants.DeriveSystemUserId())));
+
+        Assert.DoesNotContain(gateway.Stops, stop => stop.Parameters.WaitBeforeKillSeconds == 7u);
+        Assert.Single(gateway.Removals);
+    }
+
+    [Theory]
+    [InlineData(PersistenceMode.KillOnRestart)]
+    [InlineData(PersistenceMode.KeepAcrossRestart)]
+    [InlineData(PersistenceMode.FullPersistence)]
+    public async Task StartNameConflictRunningAlwaysOn_KeptLoginWaitsSevenSecondsOnlyWithFullAsync(PersistenceMode mode)
+    {
+        (_, IDbContextFactory<AppDbContext> database) = NewDatabase();
+        var sessionService = new PrefillSessionService(database, NullLogger<PrefillSessionService>.Instance);
+        var gateway = new RecordingContainerGateway { CreateConflicts = 3 };
+        using var daemon = new TestSteamDaemon(
+            MakeDeps(database, sessionService, Config(mode, steamEnabled: true)), gateway);
+        await daemon.StartAsync(CancellationToken.None);
+        FakeContainer holder = RunningPersistentContainer("name-holder", ScopedSteamContainerName);
+        holder.Labels["lancache.prefill.install"] = TestInstallId;
+        gateway.OnList = () =>
+        {
+            // Once all three conflict retries are spent, the next list is ForceRemoveContainersByExactNameAsync.
+            if (gateway.CreateConflicts == 0 && !gateway.ContainsContainer(holder.Id))
+            {
+                gateway.AddContainer(holder);
+            }
+            return Task.CompletedTask;
+        };
+
+        await daemon.StartPersistentSessionAsync(PrefillPlatform.Steam, ScheduledPrefillConstants.DeriveSystemUserId());
+
+        if (mode == PersistenceMode.FullPersistence)
+        {
+            (string id, Docker.DotNet.Models.ContainerStopParameters stopParams) = Assert.Single(gateway.Stops);
+            Assert.Equal(holder.Id, id);
+            Assert.Equal(7u, stopParams.WaitBeforeKillSeconds);
+            Assert.True(gateway.Calls.IndexOf($"Stop:{holder.Id}") < gateway.Calls.IndexOf($"Remove:{holder.Id}"));
+        }
+        else
+        {
+            Assert.DoesNotContain(gateway.Stops, stop => stop.Parameters.WaitBeforeKillSeconds == 7u);
+        }
+    }
+
+    [Theory]
+    [InlineData("refused")]
+    [InlineData("timeout")]
+    [InlineData("not-found")]
+    public async Task ReadoptFaultStopFails_KeptLoginStillRemovesAndRebuildsAsync(string stopFailure)
+    {
+        (_, IDbContextFactory<AppDbContext> database) = NewDatabase();
+        var sessionService = new PrefillSessionService(database, NullLogger<PrefillSessionService>.Instance);
+        string sessionId = await SeedActivePersistentRowAsync(sessionService, DateTime.UtcNow.AddDays(30));
+        var gateway = new RecordingContainerGateway();
+        FakeContainer container = RunningPersistentContainer(sessionId);
+        container.Env.Remove("PREFILL_SOCKET_SECRET=deadbeefsecret");
+        gateway.AddContainer(container);
+        gateway.OnStop = () => stopFailure switch
+        {
+            "refused" => Task.FromException(new DockerApiException(HttpStatusCode.InternalServerError, "refused")),
+            "timeout" => Task.FromException(RecordingContainerGateway.NoAnswer()),
+            "not-found" => Task.FromException(new DockerContainerNotFoundException(HttpStatusCode.NotFound, "not found")),
+            _ => throw new ArgumentOutOfRangeException(nameof(stopFailure))
+        };
+        using var daemon = new TestSteamDaemon(
+            MakeDeps(database, sessionService, Config(PersistenceMode.FullPersistence, steamEnabled: true)), gateway);
+
+        await daemon.StartAsync(CancellationToken.None);
+
+        Assert.False(gateway.ContainsContainer(container.Id));
+        Assert.Equal(1, gateway.CountOf("Create:"));
+        Assert.NotNull(daemon.GetActivePersistentSession());
+    }
+
+    [Fact]
+    public async Task ExplicitStopPersistent_KeptLoginDoesNotWaitSevenSecondsAsync()
+    {
+        (_, IDbContextFactory<AppDbContext> database) = NewDatabase();
+        var sessionService = new PrefillSessionService(database, NullLogger<PrefillSessionService>.Instance);
+        var gateway = new RecordingContainerGateway();
+        using var daemon = new TestSteamDaemon(
+            MakeDeps(database, sessionService, Config(PersistenceMode.FullPersistence, steamEnabled: true)), gateway);
+        DaemonSession session = await RegisterAlwaysOnAsync(daemon, gateway, sessionService, new FakeReconnectDaemonClient());
+
+        await daemon.StopPersistentSessionAsync(session.Id, "admin");
+
+        Assert.DoesNotContain(gateway.Stops, stop => stop.Parameters.WaitBeforeKillSeconds == 7u);
+        Assert.False(gateway.ContainsContainer(session.ContainerId));
+    }
+
+    [Fact]
+    public async Task ReadoptStoppedSession_KeptLoginDoesNotWaitAndDoesNotBuildAsync()
+    {
+        (_, IDbContextFactory<AppDbContext> database) = NewDatabase();
+        var sessionService = new PrefillSessionService(database, NullLogger<PrefillSessionService>.Instance);
+        string sessionId = await SeedActivePersistentRowAsync(sessionService, DateTime.UtcNow.AddDays(30));
+        await sessionService.TerminateSessionAsync(sessionId, "admin stop");
+        var gateway = new RecordingContainerGateway();
+        FakeContainer container = gateway.AddContainer(RunningPersistentContainer(sessionId));
+        using var daemon = new TestSteamDaemon(
+            MakeDeps(database, sessionService, Config(PersistenceMode.FullPersistence, steamEnabled: true)), gateway);
+
+        await daemon.StartAsync(CancellationToken.None);
+
+        Assert.DoesNotContain(gateway.Stops, stop => stop.Parameters.WaitBeforeKillSeconds == 7u);
+        Assert.Equal(0, gateway.CountOf("Create:"));
+        Assert.False(gateway.ContainsContainer(container.Id));
     }
 
     [Theory]

@@ -1,6 +1,6 @@
 use crate::cache_utils::{self, CacheSliceKind, ObservedByteRange};
-use crate::log_layout::{open_log_sources, SourceKind};
-use crate::log_reader::LogFileReader;
+use crate::log_layout::{kind_for_stem, logical_stem, open_log_sources, SourceKind};
+use crate::log_reader::{is_permission_error, LogFileReader};
 use crate::parser::{parse_log_line, LogParser};
 use crate::parser_http_detailed::HttpDetailedParser;
 use crate::progress_utils;
@@ -493,6 +493,22 @@ impl CorruptionDetector {
 
         let log_dir = log_dir.as_ref();
         let (source_set, listed_files) = open_log_sources(log_dir)?;
+        let mut status_refused_files = 0usize;
+        for (path, error) in &source_set.unreadable {
+            if path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .and_then(logical_stem)
+                .is_none_or(|stem| kind_for_stem(&stem) != SourceKind::Fallback)
+            {
+                eprintln!(
+                    "WARNING: Skipping unreadable log file {}: {}",
+                    path.display(),
+                    error
+                );
+                status_refused_files = status_refused_files.saturating_add(1);
+            }
+        }
         let log_files: Vec<_> = source_set
             .sources
             .into_iter()
@@ -535,7 +551,11 @@ impl CorruptionDetector {
         // One URL has many MISS lines, so its slice size is read from disk once per scan.
         let mut url_slice_sizes: HashMap<(String, String), u64> = HashMap::new();
         let mut eligible_entries = 0usize;
-        let mut coverage = RepeatedMissCoverage::default();
+        let mut coverage = RepeatedMissCoverage {
+            unreadable_log_files: status_refused_files,
+            ..RepeatedMissCoverage::default()
+        };
+        let mut refused_open_files = 0usize;
 
         for (file_index, (log_file, opened, source_kind)) in log_files.into_iter().enumerate() {
             let file_name = log_file
@@ -568,6 +588,9 @@ impl CorruptionDetector {
                         log_file.path.display(),
                         error
                     );
+                    if is_permission_error(&error) {
+                        refused_open_files = refused_open_files.saturating_add(1);
+                    }
                     coverage.unreadable_log_files = coverage.unreadable_log_files.saturating_add(1);
                     continue;
                 }
@@ -795,7 +818,10 @@ impl CorruptionDetector {
         if coverage.has_gaps() {
             eprintln!("{}", coverage.warning_line());
         }
-        if coverage.unreadable_log_files > 0 {
+        let broken_log_files = coverage
+            .unreadable_log_files
+            .saturating_sub(status_refused_files.saturating_add(refused_open_files));
+        if broken_log_files > 0 || refused_open_files == total_files {
             bail!(
                 "repeated-MISS scan incomplete: {} log file(s) could not be read; no report was produced",
                 coverage.unreadable_log_files

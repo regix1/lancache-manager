@@ -444,6 +444,17 @@ public class CacheClearingService : ScheduledBackgroundService
                 repairToken);
             repairPrepared = true;
 
+            foreach ((string emptyName, _, int dirCount) in validCachePaths)
+            {
+                if (dirCount == 0)
+                {
+                    await _operationStateService.AddRunWarningDatasourceAsync(
+                        operationId,
+                        "common.notifications.warnings.cacheFoldersNothingToClear",
+                        emptyName);
+                }
+            }
+
             _operationTracker.UpdateProgress(operationId, 0, "signalr.cacheClear.starting");
             await ReportProgressAsync(operationId);
             SaveOperationToState(operationId);
@@ -474,10 +485,9 @@ public class CacheClearingService : ScheduledBackgroundService
                 if (dirCount == 0)
                 {
                     _logger.LogInformation($"Datasource {dsName}: no cache directories found; skipping native clear ({dsIndex + 1}/{validCachePaths.Count})");
-                    // Its repair still evicts the downloads that ended before the clear, so the
-                    // record starts work and owes that repair.
+                    // The record still starts work so the run ends cleanly through its repair,
+                    // which leaves this unlaunched datasource's downloads as cached.
                     await _operationStateService.StartWorkAsync(operationId, null, cancellationToken);
-                    clearedDatasourceNames.Add(dsName);
                     continue;
                 }
 
@@ -706,16 +716,19 @@ public class CacheClearingService : ScheduledBackgroundService
                 throw new InvalidOperationException("No cache file could be deleted");
             }
 
-            var datasourceNames = string.Join(", ", validCachePaths.Select(p => p.Name));
-            var successMessage = validCachePaths.Count > 1
-                ? $"Successfully cleared {totalDirsProcessed} cache directories across {validCachePaths.Count} datasources ({datasourceNames})"
+            List<(string Name, string Path, int DirCount)> launchedCachePaths = validCachePaths
+                .Where(p => p.DirCount > 0)
+                .ToList();
+            string datasourceNames = string.Join(", ", launchedCachePaths.Select(p => p.Name));
+            string successMessage = launchedCachePaths.Count > 1
+                ? $"Successfully cleared {totalDirsProcessed} cache directories across {launchedCachePaths.Count} datasources ({datasourceNames})"
                 : $"Successfully cleared {totalDirsProcessed} cache directories";
             // The card words the success from this key and its values, in the reader's language.
-            var successKey = validCachePaths.Count > 1 ? "signalr.cacheClear.clearedAcross" : "signalr.cacheClear.cleared";
+            string successKey = launchedCachePaths.Count > 1 ? "signalr.cacheClear.clearedAcross" : "signalr.cacheClear.cleared";
             var successValues = new Dictionary<string, object?>
             {
                 ["directories"] = totalDirsProcessed,
-                ["count"] = validCachePaths.Count,
+                ["count"] = launchedCachePaths.Count,
                 ["datasources"] = datasourceNames
             };
 
@@ -730,7 +743,7 @@ public class CacheClearingService : ScheduledBackgroundService
                 OperationId: operationId, Success: true, Status: OperationStatus.Completed,
                 Message: successMessage, Canceled: false,
                 FilesDeleted: (int)totalFilesDeleted, DirectoriesProcessed: totalDirsProcessed,
-                BytesDeleted: totalBytesDeleted, DatasourcesCleared: validCachePaths.Count,
+                BytesDeleted: totalBytesDeleted, DatasourcesCleared: launchedCachePaths.Count,
                 Duration: duration, StageKey: successKey, Context: successValues);
 
             // The next size scan estimates this mode from this run instead of from the scanner's
@@ -794,7 +807,7 @@ public class CacheClearingService : ScheduledBackgroundService
             _operationTracker.CompleteOperation(operationId, success: true,
                 onCompleting: _ => publish(completion));
 
-            _logger.LogInformation($"Cache clear completed in {duration:F1} seconds - Cleared {totalDirsProcessed} directories across {validCachePaths.Count} datasource(s)");
+            _logger.LogInformation($"Cache clear completed in {duration:F1} seconds - Cleared {totalDirsProcessed} directories across {launchedCachePaths.Count} datasource(s)");
 
             await ReportProgressAsync(operationId);
 

@@ -433,6 +433,7 @@ public partial class GameCacheDetectionService : IDisposable
         var aggregatedGames = new List<GameCacheInfo>();
         var aggregatedServices = new List<ServiceCacheInfo>();
         var saveStarted = false;
+        bool detectorStarted = false;
         // Set before the pre-check names stored depots, because a cancel during the naming throws.
         bool storedDepotsNamed = false;
 
@@ -649,6 +650,7 @@ public partial class GameCacheDetectionService : IDisposable
                     : $"\"{cachePath}\" \"{outputJson}\"{incrementalFlag}{skipServiceScanFlag} --progress-file \"{progressFilePath}\" --progress --key-scheme {keyScheme}{RustProcessHelper.SliceSizeFlag(_stateService.GetCacheSliceSizeBytes())}";
 
                 var startInfo = _rustProcessHelper.CreateProcessStartInfo(rustBinaryPath, arguments);
+                detectorStarted = true;
 
                 // cache_game_detect.rs emits genuine per-tick percent/context data over stdout
                 // (confirmed by reading the binary directly), so each live stdout event now
@@ -1161,6 +1163,18 @@ public partial class GameCacheDetectionService : IDisposable
         }
         finally
         {
+            if (detectorStarted)
+            {
+                try
+                {
+                    await _notifications.NotifyAllAsync(SignalREvents.PrefillCacheChanged);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "[GameDetection] Failed to broadcast prefill cache change for operation {OperationId}", operationId);
+                }
+            }
+
             // Clean up temporary files in all paths (success, cancel, error)
             foreach (var outputJson in outputJsonFiles)
             {

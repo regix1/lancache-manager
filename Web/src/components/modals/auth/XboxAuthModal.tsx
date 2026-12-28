@@ -123,6 +123,7 @@ export const XboxAuthModal: React.FC<XboxAuthModalProps> = ({
 
   const handleExplicitCancel = () => {
     cancelAuthModalLogin({
+      setIsSubmitting,
       cancelPendingRequest,
       resetAuthForm: actions.resetAuthForm,
       onCancelLogin,

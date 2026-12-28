@@ -3,7 +3,7 @@ import test from 'node:test';
 import React from 'react';
 import { hookStore, turn } from './component-hooks.mjs';
 import { inert as stub, withStubs } from './component-tree.mjs';
-import { failedWith } from './failure-attempt.mjs';
+import { ApiError, changeFailure, failedWith, isUnansweredError } from './failure-attempt.mjs';
 import { bindLifted, liftHookCallback, make, translator } from './transpile-module.mjs';
 
 /**
@@ -19,6 +19,7 @@ import { bindLifted, liftHookCallback, make, translator } from './transpile-modu
 const CLIENTS = 'src/components/features/management/sections/HostnameLookupPane.tsx';
 const HOSTNAMES = 'src/contexts/ClientHostnameContext.tsx';
 const WHOLE_SAVE_FAILED = 'management.sections.clients.hostnames.saveFailed';
+const RESOLVER_NOT_PRIVATE = 'management.sections.clients.hostnames.resolverNotPrivate';
 const LOCALES = ['en', 'zh'].map((locale) => [locale, translator(locale)]);
 const SETTINGS = {
   resolver: '192.168.1.1',
@@ -174,4 +175,50 @@ test('a hostname save cut short by mock mode says which part was not saved', asy
     'no mock-mode point left the form half saved, so the test proves nothing'
   );
   assert.deepEqual(wrong, [], `the hostname save names the wrong outcome: ${wrong.join('; ')}`);
+});
+
+test('a refused DNS server reports its translated key and keeps the typed address', async () => {
+  const failures = [];
+  const draftUpdates = [];
+  const refusalMessage =
+    'resolver must be a private or loopback IPv4 address, or empty to discover one.';
+  const save = bindLifted(liftHookCallback(CLIENTS, 'useCallback', 'hostnames.settingsSaved'), {
+    mockMode: false,
+    savingHostnamesRef: { current: false },
+    setSavingHostnames: () => undefined,
+    setDraft: (update) => draftUpdates.push(update),
+    setHostnameSettings: async () => {
+      throw new ApiError({
+        status: 400,
+        kind: 'http',
+        body: { error: refusalMessage, stageKey: RESOLVER_NOT_PRIVATE },
+        message: refusalMessage
+      });
+    },
+    setHostnamesEnabled: async () => true,
+    hostnameForm: { ...SETTINGS, resolver: '8.8.8.8', enabled: false },
+    hostnamesEnabled: false,
+    onSuccess: () => undefined,
+    setSaveFailure: (update) => {
+      const failure = typeof update === 'function' ? update(null) : update;
+      if (failure !== null) failures.push(failure);
+    },
+    failedWith,
+    getChangeErrorMessage: (error) => changeFailure('', error).text,
+    isUnansweredError,
+    t: (key) => key
+  });
+
+  await save();
+
+  assert.equal(failures.length, 1);
+  assert.equal(failures[0].key, WHOLE_SAVE_FAILED);
+  assert.equal(failures[0].detail, RESOLVER_NOT_PRIVATE);
+  assert.equal(failures[0].unanswered, false);
+  assert.equal(
+    translatedEverywhere(RESOLVER_NOT_PRIVATE),
+    true,
+    `${RESOLVER_NOT_PRIVATE} is missing in en or zh`
+  );
+  assert.deepEqual(draftUpdates, [], 'a refused DNS server must keep the typed address in draft');
 });

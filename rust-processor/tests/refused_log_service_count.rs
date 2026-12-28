@@ -215,3 +215,179 @@ fn a_whole_count_is_used_again_while_no_log_changed() {
         "the log was counted twice"
     );
 }
+
+#[test]
+fn service_count_names_a_refused_link_and_counts_it_once_it_can_be_read() {
+    let temp = tempfile::tempdir().unwrap();
+    let shim = compile_open_deny_shim(temp.path());
+
+    for variable in [
+        "LANCACHE_TEST_STATUS_ERROR_PATH",
+        "LANCACHE_TEST_STATUS_REFUSED_PATH",
+    ] {
+        let case = temp.path().join(format!("link_{variable}"));
+        let logs = case.join("logs");
+        fs::create_dir_all(&logs).unwrap();
+        let target = case.join("steam.log");
+        fs::write(&target, "[steam] one\n".repeat(3)).unwrap();
+        let link = logs.join("steam-access.log.1");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        fs::write(logs.join("steam-access.log"), "[steam] one\n".repeat(2)).unwrap();
+        fs::write(logs.join("blizzard-access.log"), "one\n").unwrap();
+        let progress = case.join("progress.json");
+
+        let (succeeded, written) = run_count(&logs, &progress, &shim, Some((variable, &link)));
+        assert!(succeeded, "{variable}: {written}");
+        assert_eq!(written["status"], "completed", "{variable}: {written}");
+        assert_eq!(
+            written["service_counts"],
+            json!({ "steam": 2, "blizzard": 1 }),
+            "{variable}: {written}"
+        );
+        assert_eq!(
+            written["unreadable_sources"],
+            json!(["steam-access.log.1"]),
+            "{variable}: {written}"
+        );
+
+        let (succeeded, written) = run_count(&logs, &progress, &shim, None);
+        assert!(succeeded, "{variable}: {written}");
+        assert_eq!(
+            written["service_counts"],
+            json!({ "steam": 5, "blizzard": 1 }),
+            "{variable}: {written}"
+        );
+        assert!(written["unreadable_sources"].is_null(), "{variable}: {written}");
+    }
+}
+
+#[test]
+fn corruption_scan_handles_refused_and_broken_logs() {
+    use std::os::unix::fs::symlink;
+    use std::time::UNIX_EPOCH;
+
+    let temp = tempfile::tempdir().unwrap();
+    let shim = compile_open_deny_shim(temp.path());
+    let miss_lines = (0..3)
+        .map(|second| {
+            format!(
+                "[steam] 10.0.2.9 / - - - [03/Jan/2026:12:00:{second:02} +0000] \"GET /depot/424242/chunk/corrupt HTTP/1.1\" 206 1048576 \"-\" \"Test\" \"MISS\" \"cdn.test\" \"bytes=0-1048575\"\n"
+            )
+        })
+        .collect::<String>();
+    let run_scan = |case: &Path, logs: &Path, cache: &Path, env: &[(&str, &std::ffi::OsStr)]| {
+        let report = case.join("report.json");
+        let output = Command::new(env!("CARGO_BIN_EXE_cache_corruption"))
+            .arg("detect")
+            .arg(logs)
+            .arg(cache)
+            .arg(&report)
+            .arg("--scan-started-utc")
+            .arg("2026-01-04T00:00:00Z")
+            .env("LD_PRELOAD", &shim)
+            .env("TZ", "UTC")
+            .envs(env.iter().copied())
+            .output()
+            .unwrap();
+        (output.status.success(), String::from_utf8_lossy(&output.stderr).into_owned(), report)
+    };
+    let setup_cache = |case: &Path| {
+        let cache = case.join("cache");
+        let cached = lancache_processor::cache_utils::calculate_cache_path(
+            &cache,
+            "steam",
+            "/depot/424242/chunk/corrupt",
+            0,
+            lancache_processor::cache_utils::DEFAULT_SLICE_SIZE - 1,
+        );
+        fs::create_dir_all(cached.parent().unwrap()).unwrap();
+        fs::write(&cached, "slice").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&cached)
+            .unwrap()
+            .set_modified(UNIX_EPOCH + Duration::from_secs(1_767_312_000))
+            .unwrap();
+        cache
+    };
+
+    // Status refused (EIO/EACCES) and open denied (EACCES), plain and symlink, beside a readable log.
+    for (variable, is_link) in [
+        ("LANCACHE_TEST_STATUS_ERROR_PATH", false),
+        ("LANCACHE_TEST_STATUS_ERROR_PATH", true),
+        ("LANCACHE_TEST_STATUS_REFUSED_PATH", false),
+        ("LANCACHE_TEST_STATUS_REFUSED_PATH", true),
+        ("LANCACHE_TEST_DENY_PATH", false),
+        ("LANCACHE_TEST_DENY_PATH", true),
+    ] {
+        let case = temp.path().join(format!("warn_{variable}_{is_link}"));
+        let logs = case.join("logs");
+        fs::create_dir_all(&logs).unwrap();
+        let cache = setup_cache(&case);
+        fs::write(logs.join("access.log"), &miss_lines).unwrap();
+        let extra = logs.join("access.log.1");
+        if is_link {
+            let target = case.join("target.log");
+            fs::write(&target, "").unwrap();
+            symlink(&target, &extra).unwrap();
+        } else {
+            fs::write(&extra, "").unwrap();
+        }
+
+        let (ok, stderr, report) = run_scan(&case, &logs, &cache, &[(variable, extra.as_os_str())]);
+        assert!(ok, "{variable} link={is_link}: {stderr}");
+        assert!(stderr.contains("unreadable_log_files=1"), "{variable} link={is_link}: {stderr}");
+        let parsed: Value = serde_json::from_str(&fs::read_to_string(&report).unwrap()).unwrap();
+        assert_eq!(parsed["total"], 1, "{variable} link={is_link}: {parsed}");
+    }
+
+    // Fallback log refusing its status is excluded from unreadable_log_files.
+    {
+        let case = temp.path().join("fallback_status");
+        let logs = case.join("logs");
+        fs::create_dir_all(&logs).unwrap();
+        let cache = setup_cache(&case);
+        fs::write(logs.join("access.log"), &miss_lines).unwrap();
+        let fallback = logs.join("fallback-access.log");
+        fs::write(&fallback, "").unwrap();
+
+        let (ok, stderr, report) = run_scan(
+            &case,
+            &logs,
+            &cache,
+            &[("LANCACHE_TEST_STATUS_ERROR_PATH", fallback.as_os_str())],
+        );
+        assert!(ok, "{stderr}");
+        assert!(!stderr.contains("unreadable_log_files="), "{stderr}");
+        let parsed: Value = serde_json::from_str(&fs::read_to_string(&report).unwrap()).unwrap();
+        assert_eq!(parsed["total"], 1, "{parsed}");
+    }
+
+    // No log could be opened, open failed for another reason, or a log broke while reading -> no report.
+    for (name, variable, extra_name, extra_bytes, expected) in [
+        ("all_open_denied", "LANCACHE_TEST_DENY_PATH", "access.log", b"".as_slice(), "no report was produced"),
+        ("all_status_refused", "LANCACHE_TEST_STATUS_ERROR_PATH", "access.log", b"".as_slice(), "no access log files were found"),
+        ("open_io_error", "LANCACHE_TEST_OPEN_ERROR_PATH", "access.log.1", b"".as_slice(), "no report was produced"),
+        ("broken_archive", "", "access.log.1.gz", b"not a gzip stream".as_slice(), "no report was produced"),
+    ] {
+        let case = temp.path().join(name);
+        let logs = case.join("logs");
+        fs::create_dir_all(&logs).unwrap();
+        let cache = setup_cache(&case);
+        if extra_name != "access.log" {
+            fs::write(logs.join("access.log"), &miss_lines).unwrap();
+        }
+        let target = logs.join(extra_name);
+        fs::write(&target, extra_bytes).unwrap();
+        let env: Vec<(&str, &std::ffi::OsStr)> = if variable.is_empty() {
+            Vec::new()
+        } else {
+            vec![(variable, target.as_os_str())]
+        };
+
+        let (ok, stderr, report) = run_scan(&case, &logs, &cache, &env);
+        assert!(!ok, "{name}: expected failure, stderr={stderr}");
+        assert!(!report.exists(), "{name}: report should not exist");
+        assert!(stderr.contains(expected), "{name}: {stderr}");
+    }
+}

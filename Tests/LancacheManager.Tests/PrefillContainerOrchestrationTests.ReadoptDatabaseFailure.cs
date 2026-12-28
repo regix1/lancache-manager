@@ -1,3 +1,6 @@
+using System.Net;
+using Docker.DotNet;
+using Docker.DotNet.Models;
 using LancacheManager.Core.Services;
 using LancacheManager.Core.Services.SteamPrefill;
 using LancacheManager.Infrastructure.Data;
@@ -241,16 +244,180 @@ public sealed partial class PrefillContainerOrchestrationTests
         string sessionId = await SeedActivePersistentRowAsync(sessions, DateTime.UtcNow.AddDays(30));
         var gateway = new RecordingContainerGateway();
         FakeContainer container = gateway.AddContainer(RunningPersistentContainer(sessionId));
+        int clientCalls = 0;
         using var daemon = new TestSteamDaemon(MakeDeps(database, sessions, Config(mode, steamEnabled: true)), gateway,
-            () => new FakeReconnectDaemonClient
-            {
-                ConnectHandler = _ => throw new FileNotFoundException("The daemon socket is missing.", "daemon.sock")
-            });
+            () => Interlocked.Increment(ref clientCalls) == 1
+                ? new FakeReconnectDaemonClient
+                {
+                    ConnectHandler = _ => throw new FileNotFoundException("The daemon socket is missing.", "daemon.sock")
+                }
+                : new FakeReconnectDaemonClient());
 
         await daemon.StartAsync(CancellationToken.None).WaitAsync(TestTimeout);
 
         Assert.False(gateway.ContainsContainer(container.Id));
+        if (mode == PersistenceMode.FullPersistence)
+        {
+            Assert.Equal(1, gateway.CountOf("Create:"));
+            DaemonSession active = Assert.IsType<DaemonSession>(daemon.GetActivePersistentSession());
+            Assert.NotEqual(container.Id, active.ContainerId);
+            (string id, ContainerStopParameters stopParams) = Assert.Single(gateway.Stops);
+            Assert.Equal(container.Id, id);
+            Assert.Equal(7u, stopParams.WaitBeforeKillSeconds);
+        }
+        else
+        {
+            Assert.Equal(0, gateway.CountOf("Create:"));
+            Assert.Null(daemon.GetActivePersistentSession());
+            Assert.DoesNotContain(gateway.Stops, stop => stop.Parameters.WaitBeforeKillSeconds == 7u);
+        }
+    }
+
+    [Theory]
+    [InlineData("missing-label", PersistenceMode.KillOnRestart)]
+    [InlineData("missing-label", PersistenceMode.KeepAcrossRestart)]
+    [InlineData("missing-label", PersistenceMode.FullPersistence)]
+    [InlineData("missing-secret", PersistenceMode.KillOnRestart)]
+    [InlineData("missing-secret", PersistenceMode.KeepAcrossRestart)]
+    [InlineData("missing-secret", PersistenceMode.FullPersistence)]
+    [InlineData("connect-throws", PersistenceMode.KillOnRestart)]
+    [InlineData("connect-throws", PersistenceMode.KeepAcrossRestart)]
+    [InlineData("connect-throws", PersistenceMode.FullPersistence)]
+    public async Task StartAsync_ReadoptFault_BuiltAgainAndKeptLoginStopByModeAsync(string fault, PersistenceMode mode)
+    {
+        (_, IDbContextFactory<AppDbContext> database) = NewDatabase();
+        var sessions = new PrefillSessionService(database, NullLogger<PrefillSessionService>.Instance);
+        string sessionId = await SeedActivePersistentRowAsync(sessions, DateTime.UtcNow.AddDays(30));
+        var gateway = new RecordingContainerGateway();
+        FakeContainer container = gateway.AddContainer(RunningPersistentContainer(sessionId));
+        int clientCalls = 0;
+        Func<IDaemonClient>? createClient = null;
+        switch (fault)
+        {
+            case "missing-label":
+                container.Labels.Remove("lancache.prefill.sessionId");
+                break;
+            case "missing-secret":
+                container.Env.Remove("PREFILL_SOCKET_SECRET=deadbeefsecret");
+                break;
+            case "connect-throws":
+                createClient = () => Interlocked.Increment(ref clientCalls) == 1
+                    ? throw new InvalidOperationException("simulated connect failure")
+                    : new FakeReconnectDaemonClient();
+                break;
+        }
+        using var daemon = new TestSteamDaemon(
+            MakeDeps(database, sessions, Config(mode, steamEnabled: true)), gateway, createClient);
+
+        await daemon.StartAsync(CancellationToken.None).WaitAsync(TestTimeout);
+
+        Assert.False(gateway.ContainsContainer(container.Id));
+        if (mode == PersistenceMode.FullPersistence)
+        {
+            Assert.Equal(1, gateway.CountOf("Create:"));
+            DaemonSession active = Assert.IsType<DaemonSession>(daemon.GetActivePersistentSession());
+            Assert.NotEqual(container.Id, active.ContainerId);
+            (string id, ContainerStopParameters stopParams) = Assert.Single(gateway.Stops);
+            Assert.Equal(container.Id, id);
+            Assert.Equal(7u, stopParams.WaitBeforeKillSeconds);
+            Assert.True(gateway.Calls.IndexOf($"Stop:{container.Id}") < gateway.Calls.IndexOf($"Remove:{container.Id}"));
+        }
+        else
+        {
+            Assert.Equal(0, gateway.CountOf("Create:"));
+            Assert.Null(daemon.GetActivePersistentSession());
+            Assert.DoesNotContain(gateway.Stops, stop => stop.Parameters.WaitBeforeKillSeconds == 7u);
+        }
+    }
+
+    [Theory]
+    [InlineData("canceled-row")]
+    [InlineData("no-row")]
+    [InlineData("remove-failed")]
+    [InlineData("remove-in-progress")]
+    [InlineData("inspect-timeout")]
+    [InlineData("db-fault")]
+    public async Task StartAsync_ReadoptFaultNotBuiltAgainWhenBlockedAsync(string reason)
+    {
+        (_, IDbContextFactory<AppDbContext> database) = NewDatabase();
+        var contexts = new SwitchableDbContextFactory();
+        contexts.Recover(database);
+        var sessions = new PrefillSessionService(contexts, NullLogger<PrefillSessionService>.Instance);
+        var gateway = new RecordingContainerGateway();
+        string sessionId = reason == "no-row"
+            ? "missing-row-id"
+            : await SeedActivePersistentRowAsync(sessions, DateTime.UtcNow.AddDays(30));
+        FakeContainer container = gateway.AddContainer(RunningPersistentContainer(sessionId));
+        Func<IDaemonClient>? createClient = null;
+        switch (reason)
+        {
+            case "canceled-row":
+                await sessions.TerminateSessionAsync(sessionId, "admin stop");
+                container.Labels.Remove("lancache.prefill.sessionId");
+                break;
+            case "no-row":
+                container.Labels.Remove("lancache.prefill.sessionId");
+                break;
+            case "remove-failed":
+                container.Env.Remove("PREFILL_SOCKET_SECRET=deadbeefsecret");
+                gateway.FailNextRemoveContainer(new DockerApiException(HttpStatusCode.InternalServerError, "refused"));
+                break;
+            case "remove-in-progress":
+                container.Env.Remove("PREFILL_SOCKET_SECRET=deadbeefsecret");
+                gateway.FailNextRemoveContainer(new DockerApiException(HttpStatusCode.Conflict, "removal in progress"));
+                break;
+            case "inspect-timeout":
+                gateway.HoldInspectContainer = true;
+                break;
+            case "db-fault":
+                createClient = () => new FakeReconnectDaemonClient
+                {
+                    ConnectHandler = _ =>
+                    {
+                        contexts.Recover(new TestDbContextFactory(AccountsControllerCancelTests.Unreachable));
+                        return Task.CompletedTask;
+                    }
+                };
+                break;
+        }
+        using var daemon = new TestSteamDaemon(
+            MakeDeps(contexts, sessions, Config(PersistenceMode.FullPersistence, steamEnabled: true)), gateway, createClient);
+
+        await daemon.StartAsync(CancellationToken.None).WaitAsync(TestTimeout);
+
+        Assert.Equal(0, gateway.CountOf("Create:"));
         Assert.Null(daemon.GetActivePersistentSession());
+        if (reason is "remove-failed" or "remove-in-progress")
+        {
+            Assert.True(gateway.ContainsContainer(container.Id));
+            Assert.Single(gateway.Stops);
+        }
+        else if (reason is "inspect-timeout" or "db-fault")
+        {
+            Assert.True(gateway.ContainsContainer(container.Id));
+            Assert.Equal(0, gateway.DestructiveCallCount);
+        }
+    }
+
+    [Fact]
+    public async Task StartAsync_ReadoptRebuildFails_BuiltAgainOnceAndStaysOwedAsync()
+    {
+        (_, IDbContextFactory<AppDbContext> database) = NewDatabase();
+        var sessions = new PrefillSessionService(database, NullLogger<PrefillSessionService>.Instance);
+        string sessionId = await SeedActivePersistentRowAsync(sessions, DateTime.UtcNow.AddDays(30));
+        var gateway = new RecordingContainerGateway();
+        FakeContainer container = gateway.AddContainer(RunningPersistentContainer(sessionId));
+        container.Env.Remove("PREFILL_SOCKET_SECRET=deadbeefsecret");
+        gateway.FailNextCreateContainer(new IOException("simulated create failure"));
+        using var daemon = new TestSteamDaemon(
+            MakeDeps(database, sessions, Config(PersistenceMode.FullPersistence, steamEnabled: true)), gateway);
+
+        await daemon.StartAsync(CancellationToken.None).WaitAsync(TestTimeout);
+
+        Assert.False(gateway.ContainsContainer(container.Id));
+        Assert.Equal(1, gateway.CountOf("Create:"));
+        Assert.Null(daemon.GetActivePersistentSession());
+        Assert.True(daemon.RecreateAwaitsFirstImageCheck);
     }
 
     private static void AssertKept(ReadoptRefusal test)

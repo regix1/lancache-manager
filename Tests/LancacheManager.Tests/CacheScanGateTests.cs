@@ -1134,6 +1134,59 @@ public sealed class CacheScanGateTests
         Assert.Equal(1, reset.Reset);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ResetEvictionsNotifiesPrefillPagesAfterRowsChangeAsync(bool hasEvicted)
+    {
+        await using TestDatabase database = await TestDatabase.CreateAsync();
+        if (hasEvicted)
+        {
+            await using var seed = new AppDbContext(database.Options);
+            seed.Downloads.Add(new Download
+            {
+                Service = "steam", ClientIp = "127.0.0.1", Datasource = "Default", IsEvicted = true,
+                SteamAppId = 570, CacheHitBytes = 1024,
+                StartTimeUtc = DateTime.UtcNow, EndTimeUtc = DateTime.UtcNow
+            });
+            seed.CachedGameDetections.Add(new CachedGameDetection
+            {
+                SteamAppId = 570,
+                GameName = "Dota 2",
+                Service = "steam",
+                IsEvicted = true
+            });
+            await seed.SaveChangesAsync();
+        }
+        await using var requestContext = new AppDbContext(database.Options);
+        var tracker = new UnifiedOperationTracker(
+            new ProcessManager(NullLogger<ProcessManager>.Instance), NullLogger<UnifiedOperationTracker>.Instance);
+        var queue = new OperationWaitlistService(tracker,
+            OperationConflictTestServices.Create(tracker, NullLogger<OperationConflictChecker>.Instance),
+            NullLogger<OperationWaitlistService>.Instance);
+        var notifications = DispatchProxy.Create<ISignalRNotificationService, RecordingNotifications>();
+        RecordingNotifications recorder = (RecordingNotifications)(object)notifications;
+        bool? rowsResetWhenNotified = null;
+        recorder.OnSend = eventName =>
+        {
+            if (eventName == SignalREvents.PrefillCacheChanged)
+            {
+                using var check = new AppDbContext(database.Options);
+                rowsResetWhenNotified = !check.Downloads.Any(row => row.IsEvicted)
+                    && !check.CachedGameDetections.Any(row => row.IsEvicted);
+            }
+        };
+        StatsController controller = NewStatsController(
+            requestContext, tracker, queue, OperationConflictTestServices.Owner, NewReconciliation(database), notifications);
+
+        ActionResult<EvictionResetResponse> result = await controller.ResetEvictionsAsync();
+
+        EvictionResetResponse reset = Assert.IsType<EvictionResetResponse>(Assert.IsType<OkObjectResult>(result.Result).Value);
+        Assert.Equal(hasEvicted ? 1 : 0, reset.Reset);
+        Assert.Equal(1, recorder.Sent.Count(eventName => eventName == SignalREvents.PrefillCacheChanged));
+        Assert.True(rowsResetWhenNotified);
+    }
+
     /// <summary>
     /// A pending repair rewrites the evicted flags itself, so a reset is refused until the repair
     /// ends and accepted straight after.
@@ -1322,11 +1375,15 @@ public sealed class CacheScanGateTests
 
         internal List<string> Sent { get; } = [];
 
+        internal Action<string>? OnSend { get; set; }
+
         internal Task<object?> FirstPayload => _firstPayload.Task;
 
         protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
         {
-            Sent.Add((string)args![0]!);
+            string eventName = (string)args![0]!;
+            Sent.Add(eventName);
+            OnSend?.Invoke(eventName);
             _firstPayload.TrySetResult(args.Length > 1 ? args[1] : null);
             return Task.CompletedTask;
         }
@@ -1337,11 +1394,13 @@ public sealed class CacheScanGateTests
         IUnifiedOperationTracker tracker,
         IOperationWaitlist queue,
         OperationStateService owner,
-        CacheReconciliationService? reconciliation = null)
+        CacheReconciliationService? reconciliation = null,
+        ISignalRNotificationService? notifications = null)
     {
         var controller = (StatsController)RuntimeHelpers.GetUninitializedObject(typeof(StatsController));
         SetField(controller, "_context", requestContext);
-        SetField(controller, "_notifications", DispatchProxy.Create<ISignalRNotificationService, RecordingNotifications>());
+        SetField(controller, "_notifications",
+            notifications ?? DispatchProxy.Create<ISignalRNotificationService, RecordingNotifications>());
         SetField(controller, "_operationTracker", tracker);
         SetField(controller, "_operationQueue", queue);
         SetField(controller, "_operationStateService", owner);

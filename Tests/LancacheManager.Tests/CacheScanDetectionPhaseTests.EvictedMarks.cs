@@ -1,6 +1,7 @@
 using System.Text.Json;
 using LancacheManager.Controllers;
 using LancacheManager.Core.Services;
+using LancacheManager.Hubs;
 using LancacheManager.Infrastructure.Data;
 using LancacheManager.Infrastructure.Services;
 using LancacheManager.Models;
@@ -168,6 +169,85 @@ public sealed partial class CacheScanDetectionPhaseTests
 
         Assert.True(wrong.Count == 0,
             "the repair of a cleared cache left its last steps undone:\n" + string.Join("\n", wrong));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ADetectionThatStartedTheDetectorNotifiesPrefillPagesOnceAsync(bool incremental)
+    {
+        await using GameDetectionVisibilityRaceTests.DetectionRun run = await GameDetectionVisibilityRaceTests.DetectionRun.CreateAsync();
+
+        (OperationInfo terminal, int prefillChanges) = await RunAndCountPrefillChangesAsync(run, incremental);
+
+        Assert.Equal(OperationStatus.Completed, terminal.Status);
+        Assert.Equal(1, prefillChanges);
+    }
+
+    [Fact]
+    public async Task ACanceledDetectionAfterTheDetectorStartedNotifiesPrefillPagesOnceAsync()
+    {
+        await using GameDetectionVisibilityRaceTests.DetectionRun run = await GameDetectionVisibilityRaceTests.DetectionRun.CreateAsync();
+        run.CancelAtStage = "signalr.gameDetect.writing";
+
+        (OperationInfo terminal, int prefillChanges) = await RunAndCountPrefillChangesAsync(run, incremental: false);
+
+        Assert.Equal(OperationStatus.Canceled, terminal.Status);
+        Assert.Equal(1, prefillChanges);
+    }
+
+    [Fact]
+    public async Task AFailedDetectionAfterTheDetectorStartedNotifiesPrefillPagesOnceAsync()
+    {
+        await using GameDetectionVisibilityRaceTests.DetectionRun run = await GameDetectionVisibilityRaceTests.DetectionRun.CreateAsync();
+        run.Measure = (_, _) => throw new InvalidOperationException("detector failed after launch");
+
+        (OperationInfo terminal, int prefillChanges) = await RunAndCountPrefillChangesAsync(run, incremental: false);
+
+        Assert.Equal(OperationStatus.Failed, terminal.Status);
+        Assert.Equal(1, prefillChanges);
+    }
+
+    [Fact]
+    public async Task ADetectionThatEndedBeforeTheDetectorStartedDoesNotNotifyPrefillPagesAsync()
+    {
+        await using GameDetectionVisibilityRaceTests.DetectionRun run = await GameDetectionVisibilityRaceTests.DetectionRun.CreateAsync();
+        run.CancelAtStage = "signalr.gameDetect.starting.full";
+
+        (OperationInfo terminal, int prefillChanges) = await RunAndCountPrefillChangesAsync(run, incremental: false);
+
+        Assert.Equal(OperationStatus.Canceled, terminal.Status);
+        Assert.Equal(0, prefillChanges);
+    }
+
+    private static async Task<(OperationInfo Terminal, int PrefillChanges)> RunAndCountPrefillChangesAsync(
+        GameDetectionVisibilityRaceTests.DetectionRun run,
+        bool incremental)
+    {
+        Func<string, object?, Task>? inner = run.Notifications.OnSend;
+        var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int prefillChanges = 0;
+        run.Notifications.OnSend = (eventName, value) =>
+        {
+            if (eventName == SignalREvents.PrefillCacheChanged)
+            {
+                Interlocked.Increment(ref prefillChanges);
+            }
+            if (eventName == SignalREvents.GameDetectionComplete)
+            {
+                completed.TrySetResult();
+            }
+            return inner is null ? Task.CompletedTask : inner(eventName, value);
+        };
+
+        Guid id = (await run.Detection.StartDetectionAsync(
+            new RunNotice(NotificationMode.All, RunTrigger.Manual),
+            incremental))!.Value;
+        OperationInfo terminal = await run.WaitForTerminalAsync(id).WaitAsync(TimeSpan.FromSeconds(10));
+        await completed.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await run.WaitForCompletedRepairAsync(id);
+        await Task.Delay(100);
+        return (terminal, Volatile.Read(ref prefillChanges));
     }
 
     /// <summary>What the page lists under Evicted Items.</summary>

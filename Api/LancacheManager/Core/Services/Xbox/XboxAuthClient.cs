@@ -80,8 +80,8 @@ public class XboxAuthClient
     /// <summary>
     /// Polls the MSA token endpoint until the user approves the device code. Handles
     /// <c>authorization_pending</c> (keep polling) and <c>slow_down</c> (increase interval). An unreachable
-    /// host or a 5xx answer also increases the interval and polls on; any other error is fatal. Times out at
-    /// the device code's <c>expires_in</c> deadline.
+    /// host, a 5xx answer, or a malformed or empty body also increases the interval and polls on; any other
+    /// error is fatal. Times out at the device code's <c>expires_in</c> deadline.
     /// </summary>
     internal async Task<XboxMsaTokenResponse> PollForTokenAsync(
         XboxDeviceCodeResponse deviceCode,
@@ -114,12 +114,17 @@ public class XboxAuthClient
                 token = await PostTokenFormAsync(form, cancellationToken);
             }
             catch (Exception ex) when (ex is ServiceUnavailableException
-                or HttpRequestException { StatusCode: >= System.Net.HttpStatusCode.InternalServerError })
+                or HttpRequestException { StatusCode: >= System.Net.HttpStatusCode.InternalServerError }
+                or JsonException)
             {
                 interval = interval.Add(TimeSpan.FromSeconds(5));
-                // No further poll fits before the code expires, so this failure ends the sign-in and names the host.
-                if (DateTimeOffset.UtcNow + interval >= deadline) throw;
-                _logger.LogWarning(ex, "Xbox sign-in poll got no answer; polling again");
+                // No further poll fits before the code expires, so this failure ends the sign-in.
+                if (DateTimeOffset.UtcNow + interval >= deadline)
+                {
+                    if (ex is JsonException) break;
+                    throw;
+                }
+                _logger.LogWarning(ex, "Xbox sign-in poll got no usable answer; polling again");
                 continue;
             }
 
@@ -199,7 +204,7 @@ public class XboxAuthClient
             {
                 StageKey = "errors.integration.reauthenticationRequired"
             };
-        return token ?? throw new InvalidOperationException("Microsoft returned an empty token response.");
+        return token ?? throw new JsonException("Microsoft returned an empty token response.");
     }
 
     #endregion

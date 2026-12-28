@@ -46,7 +46,7 @@ public abstract partial class PrefillDaemonServiceBase
     /// <summary>
     /// Terminates a session and cleans up resources
     /// </summary>
-    /// <param name="force">If true, kills the container immediately without graceful shutdown</param>
+    /// <param name="force">If true, skips the daemon shutdown and 1-second stop before removal. A teardown that keeps its login still waits <see cref="KeptLoginStopSeconds"/> seconds for Docker to stop the container first.</param>
     /// <param name="keepLogin">If true, a persistent session is not logged out, so its saved login stays on the volume</param>
     /// <param name="reasonKey">Translation key of this kind of stop. The session-ended event carries it to the owner's tabs, and each run the stop cancels stores it as its reason, so its history row says which stop ended it</param>
     public Task TerminateSessionAsync(string sessionId, string reason = "User requested", bool force = false, string? terminatedBy = null, bool keepLogin = false, string reasonKey = StoppedReasonKey)
@@ -335,16 +335,62 @@ public abstract partial class PrefillDaemonServiceBase
         }
     }
 
+    // Above the daemons' 6-second shutdown limit (StopTimeout / StopLimit) so a renewal can finish writing,
+    // and below the Docker gateway's 10-second short-call limit so the stop returns before timing out.
+    private const int KeptLoginStopSeconds = 7;
+
+    private async Task StopContainerKeepingLoginAsync(string containerId, bool onlyWithFullPersistence = false)
+    {
+        if (!Platform.RequiresLogin() || _daemonStopBudget.CanBeCanceled)
+        {
+            return;
+        }
+        if (onlyWithFullPersistence)
+        {
+            ScheduledPrefillConfigDto? config = _stateService.GetScheduledPrefillConfig();
+            if (config == null || config.GetEffectivePersistenceMode(Platform) != PersistenceMode.FullPersistence)
+            {
+                return;
+            }
+        }
+        try
+        {
+            await _containerGateway.StopContainerAsync(
+                containerId,
+                new ContainerStopParameters { WaitBeforeKillSeconds = KeptLoginStopSeconds },
+                CancellationToken.None);
+        }
+        catch (DockerContainerNotFoundException)
+        {
+            _logger.LogDebug("Container {ContainerId} was already gone before its stop", ShortContainerId(containerId));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Container stop failed for {ContainerId}; forcing removal", ShortContainerId(containerId));
+        }
+    }
+
     private async Task StopContainerAsync(SessionTermination termination, bool force)
     {
-        var session = termination.Session;
+        DaemonSession session = termination.Session;
         if (session.IsPersistent && termination.ImageChange is null && !termination.KeepLogin)
             await TryBestEffortLogoutAsync(session, "session stop/teardown");
         if (string.IsNullOrEmpty(session.ContainerId))
             return;
+        bool keepsLogin = session.IsPersistent
+            && (termination.ImageChange is { Canceled: false }
+                || (termination.ImageChange is null && termination.KeepLogin
+                    && await ShouldPreserveVolumeLoginAsync(session, involuntaryRecreate: true)));
         bool removalStarted;
         lock (_terminationSync) removalStarted = termination.Removal != null;
-        if (!force && !removalStarted)
+        if (keepsLogin)
+        {
+            if (!removalStarted)
+            {
+                await StopContainerKeepingLoginAsync(session.ContainerId);
+            }
+        }
+        else if (!force && !removalStarted)
         {
             try
             {

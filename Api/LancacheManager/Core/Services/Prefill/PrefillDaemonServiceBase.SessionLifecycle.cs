@@ -1072,6 +1072,9 @@ public abstract partial class PrefillDaemonServiceBase
                 }
             }
 
+            await Task.WhenAll(decision.ExtrasToRemove
+                .Where(extra => string.Equals(extra.State, "running", StringComparison.OrdinalIgnoreCase))
+                .Select(extra => StopContainerKeepingLoginAsync(extra.ID)));
             foreach (var extra in decision.ExtrasToRemove)
             {
                 _logger.LogInformation(
@@ -1100,6 +1103,7 @@ public abstract partial class PrefillDaemonServiceBase
                     _logger.LogWarning(
                         "Adoption of persistent {ServiceName} container {Id} did not produce an active session; removing it and creating fresh",
                         ServiceName, ShortContainerId(target.ID));
+                    await StopContainerKeepingLoginAsync(target.ID, onlyWithFullPersistence: true);
                 }
 
                 // The container holds the fixed name with no session. Remove it, then create a fresh one below.
@@ -1464,6 +1468,7 @@ public abstract partial class PrefillDaemonServiceBase
             await persistentContainerCreated(sessionId, containerId, containerName);
         }
 
+        bool containerRunning = false;
         try
         {
             var started = await _containerGateway.StartContainerAsync(containerId, null, cancellationToken);
@@ -1520,6 +1525,7 @@ public abstract partial class PrefillDaemonServiceBase
                 }
 
                 _logger.LogInformation("Container {ContainerId} verified running for session {SessionId}", containerId, sessionId);
+                containerRunning = true;
             }
             catch (DockerContainerNotFoundException)
             {
@@ -1588,7 +1594,6 @@ public abstract partial class PrefillDaemonServiceBase
                     isPersistent,
                     ipAddress,
                     userAgent,
-                    networkDiagnostics: null,
                     prefillAddresses,
                     envHasRequestCeiling: true,
                     isReconnect: false,
@@ -1628,6 +1633,10 @@ public abstract partial class PrefillDaemonServiceBase
             {
                 if (_terminations.ContainsKey(sessionId))
                     throw;
+            }
+            if (isPersistent && containerRunning)
+            {
+                await StopContainerKeepingLoginAsync(containerId, onlyWithFullPersistence: true);
             }
             try
             {
@@ -1701,7 +1710,6 @@ public abstract partial class PrefillDaemonServiceBase
         bool isPersistent,
         string? ipAddress,
         string? userAgent,
-        NetworkDiagnostics? networkDiagnostics,
         IReadOnlyList<string> prefillAddresses,
         bool envHasRequestCeiling,
         bool isReconnect,
@@ -1745,7 +1753,6 @@ public abstract partial class PrefillDaemonServiceBase
             OperatingSystem = os,
             Browser = browser,
             LastSeenAt = DateTime.UtcNow,
-            NetworkDiagnostics = networkDiagnostics,
             SocketPath = useTcpMode ? null : socketPath
         };
         if (isReconnect && InitialAuthState != DaemonAuthState.Authenticated)
@@ -1949,11 +1956,7 @@ public abstract partial class PrefillDaemonServiceBase
             // Pre-registration: this session was never in _sessions, so StopAsync's snapshot can never see
             // it - the create is its sole owner and must tear it down (wasRegistered: false).
             await RejectEscapedCreateAsync(session, involuntaryRecreate, wasRegistered: false, cancellationToken: cancellationToken);
-            throw new ServiceUnavailableException(
-                $"{ServiceName} daemon is shutting down; refusing to register a new session.")
-            {
-                StageKey = "errors.prefill.shuttingDown"
-            };
+            throw ShuttingDown();
         }
 
         await GetAudienceAsync(session);
@@ -1984,11 +1987,7 @@ public abstract partial class PrefillDaemonServiceBase
             // Reject as a registered owner (wasRegistered: true) - RejectEscapedCreateAsync tears down only
             // if it still owns the session; if shutdown already won the TryRemove it leaves the client alone.
             await RejectEscapedCreateAsync(session, involuntaryRecreate, wasRegistered: true, cancellationToken: cancellationToken);
-            throw new ServiceUnavailableException(
-                $"{ServiceName} daemon is shutting down; refusing to register a new session.")
-            {
-                StageKey = "errors.prefill.shuttingDown"
-            };
+            throw ShuttingDown();
         }
 
         // Persist session to database for admin visibility and orphan tracking. On reconnect the backing
@@ -2120,11 +2119,7 @@ public abstract partial class PrefillDaemonServiceBase
         // so a fresh Active row / EventSessionCreated can never materialize after termination completed.
         if (await RollBackCreateIfShuttingDownAsync(session, involuntaryRecreate, isReconnect, cancellationToken))
         {
-            throw new ServiceUnavailableException(
-                $"{ServiceName} daemon is shutting down; refusing to register a new session.")
-            {
-                StageKey = "errors.prefill.shuttingDown"
-            };
+            throw ShuttingDown();
         }
 
         // Send session creation to the account holders for real-time updates

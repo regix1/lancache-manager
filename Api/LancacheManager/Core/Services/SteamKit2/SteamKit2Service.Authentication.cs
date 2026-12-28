@@ -191,6 +191,10 @@ public partial class SteamKit2Service
                     LoginID = _steamLoginId
                 }, lifetime.Token, logonTimeout: TimeSpan.FromMinutes(2));
 
+                lifetime.Token.ThrowIfCancellationRequested();
+                if (!await _steamAuthRepository.IsLoginSessionCurrentAsync(login, lifetime.Token))
+                    throw new OperationCanceledException();
+
                 lock (_loginOwnerLock)
                 {
                     lifetime.Token.ThrowIfCancellationRequested();
@@ -427,6 +431,23 @@ public partial class SteamKit2Service
         IntegrationLogin? kept = null;
         lock (_loginOwnerLock)
             _steamAuthRepository.CancelIntegrationLogin(caller, attemptId, () => kept = CancelLoginLocked());
+        if (kept is not null) _ = NotifyLoginEndedAsync(kept);
+    }
+
+    public void CancelLoginOfSession(Guid sessionId)
+    {
+        IntegrationLogin? kept = null;
+        lock (_loginOwnerLock)
+            _steamAuthRepository.CancelIntegrationLogin(sessionId, _ => kept = CancelLoginLocked());
+        if (kept is not null) _ = NotifyLoginEndedAsync(kept);
+    }
+
+    private void CancelDroppedLogin(IntegrationLogin dropped)
+    {
+        IntegrationLogin? kept = null;
+        lock (_loginOwnerLock)
+            if (_loginAttempt?.AttemptId == dropped.AttemptId)
+                kept = CancelLoginLocked();
         if (kept is not null) _ = NotifyLoginEndedAsync(kept);
     }
 

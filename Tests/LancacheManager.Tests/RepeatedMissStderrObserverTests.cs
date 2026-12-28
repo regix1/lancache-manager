@@ -22,6 +22,19 @@ public sealed class RepeatedMissStderrObserverTests
         Assert.Contains("unreadable logs=4", entry.Message);
         Assert.Contains("qualified misses without a safe file=5", entry.Message);
         Assert.DoesNotContain("/logs/private", entry.Message);
+        Assert.True(observer.HasUnreadLogs);
+    }
+
+    [Fact]
+    public void MalformedLinesAloneDoNotSetHasUnreadLogs()
+    {
+        var logger = new CapturingLogger();
+        var observer = new RepeatedMissStderrObserver(logger, "primary");
+
+        observer.Observe(
+            "WARNING: repeated-MISS scan coverage gaps: malformed_lines=2 unsupported_ranges=0 unreadable_log_files=0 qualified_without_safe_file=0");
+
+        Assert.False(observer.HasUnreadLogs);
     }
 
     [Theory]

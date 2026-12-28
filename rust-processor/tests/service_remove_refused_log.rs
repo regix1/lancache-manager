@@ -129,3 +129,69 @@ fn a_removal_that_fails_after_a_rewrite_reports_the_lines_it_removed_from_each_s
 
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+#[test]
+fn a_removal_beside_a_refused_link_of_another_service_leaves_the_same_lines_as_without_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let shim = deny_open::compile_open_deny_shim(temp.path());
+
+    let base = temp.path().join("base");
+    let base_logs = base.join("logs");
+    fs::create_dir_all(&base_logs).unwrap();
+    fs::write(base_logs.join("access.log"), TAGGED).unwrap();
+    let (base_ok, base_written) = remove_steam(&shim, &base, None);
+    assert!(base_ok, "{base_written}");
+    let expected = fs::read_to_string(base_logs.join("access.log")).unwrap();
+    assert_eq!(expected, "[blizzard] two\n");
+
+    for variable in [
+        "LANCACHE_TEST_STATUS_ERROR_PATH",
+        "LANCACHE_TEST_STATUS_REFUSED_PATH",
+    ] {
+        let folder = temp.path().join(variable);
+        let log_folder = folder.join("logs");
+        fs::create_dir_all(&log_folder).unwrap();
+        let target = folder.join("blizzard.log");
+        fs::write(&target, "[blizzard] two\n").unwrap();
+        let link = log_folder.join("blizzard-access.log.1");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        fs::write(log_folder.join("access.log"), TAGGED).unwrap();
+
+        let (succeeded, written) = remove_steam(&shim, &folder, Some((variable, &link)));
+
+        assert!(succeeded, "{variable}: {written}");
+        assert_eq!(
+            fs::read_to_string(log_folder.join("access.log")).unwrap(),
+            expected,
+            "{variable}"
+        );
+    }
+
+    let blocked = temp.path().join("blocked");
+    let blocked_logs = blocked.join("logs");
+    fs::create_dir_all(&blocked_logs).unwrap();
+    let target = blocked.join("steam.log");
+    fs::write(&target, TAGGED).unwrap();
+    let link = blocked_logs.join("steam-access.log.1");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    fs::write(blocked_logs.join("steam-access.log"), TAGGED).unwrap();
+
+    let (succeeded, written) =
+        remove_steam(&shim, &blocked, Some(("LANCACHE_TEST_STATUS_ERROR_PATH", &link)));
+
+    assert!(!succeeded, "{written}");
+    assert_eq!(written["status"], "failed", "{written}");
+    assert_eq!(
+        written["stage_key"], "signalr.logRemoval.error.logUnread",
+        "{written}"
+    );
+    assert_eq!(
+        written["unreadable_sources"],
+        json!(["steam-access.log.1"]),
+        "{written}"
+    );
+    assert_eq!(
+        fs::read_to_string(blocked_logs.join("steam-access.log")).unwrap(),
+        TAGGED
+    );
+}

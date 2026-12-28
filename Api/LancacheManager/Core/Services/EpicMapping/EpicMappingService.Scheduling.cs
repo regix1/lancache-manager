@@ -293,28 +293,9 @@ public partial class EpicMappingService
         if (caller is not null && (attemptId is not null || _processingLogin is not null
             || (_loginAttempt is { } waiting && _authStorage.IsIntegrationLoginCurrent(waiting))))
         {
+            IntegrationLogin matched = _authStorage.ContinueIntegrationLogin(caller, attemptId);
             IntegrationLogin? kept = null;
-            _authStorage.CancelIntegrationLogin(caller, attemptId, () =>
-            {
-                if (_processingLogin?.AttemptId == attemptId)
-                {
-                    _currentMappingReporter?.RequestCancellation();
-                    try
-                    {
-                        _currentRefreshCts?.Cancel();
-                    }
-                    catch (ObjectDisposedException)
-                    {
-                        // A sign-in that ended between the read and the cancel has nothing left to stop.
-                    }
-                }
-                else
-                {
-                    // An attempt waiting for its code has no running sign-in whose end announces the cancel.
-                    kept = _loginAttempt;
-                }
-                _loginAttempt = null;
-            });
+            _authStorage.CancelIntegrationLogin(caller, attemptId, () => kept = CancelPendingSignIn(matched));
             if (kept is not null) _ = NotifyLoginEndedAsync(kept);
             return Task.FromResult(true);
         }
@@ -341,6 +322,47 @@ public partial class EpicMappingService
         // reported canceled.
         return Task.FromResult(_operationTracker.CancelOperation(reporter.OperationId)
             is not (OperationCancelResult.NotFound or OperationCancelResult.AlreadyFinished));
+    }
+
+    public void CancelLoginOfSession(Guid sessionId)
+    {
+        IntegrationLogin? kept = null;
+        _authStorage.CancelIntegrationLogin(sessionId, login => kept = CancelPendingSignIn(login));
+        if (kept is not null) _ = NotifyLoginEndedAsync(kept);
+    }
+
+    private void CancelDroppedLogin(IntegrationLogin dropped)
+    {
+        if (_loginAttempt?.AttemptId != dropped.AttemptId && _processingLogin?.AttemptId != dropped.AttemptId)
+            return;
+        IntegrationLogin? kept = CancelPendingSignIn(dropped);
+        if (kept is not null) _ = NotifyLoginEndedAsync(kept);
+    }
+
+    private IntegrationLogin? CancelPendingSignIn(IntegrationLogin login)
+    {
+        IntegrationLogin? kept = null;
+        if (_processingLogin?.AttemptId == login.AttemptId)
+        {
+            _currentMappingReporter?.RequestCancellation();
+            try
+            {
+                _currentRefreshCts?.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+                // A sign-in that ended between the read and the cancel has nothing left to stop.
+            }
+        }
+        else
+        {
+            // An attempt waiting for its code has no running sign-in whose end announces or records the cancel.
+            _authStorage.RecordIntegrationLoginEnding(login, new IntegrationLoginEnding(
+                login.AttemptId, OperationStatus.Canceled, "errors.integration.signInCanceled"));
+            kept = _loginAttempt?.AttemptId == login.AttemptId ? _loginAttempt : null;
+        }
+        if (_loginAttempt?.AttemptId == login.AttemptId) _loginAttempt = null;
+        return kept;
     }
 
     private async Task RefreshCatalogAsync(

@@ -112,6 +112,8 @@ internal sealed class RecordingContainerGateway : IPrefillContainerGateway
     public bool HoldCreateUntilCanceled { get; set; }
     public bool HoldRemoveContainer { get; set; }
     public bool HoldStopContainer { get; set; }
+    /// <summary>Runs inside every container stop before it answers, so a test can hold, delay or fail the stop.</summary>
+    public Func<Task>? OnStop { get; set; }
     public bool HoldGetVersion { get; set; }
     /// <summary>Holds the version answer until <see cref="ReleaseVersion"/>; <see cref="HoldGetVersion"/> then decides whether it answers.</summary>
     public bool HoldVersionAnswer { get; set; }
@@ -145,6 +147,7 @@ internal sealed class RecordingContainerGateway : IPrefillContainerGateway
     public TaskCompletionSource CreateContainerEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public TaskCompletionSource ReleaseCreateContainer { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public List<(string Id, ContainerRemoveParameters Parameters)> Removals { get; } = new();
+    public List<(string Id, ContainerStopParameters Parameters)> Stops { get; } = new();
     public List<CreateContainerParameters> CreatedParameters { get; } = new();
     public List<ImagesCreateParameters> ImagePulls { get; } = new();
     public TaskCompletionSource StartContainerEntered { get; } =
@@ -414,21 +417,34 @@ internal sealed class RecordingContainerGateway : IPrefillContainerGateway
         return true;
     }
 
-    public Task<bool> StopContainerAsync(string id, ContainerStopParameters parameters, CancellationToken cancellationToken)
+    public async Task<bool> StopContainerAsync(string id, ContainerStopParameters parameters, CancellationToken cancellationToken)
     {
         EnsureConnected();
+        Func<Task>? onStop;
         lock (_sync)
         {
             Calls.Add($"Stop:{id}");
+            Stops.Add((id, new ContainerStopParameters
+            {
+                WaitBeforeKillSeconds = parameters.WaitBeforeKillSeconds
+            }));
+            onStop = OnStop;
+        }
+        if (onStop is not null)
+        {
+            await onStop();
+        }
+        lock (_sync)
+        {
             if (HoldStopContainer)
-                return Task.FromException<bool>(NoAnswer());
+                throw NoAnswer();
             var container = _containers.FirstOrDefault(c => c.Id == id);
             if (container != null)
             {
                 container.Running = false;
             }
 
-            return Task.FromResult(true);
+            return true;
         }
     }
 

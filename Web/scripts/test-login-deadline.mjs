@@ -2183,6 +2183,7 @@ for (const service of ['Steam', 'Epic', 'Xbox']) {
         flow.cancel = () => held.promise;
         const view = flow.render();
         cancelAuthModalLogin({
+          setIsSubmitting: () => undefined,
           cancelPendingRequest: view.actions.cancelPendingRequest,
           resetAuthForm: view.actions.resetAuthForm,
           onClose: dismissOf(flow, service)
@@ -2232,6 +2233,7 @@ for (const intervention of ['start', 'stop', 'logout']) {
       flow.cancel = () => held.promise;
       const view = flow.render();
       cancelAuthModalLogin({
+        setIsSubmitting: () => undefined,
         cancelPendingRequest: view.actions.cancelPendingRequest,
         resetAuthForm: view.actions.resetAuthForm,
         onClose: dismissOf(flow, 'Steam')

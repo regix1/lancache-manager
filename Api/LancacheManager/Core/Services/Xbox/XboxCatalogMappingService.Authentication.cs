@@ -257,6 +257,7 @@ public partial class XboxCatalogMappingService
 
             attempt.Token.ThrowIfCancellationRequested();
             if (!_authStorage.IsIntegrationLoginCurrent(login)) throw new OperationCanceledException();
+            if (!await _authStorage.IsLoginSessionCurrentAsync(login, attempt.Token)) throw new OperationCanceledException();
             await reporter.StartAsync(CreateXboxMappingContext(), login: login);
 
             long releaseVersion = 0;
@@ -603,6 +604,15 @@ public partial class XboxCatalogMappingService
     {
         var login = _loginAttempt;
         if (login is not null) _authStorage.FinishIntegrationLogin(login, () => _loginReporter?.RequestCancellation());
+    }
+
+    public void CancelLoginOfSession(Guid sessionId)
+        => _authStorage.CancelIntegrationLogin(sessionId, _ => _loginReporter?.RequestCancellation());
+
+    private void CancelDroppedLogin(IntegrationLogin dropped)
+    {
+        if (_loginAttempt?.AttemptId == dropped.AttemptId)
+            _loginReporter?.RequestCancellation();
     }
 
     /// <summary>

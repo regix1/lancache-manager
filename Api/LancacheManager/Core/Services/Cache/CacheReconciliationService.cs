@@ -1479,12 +1479,13 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
     /// The database half of a completed cache clear's repair. In one transaction it marks evicted
     /// the finished byte-backed downloads, ended before the clear started, of every cleared source
     /// the full scan will not reach (no scan follows a clean clear without download traffic, and a
-    /// source without a launch, a key scheme or a receipt cannot be scanned), and it wipes the
-    /// prefill "Cached" badges; then it refreshes the projections built on those rows. A clear that
-    /// did not complete leaves the rest to its full scan, but no scan can check a source without a
-    /// key scheme, so such a source that the clear finished is evicted here too. A source with no key
-    /// scheme, or whose receipt is not there, is evicted only when its clear kept nothing. A cache folder
-    /// that is missing or refuses the app ends this with that error, so the repair tries again later.
+    /// source without a key scheme or a receipt cannot be scanned), and it wipes the prefill "Cached"
+    /// badges; then it refreshes the projections built on those rows. A source that was never launched
+    /// (its cache folder held no files) is never evicted. A clear that did not complete leaves the rest
+    /// to its full scan, but no scan can check a source without a key scheme, so such a source that the
+    /// clear finished is evicted here too. A source with no key scheme, or whose receipt is not there,
+    /// is evicted only when its clear kept nothing. A cache folder that is missing or refuses the app
+    /// ends this with that error, so the repair tries again later.
     /// </summary>
     public async Task EvictClearedSourcesAsync(
         OperationRepair repair,
@@ -1498,7 +1499,11 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
         foreach (OperationRepairSource source in repair.Sources)
         {
             bool shouldEvict;
-            if (source.KeyScheme is null)
+            if (!source.NativeLaunchAuthorized)
+            {
+                shouldEvict = false;
+            }
+            else if (source.KeyScheme is null)
             {
                 shouldEvict = source.NativeCompletionAccepted;
             }
@@ -1506,7 +1511,7 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
             {
                 shouldEvict = false;
             }
-            else if (skipsCacheScan || !source.NativeLaunchAuthorized || source.ReceiptPath is null)
+            else if (skipsCacheScan || source.ReceiptPath is null)
             {
                 shouldEvict = true;
             }
@@ -1618,14 +1623,18 @@ public class CacheReconciliationService : ScopedScheduledBackgroundService
             terminal.LogEntriesRemoved = metrics.LogEntriesRemoved;
         }
 
-        // A log step that started always finishes, after a crash, a force stop or a failure too.
-        if (repair.Sources.Any(OperationStateService.LogStepUnfinished))
+        OperationStateService repairOwner = scope.ServiceProvider.GetRequiredService<OperationStateService>();
+        OperationRepair storedRepair = repairOwner.GetPendingRepairs().Single(candidate => candidate.Id == repair.Id);
+        // For an eviction removal, LogPositionsKept is set only after the database commit, so one marked
+        // source proves that the log purge and row deletes of all sources are already done.
+        if (storedRepair.Sources.Any(OperationStateService.LogStepUnfinished)
+            && !storedRepair.Sources.Any(source => source.LogPositionsKept))
         {
             await RunEvictionLogStepAsync(
                 scope.ServiceProvider.GetRequiredService<AppDbContext>(),
                 repair.Id,
                 metrics.Selection,
-                repair.Sources,
+                storedRepair.Sources,
                 cancellationToken);
         }
 

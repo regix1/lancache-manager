@@ -315,6 +315,147 @@ public class PersistentEraseOnStopTests
         }
     }
 
+    [Theory]
+    [InlineData(PersistenceMode.KillOnRestart)]
+    [InlineData(PersistenceMode.KeepAcrossRestart)]
+    [InlineData(PersistenceMode.FullPersistence)]
+    public async Task StopAsync_DuringKeptLoginStop_FitsInDockersStopTimeAsync(PersistenceMode mode)
+    {
+        using var orchestration = new PrefillContainerOrchestrationTests();
+        (_, IDbContextFactory<AppDbContext> dbFactory) = PrefillContainerOrchestrationTests.NewDatabase();
+        var sessionService = new PrefillSessionService(dbFactory, NullLogger<PrefillSessionService>.Instance);
+        var daemonStatus = new DaemonStatus
+        {
+            ProtocolVersion = 2,
+            DaemonInstanceId = Guid.NewGuid().ToString(),
+            MaxConcurrentRuns = 1,
+            MaxConcurrentRequests = 1,
+            Features = ["concurrentPrefill", "operationProgress", "targetedCancel", "inlineSelection", "activeOperations"],
+            ActiveOperations = [],
+            RecentOperations = [],
+            Status = "logged-in"
+        };
+        var client = new FakeReconnectDaemonClient
+        {
+            StatusHandler = _ => Task.FromResult<DaemonStatus?>(daemonStatus),
+            LogoutHandler = async cancellationToken =>
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+                return true;
+            },
+            ShutdownHandler = cancellationToken => Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken)
+        };
+        var gateway = new RecordingContainerGateway { ResolvedImageId = "sha256:image-b" };
+        var stopEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        gateway.OnStop = async () =>
+        {
+            stopEntered.TrySetResult();
+            await Task.Delay(TimeSpan.FromSeconds(7));
+        };
+        DaemonDeps deps = orchestration.MakeDeps(
+            dbFactory, sessionService, PrefillContainerOrchestrationTests.Config(mode, steamEnabled: true));
+        using var daemon = new PrefillContainerOrchestrationTests.TestSteamDaemon(deps, gateway, () => client);
+        var session = new DaemonSession
+        {
+            Id = Guid.NewGuid().ToString("N")[..16],
+            UserId = ScheduledPrefillConstants.DeriveSystemUserId(),
+            Status = DaemonSessionStatus.Active,
+            IsPersistent = true,
+            AuthState = DaemonAuthState.Authenticated,
+            CreatedAt = DateTime.UtcNow,
+            LastLoginAt = DateTime.UtcNow,
+            ExpiresAt = DateTime.UtcNow.AddDays(30),
+            ContainerId = "kept-login-container",
+            ContainerName = "steam-daemon-persistent",
+            ConfiguredImage = "ghcr.io/regix1/steam-prefill-daemon:latest",
+            ImageId = "sha256:image-a",
+            Capabilities = daemonStatus,
+            LoginSettled = true,
+            Client = client
+        };
+        PrefillContainerOrchestrationTests.SessionsOf(daemon)[session.Id] = session;
+        await SeedSessionRowAsync(sessionService, session);
+        gateway.AddContainer(new FakeContainer
+        {
+            Id = session.ContainerId,
+            Name = session.ContainerName,
+            Running = true,
+            ImageId = session.ImageId
+        });
+
+        Task reconcile = daemon.ReconcilePersistentImageAsync(CancellationToken.None);
+        await stopEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        PrefillDaemonServiceBase.BeginStopBudget([daemon]);
+        System.Diagnostics.Stopwatch stopwatch = System.Diagnostics.Stopwatch.StartNew();
+        await daemon.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(40));
+        stopwatch.Stop();
+        Assert.NotNull(await Record.ExceptionAsync(() => reconcile.WaitAsync(TimeSpan.FromSeconds(10))));
+
+        Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(9), $"The stop took {stopwatch.Elapsed.TotalSeconds:F1} s.");
+        Assert.Single(gateway.Stops, stop => stop.Id == session.ContainerId && stop.Parameters.WaitBeforeKillSeconds == 7u);
+    }
+
+    [Theory]
+    [InlineData(PersistenceMode.KillOnRestart)]
+    [InlineData(PersistenceMode.KeepAcrossRestart)]
+    [InlineData(PersistenceMode.FullPersistence)]
+    public async Task StopAsync_AfterBeginStopBudget_NoNewKeptLoginStopStartsAsync(PersistenceMode mode)
+    {
+        using var orchestration = new PrefillContainerOrchestrationTests();
+        (_, IDbContextFactory<AppDbContext> dbFactory) = PrefillContainerOrchestrationTests.NewDatabase();
+        var sessionService = new PrefillSessionService(dbFactory, NullLogger<PrefillSessionService>.Instance);
+        var daemonStatus = new DaemonStatus
+        {
+            ProtocolVersion = 2,
+            DaemonInstanceId = Guid.NewGuid().ToString(),
+            MaxConcurrentRuns = 1,
+            MaxConcurrentRequests = 1,
+            Features = ["concurrentPrefill", "operationProgress", "targetedCancel", "inlineSelection", "activeOperations"],
+            ActiveOperations = [],
+            RecentOperations = [],
+            Status = "logged-in"
+        };
+        var client = new FakeReconnectDaemonClient { StatusHandler = _ => Task.FromResult<DaemonStatus?>(daemonStatus) };
+        var gateway = new RecordingContainerGateway { ResolvedImageId = "sha256:image-b" };
+        DaemonDeps deps = orchestration.MakeDeps(
+            dbFactory, sessionService, PrefillContainerOrchestrationTests.Config(mode, steamEnabled: true));
+        using var daemon = new PrefillContainerOrchestrationTests.TestSteamDaemon(deps, gateway, () => client);
+        var session = new DaemonSession
+        {
+            Id = Guid.NewGuid().ToString("N")[..16],
+            UserId = ScheduledPrefillConstants.DeriveSystemUserId(),
+            Status = DaemonSessionStatus.Active,
+            IsPersistent = true,
+            AuthState = DaemonAuthState.Authenticated,
+            CreatedAt = DateTime.UtcNow,
+            LastLoginAt = DateTime.UtcNow,
+            ExpiresAt = DateTime.UtcNow.AddDays(30),
+            ContainerId = "budget-started-container",
+            ContainerName = "steam-daemon-persistent",
+            ConfiguredImage = "ghcr.io/regix1/steam-prefill-daemon:latest",
+            ImageId = "sha256:image-a",
+            Capabilities = daemonStatus,
+            LoginSettled = true,
+            Client = client
+        };
+        PrefillContainerOrchestrationTests.SessionsOf(daemon)[session.Id] = session;
+        await SeedSessionRowAsync(sessionService, session);
+        gateway.AddContainer(new FakeContainer
+        {
+            Id = session.ContainerId,
+            Name = session.ContainerName,
+            Running = true,
+            ImageId = session.ImageId
+        });
+
+        PrefillDaemonServiceBase.BeginStopBudget([daemon]);
+        await daemon.ReconcilePersistentImageAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.DoesNotContain(gateway.Stops, stop => stop.Parameters.WaitBeforeKillSeconds == 7u);
+        Assert.Contains(gateway.Removals, removal => removal.Id == session.ContainerId);
+    }
+
     [Fact]
     public async Task StopAsync_NullConfig_TerminatesAsKillOnRestartWithWarning()
     {

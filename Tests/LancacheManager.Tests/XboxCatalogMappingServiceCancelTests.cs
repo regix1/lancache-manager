@@ -115,4 +115,40 @@ public sealed class XboxCatalogMappingServiceCancelTests
         Assert.Null(rig.StoredToken());
         await rig.AssertLoginIsFreeAsync();
     }
+
+    [Fact]
+    public async Task RefreshGettingAnHtmlPageRecordsStepFailureAndKeepsTheSavedLoginAsync()
+    {
+        int calls = 0;
+        using StubHttpMessageHandler authHandler = new((request, _) =>
+        {
+            Interlocked.Increment(ref calls);
+            return Task.FromResult(XboxAuthClientTests.BadTokenAnswer("html-200"));
+        });
+        using XboxScheduledRefreshProgressTests.Harness harness = new(authHandler: authHandler);
+        using XblRequestSigner signer = XblRequestSigner.CreateNew();
+        Guid owner = Guid.NewGuid();
+        harness.AuthStorage.SaveAuthData(new XboxAuthData
+        {
+            OwnerAccountId = owner,
+            RefreshToken = "saved-refresh",
+            DeviceKeyPkcs8 = signer.ExportPkcs8Base64(),
+            Xuid = "xuid"
+        });
+        typeof(XboxCatalogMappingService)
+            .GetField("_isAuthenticated", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(harness.Service, true);
+
+        await harness.Service.RefreshNowAsync();
+
+        ScheduledRunCompleteEvent ending = Assert.Single(harness.Notifications
+            .EventsFor(SignalREvents.XboxMappingComplete).OfType<ScheduledRunCompleteEvent>());
+        Assert.Equal(1, calls);
+        Assert.Equal(OperationStatus.Completed, ending.Status);
+        RunWarning warning = Assert.Single(harness.Tracker.GetOperation(ending.OperationId)!.Warnings);
+        Assert.Equal("common.notifications.warnings.xboxStepsFailed", warning.StageKey);
+        Assert.Equal(1, warning.Context["count"]);
+        Assert.Equal("saved-refresh", harness.AuthStorage.GetAuthData().RefreshToken);
+        Assert.True(harness.Service.IsAuthenticated);
+    }
 }

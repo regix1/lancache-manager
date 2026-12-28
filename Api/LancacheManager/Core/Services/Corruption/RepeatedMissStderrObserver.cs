@@ -8,6 +8,8 @@ internal sealed partial class RepeatedMissStderrObserver
     private readonly ILogger _logger;
     private readonly string _datasourceName;
 
+    internal bool HasUnreadLogs { get; private set; }
+
     internal RepeatedMissStderrObserver(ILogger logger, string datasourceName)
     {
         _logger = logger;
@@ -20,6 +22,16 @@ internal sealed partial class RepeatedMissStderrObserver
         if (!match.Success)
         {
             return;
+        }
+
+        if (long.TryParse(
+                match.Groups[3].Value,
+                System.Globalization.NumberStyles.None,
+                System.Globalization.CultureInfo.InvariantCulture,
+                out long unreadableLogs)
+            && unreadableLogs > 0)
+        {
+            HasUnreadLogs = true;
         }
 
         _logger.LogWarning(

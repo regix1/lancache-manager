@@ -618,6 +618,58 @@ public sealed class XboxAuthClientTests
         Assert.Contains("login.live.com", JsonSerializer.Serialize(error.Context));
     }
 
+    [Theory]
+    [InlineData("html-200")]
+    [InlineData("empty-body")]
+    [InlineData("null-body")]
+    public async Task PollForTokenAsync_ThrowsTimeoutWhenLastAnswerBeforeExpiryIsBadPageAsync(string answerKind)
+    {
+        int calls = 0;
+        using HttpClient http = new(new StubHttpMessageHandler((_, _) =>
+        {
+            Interlocked.Increment(ref calls);
+            return Task.FromResult(BadTokenAnswer(answerKind));
+        }));
+        XboxAuthClient client = new(http, NullLogger<XboxAuthClient>.Instance);
+
+        await Assert.ThrowsAsync<TimeoutException>(() =>
+            client.PollForTokenAsync(
+                new XboxDeviceCodeResponse { DeviceCode = "DEV", Interval = 1, ExpiresIn = 5 },
+                DateTime.UtcNow.AddSeconds(5)));
+
+        Assert.Equal(1, calls);
+    }
+
+    [Theory]
+    [InlineData("html-200")]
+    [InlineData("empty-body")]
+    [InlineData("null-body")]
+    public async Task RefreshAccessTokenAsync_ThrowsNonValidationErrorOnBadPageAsync(string answerKind)
+    {
+        using HttpClient http = new(new StubHttpMessageHandler((_, _) =>
+            Task.FromResult(BadTokenAnswer(answerKind))));
+        XboxAuthClient client = new(http, NullLogger<XboxAuthClient>.Instance);
+
+        Exception error = await Record.ExceptionAsync(() => client.RefreshAccessTokenAsync("saved-refresh"));
+
+        Assert.NotNull(error);
+        Assert.IsNotType<ValidationException>(error);
+    }
+
+    internal static HttpResponseMessage BadTokenAnswer(string answerKind) => answerKind switch
+    {
+        "html-200" => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent("<html><body>Sign in portal</body></html>", Encoding.UTF8, "text/html")
+        },
+        "empty-body" => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(string.Empty, Encoding.UTF8, "application/json")
+        },
+        "null-body" => StubHttpMessageHandler.JsonResponse("null"),
+        _ => throw new ArgumentOutOfRangeException(nameof(answerKind), answerKind, null)
+    };
+
     private static byte[] Base64UrlDecode(string value)
     {
         string s = value.Replace('-', '+').Replace('_', '/');

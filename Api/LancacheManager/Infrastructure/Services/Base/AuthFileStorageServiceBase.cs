@@ -56,6 +56,10 @@ public abstract class AuthFileStorageServiceBase<TAuthData, TPersistedAuthData>
     /// <summary>Raised after an account delete left the lock and the admission gate, for telling open pages.</summary>
     internal event Action? ActiveLoginRemovalEnded;
 
+    /// <summary>Raised after clearing account logins released the store's lock, while the admission gate is still held,
+    /// when the clear dropped a pending sign-in.</summary>
+    internal event Action<IntegrationLogin>? PendingLoginDropped;
+
     protected AuthFileStorageServiceBase(
         ILogger logger,
         IPathResolver pathResolver,
@@ -233,6 +237,30 @@ public abstract class AuthFileStorageServiceBase<TAuthData, TPersistedAuthData>
                 && login.ExpiresAtUtc > DateTime.UtcNow;
     }
 
+    /// <summary>
+    /// Checks whether the session that started <paramref name="login"/> still exists, is neither revoked nor expired,
+    /// and belongs to an enabled account. Returns true when sign-in is off or when no database factory was supplied.
+    /// Must be called outside every lock.
+    /// </summary>
+    public async Task<bool> IsLoginSessionCurrentAsync(
+        IntegrationLogin login, CancellationToken cancellationToken = default)
+    {
+        if (login.SessionId is not { } sessionId || _contexts is null)
+            return true;
+
+        await using AppDbContext context = await _contexts.CreateDbContextAsync(cancellationToken);
+        DateTime now = DateTime.UtcNow;
+        return await (
+            from session in context.UserSessions
+            join account in context.UserAccounts on session.AccountId equals (Guid?)account.Id
+            where session.Id == sessionId
+                && session.AccountId == login.AccountId
+                && !session.IsRevoked
+                && session.ExpiresAtUtc > now
+                && !account.IsDisabled
+            select session.Id).AnyAsync(cancellationToken);
+    }
+
     public IntegrationLogin SetIntegrationLoginExpiry(IntegrationLogin login, DateTime expiresAtUtc)
     {
         lock (_lock)
@@ -333,6 +361,16 @@ public abstract class AuthFileStorageServiceBase<TAuthData, TPersistedAuthData>
         {
             var login = ContinueIntegrationLogin(caller, attemptId);
             FinishIntegrationLogin(login, canceled);
+        }
+    }
+
+    public void CancelIntegrationLogin(Guid sessionId, Action<IntegrationLogin>? canceled = null)
+    {
+        lock (_lock)
+        {
+            if (_pendingLogin is not { } login || login.SessionId != sessionId)
+                return;
+            FinishIntegrationLogin(login, () => canceled?.Invoke(login));
         }
     }
 
@@ -1036,6 +1074,7 @@ public abstract class AuthFileStorageServiceBase<TAuthData, TPersistedAuthData>
     {
         if (accountIds is { Count: 0 }) return;
         bool activeLoginRemoved = false;
+        IntegrationLogin? droppedLogin = null;
         await _admissionGate.WaitAsync(cancellationToken);
         try
         {
@@ -1044,6 +1083,7 @@ public abstract class AuthFileStorageServiceBase<TAuthData, TPersistedAuthData>
                 // Ended before the files, or a file that cannot be removed would let it save its login afterwards.
                 if (_pendingLogin?.AccountId is { } pendingAccount && Clears(pendingAccount))
                 {
+                    droppedLogin = _pendingLogin;
                     _pendingLogin = null;
                     _generation++;
                 }
@@ -1141,7 +1181,25 @@ public abstract class AuthFileStorageServiceBase<TAuthData, TPersistedAuthData>
         }
         finally
         {
-            _admissionGate.Release();
+            try
+            {
+                if (droppedLogin is not null)
+                {
+                    try
+                    {
+                        PendingLoginDropped?.Invoke(droppedLogin);
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogError(ex, "Failed to cancel the dropped {AuthDataLabel} sign-in {AttemptId}",
+                            AuthDataLabel, droppedLogin.AttemptId);
+                    }
+                }
+            }
+            finally
+            {
+                _admissionGate.Release();
+            }
             if (activeLoginRemoved) ActiveLoginRemovalEnded?.Invoke();
         }
 

@@ -451,6 +451,24 @@ pub fn marks_of_logs(
             named[index].get_or_insert(mark);
         }
     }
+    // A refused symbolic link carries no target identity, so keep it aligned with an unmatched
+    // mark when an adjacent log is already matched to that mark's neighbor.
+    for index in 0..files.len() {
+        if named[index].is_some()
+            || !listed[index]
+                .0
+                .as_ref()
+                .is_some_and(crate::log_purge::is_link_identity)
+        {
+            continue;
+        }
+        named[index] = (0..=last).find(|mark| {
+            !named.contains(&Some(*mark))
+                && fits(&named, index, *mark)
+                && (named.get(index + 1) == Some(&Some(*mark + 1))
+                    || (index > 0 && *mark > 0 && named[index - 1] == Some(*mark - 1)))
+        });
+    }
     named
 }
 

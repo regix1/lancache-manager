@@ -756,6 +756,7 @@ builder.Services.AddSingleton<LancacheManager.Core.Services.ConnectionTrackingSe
 
 // Register SteamKit2Service for real-time Steam depot mapping
 builder.Services.AddDatabaseBackedHostedService<SteamKit2Service>(databaseAvailable);
+builder.Services.AddSingleton<LancacheManager.Core.Interfaces.ISessionLoginCanceler>(services => services.GetRequiredService<SteamKit2Service>());
 
 // Register SteamService as singleton (on-demand game info / depot owner lookups; not scheduled)
 builder.Services.AddSingleton<SteamService>();
@@ -845,6 +846,7 @@ builder.Services.AddSingleton<EpicAuthStorageService>();
 
 // Register unified EpicMappingService for game discovery, mapping, and scheduling
 builder.Services.AddDatabaseBackedHostedService<EpicMappingService>(databaseAvailable);
+builder.Services.AddSingleton<LancacheManager.Core.Interfaces.ISessionLoginCanceler>(services => services.GetRequiredService<EpicMappingService>());
 
 // Register BattleNetMappingService for re-mapping existing Blizzard downloads to game
 // names from the single-sourced TACT catalog (anonymous/static - no login, no schedule).
@@ -879,6 +881,7 @@ builder.Services.AddSingleton<LancacheManager.Infrastructure.Services.XboxAuthSt
 // by re-reading the daemon's already-authenticated session. Surfaces on the Schedules page as
 // "xboxMapping" (auto-discovered by ServiceScheduleRegistry as a ConfigurableScheduledService).
 builder.Services.AddDatabaseBackedHostedService<LancacheManager.Core.Services.Xbox.XboxCatalogMappingService>(databaseAvailable);
+builder.Services.AddSingleton<LancacheManager.Core.Interfaces.ISessionLoginCanceler>(services => services.GetRequiredService<LancacheManager.Core.Services.Xbox.XboxCatalogMappingService>());
 
 // Register Scheduled Prefill - orchestrates prefill runs across all enabled services on a
 // user-configurable interval (managed through the unified Schedules page) as "scheduledPrefill".

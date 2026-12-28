@@ -154,6 +154,185 @@ browserTest('the owner form goes on without a message for the primary administra
   )
 );
 
+// Owner sign-in with single sign-on over plain HTTP
+
+const googleService = {
+  id: 'google',
+  kind: 'google',
+  displayName: 'Google',
+  environmentFields: []
+};
+const appleService = {
+  id: 'apple',
+  kind: 'apple',
+  displayName: 'Apple',
+  environmentFields: []
+};
+const googleHttpsNote = () =>
+  t('accessSetup.ssoRequiresHttps', { name: t('accessSetup.services.google.title') });
+const ownerSignInButton = (page) =>
+  page.getByRole('button', { name: t('accessSetup.ownerSignInButton'), exact: true });
+const typeInstallationKey = (page) =>
+  page.locator(`${FORM} input[name="installation-key"]`).fill('installation-key');
+
+for (const [label, loginServices] of [
+  ['mode oidc with no service', []],
+  ['one usable service not linked to the owner', [googleService]]
+]) {
+  browserTest(
+    `an owner with ${label} gets password boxes and can sign in over plain HTTP`,
+    (browser) =>
+      onAccessSettings(
+        browser,
+        {
+          status: {
+            ...MEMBER,
+            accountMode: 'oidc',
+            loginServices,
+            ownerLoginServices: []
+          },
+          signIn: signsIn(OWNER)
+        },
+        async (page) => {
+          await press(page, 'accessSetup.continue');
+          await typeInstallationKey(page);
+          assert.equal(
+            await ownerPassword(page).count(),
+            1,
+            'the owner without a usable service did not get password boxes'
+          );
+          assert.equal(
+            await page.getByText(googleHttpsNote(), { exact: true }).count(),
+            0,
+            'a Google HTTPS warning blocked password sign-in'
+          );
+          assert.equal(
+            await ownerSignInButton(page).isEnabled(),
+            true,
+            'the sign-in button was disabled for password sign-in'
+          );
+          await signInOnTheForm(page);
+          await ownerPassword(page).waitFor({ state: 'detached' });
+          assert.equal(
+            await page.getByText(googleHttpsNote(), { exact: true }).count(),
+            1,
+            'after owner sign-in the picked Google service must be blocked over plain HTTP'
+          );
+        }
+      )
+  );
+}
+
+for (const [label, pickPassword] of [
+  ['staying on single sign-on', false],
+  ['switching to username and password', true]
+]) {
+  browserTest(
+    `an owner with Google as their own service stays blocked over plain HTTP when ${label}`,
+    (browser) =>
+      onAccessSettings(
+        browser,
+        {
+          status: {
+            ...MEMBER,
+            accountMode: 'oidc',
+            loginServices: [googleService],
+            ownerLoginServices: [googleService.id]
+          }
+        },
+        async (page) => {
+          if (pickPassword) {
+            await page.locator(`${FORM} input[name="account-mode"][value="password"]`).check({
+              force: true
+            });
+            await page.evaluate(settle);
+          }
+          await press(page, 'accessSetup.continue');
+          await typeInstallationKey(page);
+          assert.equal(
+            await ownerPassword(page).count(),
+            0,
+            'an owner with their own service should see the service sign-in, not password boxes'
+          );
+          assert.equal(
+            await page.getByText(googleHttpsNote(), { exact: true }).count(),
+            1,
+            'the Google HTTPS warning is missing'
+          );
+          assert.equal(
+            await ownerSignInButton(page).isEnabled(),
+            false,
+            'the Google sign-in button must stay disabled over plain HTTP'
+          );
+        }
+      )
+  );
+}
+
+browserTest(
+  'an owner with Apple alone as their own service sees the Apple address warning over plain HTTP',
+  (browser) =>
+    onAccessSettings(
+      browser,
+      {
+        status: {
+          ...MEMBER,
+          accountMode: 'oidc',
+          loginServices: [appleService],
+          ownerLoginServices: [appleService.id]
+        }
+      },
+      async (page) => {
+        await press(page, 'accessSetup.continue');
+        await typeInstallationKey(page);
+        assert.equal(await ownerPassword(page).count(), 0);
+        assert.equal(
+          await page.getByText(t('accessSetup.services.apple.addresses'), { exact: true }).count(),
+          1,
+          'the Apple address warning is missing'
+        );
+        assert.equal(
+          await page.getByText(googleHttpsNote(), { exact: true }).count(),
+          0,
+          'a Google warning appeared for an Apple-only owner'
+        );
+        assert.equal(await ownerSignInButton(page).isEnabled(), false);
+      }
+    )
+);
+
+browserTest(
+  'a first installation picking single sign-on with Google stays blocked over plain HTTP',
+  (browser) =>
+    onAccessSettings(
+      browser,
+      {
+        accountExists: false,
+        status: { accountMode: 'password', authenticationSetupRequired: true }
+      },
+      async (page) => {
+        await page.locator(`${FORM} input[name="account-mode"][value="oidc"]`).check({
+          force: true
+        });
+        await page.evaluate(settle);
+        await press(page, 'accessSetup.continue');
+        await typeInstallationKey(page);
+        assert.equal(
+          await page.getByText(googleHttpsNote(), { exact: true }).count(),
+          1,
+          'the Google HTTPS warning is missing on a first installation'
+        );
+        assert.equal(
+          await page
+            .getByRole('button', { name: t('accessSetup.testConnection'), exact: true })
+            .isEnabled(),
+          false,
+          'Test connection must stay disabled for Google over plain HTTP'
+        );
+      }
+    )
+);
+
 // New credentials for a connected service
 
 /** Opens the new credentials of the connected "Other" service and types all but the optional ones. */

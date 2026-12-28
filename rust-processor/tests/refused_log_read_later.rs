@@ -209,3 +209,248 @@ async fn a_refused_current_log_holds_the_position_without_a_new_start() {
     assert_eq!(read, (30..35).collect::<Vec<u32>>());
     assert!(!skipped);
 }
+
+#[tokio::test]
+async fn a_refused_older_link_with_unread_lines_is_named_and_read_once_it_answers() {
+    use std::os::unix::fs::symlink;
+
+    for variable in [
+        "LANCACHE_TEST_STATUS_ERROR_PATH",
+        "LANCACHE_TEST_STATUS_REFUSED_PATH",
+    ] {
+        // Brand-new link among the older logs.
+        let mut logs = NumberedLogs::create("refused_new_link_").await;
+        let target = logs.temp.path().join("target.log");
+        fs::write(&target, numbered_logs::text(0..10)).unwrap();
+        let link = logs.logs.join("access.log.1");
+        symlink(&target, &link).unwrap();
+        logs.append("access.log", 10..20);
+
+        let first = logs.import(&[(variable, link.as_os_str())]);
+        let first_read = logs.stored().await;
+        let first_position = logs.position;
+        logs.append("access.log", 20..25);
+        logs.forget_rows().await;
+        let second = logs.import(&[(variable, link.as_os_str())]);
+        let second_read = logs.stored().await;
+        let second_skipped = logs.skipped_lines();
+        logs.forget_rows().await;
+        let answered = logs.import(&[]);
+        let answered_read = logs.stored().await;
+        logs.forget_rows().await;
+        logs.import(&[]);
+        let read_after = logs.stored().await;
+        logs.drop().await;
+
+        assert_eq!(first["terminal_status"], "partial", "{variable}: {first}");
+        assert_names_one_log(&first, "access.log.1");
+        assert_eq!(first["files_left_unread"], 1, "{variable}: {first}");
+        assert_eq!(first_read, (10..20).collect::<Vec<u32>>(), "{variable}");
+        assert_eq!(first_position, 10, "{variable}");
+        assert_eq!(second["files_left_unread"], 1, "{variable}: {second}");
+        assert_eq!(second_read, (20..25).collect::<Vec<u32>>(), "{variable}");
+        assert!(!second_skipped, "{variable}");
+        assert_eq!(answered["files_left_unread"], 0, "{variable}: {answered}");
+        assert_eq!(answered["source_positions"]["access.log"], 25, "{variable}");
+        assert_eq!(answered_read, (0..10).collect::<Vec<u32>>(), "{variable}");
+        assert!(read_after.is_empty(), "{variable}: {read_after:?}");
+
+        // Link that was read partway as the current log, rotated with unread lines, then refused.
+        let mut rotated = NumberedLogs::create("refused_rot_link_").await;
+        rotated.append("access.log.1", 0..10);
+        let curr_target = rotated.temp.path().join("curr_target.log");
+        fs::write(&curr_target, numbered_logs::text(10..40)).unwrap();
+        let curr_link = rotated.logs.join("access.log");
+        symlink(&curr_target, &curr_link).unwrap();
+        rotated.import(&[]);
+        {
+            use std::io::Write;
+            fs::OpenOptions::new()
+                .append(true)
+                .open(&curr_target)
+                .unwrap()
+                .write_all(numbered_logs::text(40..60).as_bytes())
+                .unwrap();
+        }
+        rotated.rename("access.log.1", "access.log.2");
+        rotated.rename("access.log", "access.log.1");
+        rotated.append("access.log", 60..75);
+        let rotated_link = rotated.logs.join("access.log.1");
+
+        rotated.forget_rows().await;
+        let first = rotated.import(&[(variable, rotated_link.as_os_str())]);
+        let first_read = rotated.stored().await;
+        let first_position = rotated.position;
+        rotated.append("access.log", 75..80);
+        rotated.forget_rows().await;
+        let second = rotated.import(&[(variable, rotated_link.as_os_str())]);
+        let second_read = rotated.stored().await;
+        let second_skipped = rotated.skipped_lines();
+        rotated.forget_rows().await;
+        let answered = rotated.import(&[]);
+        let answered_read = rotated.stored().await;
+        rotated.forget_rows().await;
+        rotated.import(&[]);
+        let read_after = rotated.stored().await;
+        rotated.drop().await;
+
+        assert_eq!(first["terminal_status"], "partial", "{variable}: {first}");
+        assert_names_one_log(&first, "access.log.1");
+        assert_eq!(first["files_left_unread"], 1, "{variable}: {first}");
+        assert_eq!(first_read, (60..75).collect::<Vec<u32>>(), "{variable}");
+        assert_eq!(first_position, 55, "{variable}");
+        assert_eq!(second["files_left_unread"], 1, "{variable}: {second}");
+        assert_eq!(second_read, (75..80).collect::<Vec<u32>>(), "{variable}");
+        assert!(!second_skipped, "{variable}");
+        assert_eq!(answered["files_left_unread"], 0, "{variable}: {answered}");
+        assert_eq!(answered["source_positions"]["access.log"], 80, "{variable}");
+        assert_eq!(answered_read, (40..60).collect::<Vec<u32>>(), "{variable}");
+        assert!(read_after.is_empty(), "{variable}: {read_after:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_read_link_that_refuses_is_not_read_a_second_time() {
+    use std::os::unix::fs::{symlink, MetadataExt};
+
+    for variable in [
+        "LANCACHE_TEST_STATUS_ERROR_PATH",
+        "LANCACHE_TEST_STATUS_REFUSED_PATH",
+    ] {
+        let mut logs = NumberedLogs::create("refused_read_link_").await;
+        let target = logs.temp.path().join("target.log");
+        fs::write(&target, numbered_logs::text(0..10)).unwrap();
+        let link = logs.logs.join("access.log.1");
+        symlink(&target, &link).unwrap();
+        let link_ino = fs::symlink_metadata(&link).unwrap().ino();
+        let target_ino = fs::metadata(&target).unwrap().ino();
+        logs.append("access.log", 10..20);
+        logs.import(&[]);
+
+        logs.append("access.log", 20..25);
+        logs.forget_rows().await;
+        let refused_first = logs.import(&[(variable, link.as_os_str())]);
+        let refused_first_read = logs.stored().await;
+        let saved_while_refused = lancache_processor::log_resume::load(&logs.record());
+        let saved_mark = saved_while_refused.stems["access.log"].older_files[0].clone();
+
+        logs.append("access.log", 25..30);
+        logs.forget_rows().await;
+        let refused_second = logs.import(&[(variable, link.as_os_str())]);
+        let refused_second_read = logs.stored().await;
+        let refused_second_skipped = logs.skipped_lines();
+
+        logs.append("access.log", 30..32);
+        logs.forget_rows().await;
+        let answered = logs.import(&[]);
+        let answered_read = logs.stored().await;
+        let final_position = logs.position;
+        logs.drop().await;
+
+        assert_ne!(saved_mark.identity.second, link_ino, "{variable}");
+        assert_ne!(saved_mark.identity.second, target_ino, "{variable}");
+        for progress in [&refused_first, &refused_second, &answered] {
+            assert_eq!(progress["terminal_status"], "completed", "{variable}: {progress}");
+            assert_eq!(progress["files_left_unread"], 0, "{variable}: {progress}");
+        }
+        assert_eq!(refused_first_read, (20..25).collect::<Vec<u32>>(), "{variable}");
+        assert_eq!(refused_second_read, (25..30).collect::<Vec<u32>>(), "{variable}");
+        assert!(!refused_second_skipped, "{variable}");
+        assert_eq!(answered_read, vec![30, 31], "{variable}");
+        assert_eq!(final_position, 32, "{variable}");
+    }
+}
+
+async fn run_listed_numbers_single(mode: &str, older: bool, passes: u32, rotate_again: bool) {
+    let mut logs = NumberedLogs::create("listed_single_").await;
+    let listed = [("LANCACHE_TEST_LISTED_NUMBERS", OsStr::new(mode))];
+    if older {
+        logs.append("access.log.1", 0..10);
+    }
+    let base = if older { 10 } else { 0 };
+    logs.append("access.log", base..40);
+    logs.import(&listed);
+    logs.append("access.log", 40..60);
+    if older {
+        logs.rename("access.log.1", "access.log.2");
+    }
+    logs.rename("access.log", "access.log.1");
+    logs.append("access.log", 60..100);
+    let mut refused_path = logs.logs.join("access.log.1");
+    let mut end = 100u32;
+    for pass in 0..passes {
+        logs.import(&[
+            ("LANCACHE_TEST_LISTED_NUMBERS", OsStr::new(mode)),
+            ("LANCACHE_TEST_STATUS_ERROR_PATH", refused_path.as_os_str()),
+        ]);
+        logs.append("access.log", end..end + 5);
+        end += 5;
+        if rotate_again && pass == 0 {
+            if older {
+                logs.rename("access.log.2", "access.log.3");
+            }
+            logs.rename("access.log.1", "access.log.2");
+            logs.rename("access.log", "access.log.1");
+            logs.append("access.log", end..end + 7);
+            end += 7;
+            refused_path = logs.logs.join("access.log.2");
+        }
+    }
+    for _ in 0..2 {
+        logs.import(&listed);
+    }
+    let stored = logs.stored().await;
+    let position = logs.position;
+    logs.drop().await;
+
+    let label = format!("mode={mode} older={older} passes={passes} rotate_again={rotate_again}");
+    assert_eq!(stored, (0..end).collect::<Vec<u32>>(), "{label}");
+    assert_eq!(position, u64::from(end), "{label}");
+}
+
+async fn run_listed_numbers_moves(mode: &str) {
+    let mut logs = NumberedLogs::create("listed_moves_").await;
+    let listed = [("LANCACHE_TEST_LISTED_NUMBERS", OsStr::new(mode))];
+    logs.append("access.log", 0..40);
+    logs.import(&listed);
+    logs.append("access.log", 40..60);
+    logs.rename("access.log", "access.log.1");
+    logs.append("access.log", 60..100);
+    let refused_path = logs.logs.join("access.log.1");
+    logs.import(&[
+        ("LANCACHE_TEST_LISTED_NUMBERS", OsStr::new(mode)),
+        ("LANCACHE_TEST_STATUS_ERROR_PATH", refused_path.as_os_str()),
+    ]);
+    logs.append("access.log", 100..110);
+    logs.rename("access.log.1", "access.log.2");
+    logs.rename("access.log", "access.log.1");
+    logs.append("access.log", 110..130);
+    logs.import(&[
+        ("LANCACHE_TEST_LISTED_NUMBERS", OsStr::new(mode)),
+        ("LANCACHE_TEST_STATUS_ERROR_PATH", refused_path.as_os_str()),
+    ]);
+    logs.append("access.log", 130..133);
+    for _ in 0..2 {
+        logs.import(&listed);
+    }
+    let stored = logs.stored().await;
+    let position = logs.position;
+    logs.drop().await;
+
+    assert_eq!(stored, (0..133).collect::<Vec<u32>>(), "mode={mode}");
+    assert_eq!(position, 133, "mode={mode}");
+}
+
+#[tokio::test]
+async fn changed_listed_numbers_lose_no_line_and_import_none_twice() {
+    for mode in ["other", "same"] {
+        for older in [false, true] {
+            for passes in [1, 2] {
+                for rotate_again in [false, true] {
+                    run_listed_numbers_single(mode, older, passes, rotate_again).await;
+                }
+            }
+        }
+        run_listed_numbers_moves(mode).await;
+    }
+}

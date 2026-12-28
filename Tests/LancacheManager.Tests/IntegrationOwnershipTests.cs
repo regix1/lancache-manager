@@ -405,6 +405,58 @@ public sealed class IntegrationOwnershipTests
         Assert.NotNull(fixture.Storage.GetIntegrationLoginEnding(fixture.Owner, recent.AttemptId));
     }
 
+    [Fact]
+    public async Task AFailingLoginCancelerDoesNotStopSignOutOrLaterCancelersAsync()
+    {
+        DbContextOptions<AppDbContext> dbOptions = new DbContextOptionsBuilder<AppDbContext>()
+            .UseInMemoryDatabase($"session_canceler_{Guid.NewGuid():N}")
+            .Options;
+        TestDbContextFactory contexts = new(dbOptions);
+        UserSession session = new()
+        {
+            Id = Guid.NewGuid(),
+            AccountId = Guid.NewGuid(),
+            SessionType = SessionType.Admin,
+            ExpiresAtUtc = DateTime.UtcNow.AddDays(1)
+        };
+        await using (AppDbContext context = await contexts.CreateDbContextAsync())
+        {
+            context.UserSessions.Add(session);
+            await context.SaveChangesAsync();
+        }
+        List<Guid> canceled = [];
+        ISessionLoginCanceler[] cancelers =
+        [
+            new ThrowingCanceler(),
+            new RecordingCanceler(canceled)
+        ];
+        SessionService sessions = new(
+            contexts,
+            apiKeyService: null!,
+            NullLogger<SessionService>.Instance,
+            stateService: null!,
+            signalR: DispatchProxy.Create<ISignalRNotificationService, NullReturningProxy>(),
+            new ConfigurationBuilder().Build(),
+            sessionLogins: cancelers);
+
+        bool revoked = await sessions.RevokeSessionAsync(session.Id, signedOut: true);
+
+        Assert.True(revoked);
+        Assert.Equal([session.Id], canceled);
+        await using AppDbContext check = await contexts.CreateDbContextAsync();
+        Assert.True((await check.UserSessions.FindAsync(session.Id))!.IsRevoked);
+    }
+
+    private sealed class ThrowingCanceler : ISessionLoginCanceler
+    {
+        public void CancelLoginOfSession(Guid sessionId) => throw new InvalidOperationException("canceler failed");
+    }
+
+    private sealed class RecordingCanceler(List<Guid> seen) : ISessionLoginCanceler
+    {
+        public void CancelLoginOfSession(Guid sessionId) => seen.Add(sessionId);
+    }
+
     private sealed class ProbeClients : HttpMessageHandler, IHttpClientFactory
     {
         public int Calls { get; private set; }

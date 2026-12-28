@@ -153,29 +153,42 @@ public sealed class SteamLoginOperationLifetimeTests : IDisposable
     }
 
     /// <summary>
-    /// A deleted account's sign-in goes on until Steam or its own window ends it, and every other sign-in is refused
-    /// until then, so the status offers none either.
+    /// Deleting the account that started a pending Steam sign-in ends that sign-in as canceled at once, records one
+    /// canceled ending, and lets another account start a sign-in immediately.
     /// </summary>
     [Fact]
-    public async Task TheStatusDuringADeletedAccountsSignInRefusesASignInWithItsReasonAsync()
+    public async Task DeletingAnAccountEndsItsRunningSignInAndLetsAnotherSignInStartAsync()
     {
         SteamKit2Service service = CreateService(CreateTracker(), new SemaphoreSlim(0, 1));
         SteamAuthStorageService storage = GetPrivateField<SteamAuthStorageService>(service, "_steamAuthRepository");
+        // CreateService skips the constructor, so connect the store event the same way the constructor does.
+        storage.PendingLoginDropped += typeof(SteamKit2Service)
+            .GetMethod("CancelDroppedLogin", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .CreateDelegate<Action<IntegrationLogin>>(service);
         var deleted = new IntegrationCaller(Guid.NewGuid(), Guid.NewGuid(), true);
         var other = new IntegrationCaller(Guid.NewGuid(), Guid.NewGuid(), true);
         Task<SteamKit2Service.AuthenticationResult> signIn = service.AuthenticateAsync("account", "password", caller: deleted);
         await WaitForActiveSignInAsync(service);
+        Guid attemptId = GetPrivateField<IntegrationLogin>(service, "_loginAttempt").AttemptId;
         await storage.ClearAccountLoginsAsync(new HashSet<Guid> { deleted.AccountId!.Value }, CancellationToken.None);
 
         IntegrationAccess during = service.GetIntegrationAccess(other);
-        ConflictException refused = await Assert.ThrowsAsync<ConflictException>(
-            () => service.AuthenticateAsync("other", "password", caller: other));
+        IntegrationLoginEnding? ending = service.GetIntegrationLoginEnding(deleted, attemptId);
+        Task<SteamKit2Service.AuthenticationResult> otherSignIn = service.AuthenticateAsync("other", "password", caller: other);
 
-        Assert.Equal("errors.integration.loginInProgress", refused.StageKey);
-        Assert.False(during.CanSignIn);
-        Assert.Equal("login-in-progress", during.OwnershipReason);
+        Assert.True(during.CanSignIn);
+        Assert.Null(during.OwnershipReason);
+        Assert.NotNull(ending);
+        Assert.Equal(OperationStatus.Canceled, ending.Status);
+        Assert.Equal("errors.steam.signInCanceled", ending.StageKey);
+        SteamKit2Service.AuthenticationResult oldResult = await signIn.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.False(oldResult.Success);
+        Assert.Equal("errors.steam.signInCanceled", oldResult.StageKey);
+
         service.CancelLogin();
-        await signIn.WaitAsync(TimeSpan.FromSeconds(10));
+        SteamKit2Service.AuthenticationResult otherResult = await otherSignIn.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.False(otherResult.Success);
+        Assert.Equal("errors.steam.signInCanceled", otherResult.StageKey);
         Assert.True(service.GetIntegrationAccess(other).CanSignIn);
     }
 

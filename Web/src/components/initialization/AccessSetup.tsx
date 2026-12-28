@@ -203,8 +203,9 @@ export function AccessSetup({ opened, onClose }: { opened: boolean; onClose?: ()
     setupStatus?.accountExists === true &&
     !isMainAdmin &&
     (authenticationEnabled || mode !== 'unauthenticated');
+  // A service that is not linked to the owner refuses them, so only linked services count.
   const ownerSso =
-    usesOidc(accountMode) ||
+    (usesOidc(accountMode) && ownerLoginServices.length > 0) ||
     (accountMode === 'unauthenticated' && ownerOidcEnabled && !ownerPassword);
   const oidc = usesOidc(mode);
   const https = window.location.protocol === 'https:';
@@ -218,7 +219,15 @@ export function AccessSetup({ opened, onClose }: { opened: boolean; onClose?: ()
         window.location.hostname === 'localhost' ||
         /^[\d.]+$|^\[/.test(window.location.hostname)
       : (candidate === 'google' || candidate === 'microsoft') && !window.isSecureContext;
-  const modeBlocked = oidc && httpsBlocks(kind);
+  // While the owner signs in no picker is shown, so its default service must not block them.
+  const blockedKind: LoginKind | null = needsSignIn
+    ? ownerSso
+      ? (loginServices.find((service) => service.id === ownerService)?.kind ?? null)
+      : null
+    : oidc
+      ? kind
+      : null;
+  const modeBlocked = blockedKind !== null && httpsBlocks(blockedKind);
   // The test step starts the pending login, which can differ from the service picked in the form.
   const testBlocked = pendingLoginKind !== null && httpsBlocks(pendingLoginKind);
   const connected = (candidate: LoginKind): LoginService | undefined =>
@@ -840,9 +849,9 @@ export function AccessSetup({ opened, onClose }: { opened: boolean; onClose?: ()
             />
             {modeBlocked && (
               <Alert color="warning">
-                {kind === 'apple'
+                {blockedKind === 'apple'
                   ? t('accessSetup.services.apple.addresses')
-                  : t('accessSetup.ssoRequiresHttps', { name: serviceLabel(kind) })}
+                  : t('accessSetup.ssoRequiresHttps', { name: serviceLabel(blockedKind) })}
               </Alert>
             )}
             {setupStatus?.isCompleted && (

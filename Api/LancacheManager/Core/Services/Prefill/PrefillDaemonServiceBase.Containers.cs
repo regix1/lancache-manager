@@ -227,12 +227,16 @@ public abstract partial class PrefillDaemonServiceBase
     /// rebuilds the in-memory <see cref="DaemonSession"/> WITHOUT creating a new container, so the
     /// persistent session reappears (with its daemon-reported auth state) after a restart instead of the
     /// admin having to click Start again. Each container is reconnected in isolation: one failing
-    /// container never aborts the others or startup. A labeled container that is not running is left for
-    /// the admin to Start. A database error says nothing about the container, so a running one is kept and
-    /// the next image check calls this again. Returns the session ids of every persistent container the list
-    /// returned, adopted or not, less the ones this method removed; null when Docker is not connected, a
-    /// persistent session, its unfinished teardown or its image update already owns the container, or the list
-    /// or a read before the re-adopt failed, since then nothing proves which containers exist.
+    /// container never aborts the others or startup. Under Full persistence, when a running container
+    /// cannot be reached (no active session after reconnect, missing data directory, or another
+    /// non-timeout, non-database fault) and the last row is not canceled, it is removed and rebuilt once
+    /// in the same pass via <see cref="RecreatePersistentContainerAsync"/>. A labeled container that is
+    /// not running is left for the admin to Start. A database error says nothing about the container, so
+    /// a running one is kept and the next image check calls this again. Returns the session ids of every
+    /// persistent container the list returned, adopted or not, less the ones this method removed; null
+    /// when Docker is not connected, a persistent session, its unfinished teardown or its image update
+    /// already owns the container, or the list or a read before the re-adopt failed, since then nothing
+    /// proves which containers exist.
     /// </summary>
     private async Task<IReadOnlySet<string>?> ReadoptPersistentContainersAsync(CancellationToken cancellationToken)
     {
@@ -306,13 +310,18 @@ public abstract partial class PrefillDaemonServiceBase
                 .OfType<string>()
                 .ToHashSet(StringComparer.Ordinal);
 
-            async Task RemoveListedAsync(ContainerListResponse container)
+            async Task<bool> RemoveListedAsync(ContainerListResponse container)
             {
-                if (await RemoveContainerForceAsync(container.ID, cancellationToken) != ContainerRemovalOutcome.RemovalInProgress
-                    && container.Labels.TryGetValue(SessionIdLabelKey, out var sessionId))
+                ContainerRemovalOutcome outcome = await RemoveContainerForceAsync(container.ID, cancellationToken);
+                if (outcome == ContainerRemovalOutcome.RemovalInProgress)
+                {
+                    return false;
+                }
+                if (container.Labels.TryGetValue(SessionIdLabelKey, out string? sessionId))
                 {
                     listedSessionIds.Remove(sessionId);
                 }
+                return true;
             }
 
             // The most recent persistent DB row for this service drives BOTH whether a vanished container
@@ -344,6 +353,9 @@ public abstract partial class PrefillDaemonServiceBase
             // Adopt-newest-remove-rest: whenever more than one persistent container matched, every
             // container besides the one we are about to adopt/remove is a leaked duplicate from M1 -
             // clean them all up as a one-time migration regardless of which branch below runs.
+            await Task.WhenAll(decision.ExtrasToRemove
+                .Where(extra => string.Equals(extra.State, "running", StringComparison.OrdinalIgnoreCase))
+                .Select(extra => StopContainerKeepingLoginAsync(extra.ID)));
             foreach (var extra in decision.ExtrasToRemove)
             {
                 _logger.LogWarning(
@@ -399,6 +411,7 @@ public abstract partial class PrefillDaemonServiceBase
                 "Re-adopting running persistent {ServiceName} prefill daemon container {Id} after restart",
                 ServiceName, ShortContainerId(target.ID));
 
+            bool removeTarget = false;
             try
             {
                 await ReconnectPersistentSessionAsync(target, startupReadopt: true, cancellationToken);
@@ -412,7 +425,7 @@ public abstract partial class PrefillDaemonServiceBase
                     _logger.LogWarning(
                         "Re-adopt of persistent {ServiceName} container {Id} produced no active session; removing it",
                         ServiceName, ShortContainerId(target.ID));
-                    await RemoveListedAsync(target);
+                    removeTarget = true;
                 }
             }
             catch (FileNotFoundException)
@@ -426,7 +439,7 @@ public abstract partial class PrefillDaemonServiceBase
                 _logger.LogInformation(
                     "Removing persistent {ServiceName} container {Id}: its data directory is gone, so it can no longer be reached",
                     ServiceName, ShortContainerId(target.ID));
-                await RemoveListedAsync(target);
+                removeTarget = true;
             }
             catch (Exception ex) when (IsDatabaseError(ex) && !cancellationToken.IsCancellationRequested)
             {
@@ -442,7 +455,19 @@ public abstract partial class PrefillDaemonServiceBase
                 _logger.LogWarning(ex,
                     "Failed to re-adopt persistent {ServiceName} container {Id}; removing it so it cannot become an invisible zombie",
                     ServiceName, ShortContainerId(target.ID));
-                await RemoveListedAsync(target);
+                removeTarget = true;
+            }
+
+            if (removeTarget)
+            {
+                await StopContainerKeepingLoginAsync(target.ID, onlyWithFullPersistence: true);
+                if (await RemoveListedAsync(target) && shouldRecreate)
+                {
+                    _logger.LogInformation(
+                        "Startup re-adopt: rebuilding persistent {ServiceName} container after removing the unreachable one under FullPersistence",
+                        ServiceName);
+                    await RecreatePersistentContainerAsync(latestRow, targetToRemove: null, cancellationToken);
+                }
             }
 
             return (listedSessionIds, false);
@@ -733,7 +758,6 @@ public abstract partial class PrefillDaemonServiceBase
             isPersistent: true,
             ipAddress: null,
             userAgent: null,
-            networkDiagnostics: null,
             prefillAddresses: await ReadPrefillAddressesAsync(inspect, cancellationToken),
             envHasRequestCeiling: GetEnvValue(env, "PREFILL_MAX_REQUESTS")
                 == DaemonStatus.RequestCeiling.ToString(CultureInfo.InvariantCulture),
@@ -854,6 +878,12 @@ public abstract partial class PrefillDaemonServiceBase
             if (!await IsOwnedContainerAsync(match, cancellationToken))
             {
                 continue;
+            }
+
+            if (IsPersistentLabel(match.Labels)
+                && string.Equals(match.State, "running", StringComparison.OrdinalIgnoreCase))
+            {
+                await StopContainerKeepingLoginAsync(match.ID, onlyWithFullPersistence: true);
             }
 
             // A removal still in progress leaves the name taken, so the create after this would conflict.

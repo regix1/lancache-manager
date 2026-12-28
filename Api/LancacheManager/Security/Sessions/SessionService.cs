@@ -34,6 +34,9 @@ public class SessionService
     // do not all care about the guest defaults. At runtime DI always supplies the singleton.
     private readonly UserPreferencesService? _userPreferences;
 
+    // Optional so unit tests constructing SessionService directly keep compiling; DI supplies all three services.
+    private readonly IEnumerable<ISessionLoginCanceler>? _sessionLogins;
+
     private const string CookieName = "LancacheManager.Session";
     // Admin sessions effectively never expire - a far-future ExpiresAtUtc keeps the
     // session valid for the life of the installation and lets the UI render "Never"
@@ -83,7 +86,8 @@ public class SessionService
         IConfiguration configuration,
         IActivityRegistry? activityRegistry = null,
         UserPreferencesService? userPreferences = null,
-        ConnectionTrackingService? connectionTrackingService = null)
+        ConnectionTrackingService? connectionTrackingService = null,
+        IEnumerable<ISessionLoginCanceler>? sessionLogins = null)
     {
         _dbContextFactory = dbContextFactory;
         _apiKeyService = apiKeyService;
@@ -94,6 +98,7 @@ public class SessionService
         _activityRegistry = activityRegistry;
         _userPreferences = userPreferences;
         _connectionTrackingService = connectionTrackingService;
+        _sessionLogins = sessionLogins;
     }
 
     // Marks a session present or absent in the unified activity registry. Best-effort: the registry
@@ -866,6 +871,21 @@ public class SessionService
             session.SignedOut = signedOut;
             await context.SaveChangesAsync();
             _logger.LogWarning("Revoked session {SessionId} (signed out: {SignedOut})", sessionId, signedOut);
+
+            if (_sessionLogins is not null)
+            {
+                foreach (ISessionLoginCanceler canceler in _sessionLogins)
+                {
+                    try
+                    {
+                        canceler.CancelLoginOfSession(sessionId);
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogError(ex, "Failed to cancel pending sign-in for revoked session {SessionId}", sessionId);
+                    }
+                }
+            }
 
             if (!replaced && IsAuthenticationEnabled())
             {
