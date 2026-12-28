@@ -41,6 +41,7 @@ const startTwoProgressReads = () => {
     },
     ApiService: { getFetchOptions: () => ({}) },
     setProgress: (next) => written.progress.push(next.processedApps),
+    setIsProgressKnown: () => undefined,
     sessionStore: {
       setItem: (_key, value) => written.cached.push(JSON.parse(value).processedApps)
     },

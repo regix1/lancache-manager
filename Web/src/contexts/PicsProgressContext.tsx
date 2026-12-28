@@ -41,6 +41,9 @@ export const PicsProgressProvider: React.FC<PicsProgressProviderProps> = ({
   // reset. This flag is the one signal that separates "not read yet" from "read, and the answer is
   // no", so it starts set on every page load whether or not a cache was restored.
   const [isLoading, setIsLoading] = useState(true);
+  // Set only after a good answer arrives from /api/depots/rebuild/progress on this page load, so
+  // a failed read cannot turn a restored sessionStorage blob into an authoritative zero count.
+  const [isProgressKnown, setIsProgressKnown] = useState(false);
   // The mount, a reconnect and a scan-mode change can overlap; only the newest read writes.
   const progressRequestRef = useRef(0);
   // Pushes that landed while the newest read is out, laid onto its answer; null while no read is out.
@@ -76,6 +79,7 @@ export const PicsProgressProvider: React.FC<PicsProgressProviderProps> = ({
             : data;
         const next = writes.reduce<PicsProgress | null>((shown, write) => write(shown), settled);
         setProgress(next);
+        setIsProgressKnown(true);
         if (next) {
           sessionStore.setItem('pics_progress_cache', JSON.stringify(next));
         }
@@ -136,6 +140,7 @@ export const PicsProgressProvider: React.FC<PicsProgressProviderProps> = ({
       dropProgressReads();
       writesSinceReadRef.current = null;
       setProgress(null);
+      setIsProgressKnown(false);
     }
   }, [mockMode, dropProgressReads]);
 
@@ -150,6 +155,7 @@ export const PicsProgressProvider: React.FC<PicsProgressProviderProps> = ({
     }
     // Nothing is going to answer on this page load: mock mode serves no progress and the route is
     // admin-only. Leaving the flag set would hold every consumer in a wait that never ends.
+    setIsProgressKnown(false);
     setIsLoading(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mockMode, authLoading, hasAccess]);
@@ -269,7 +275,14 @@ export const PicsProgressProvider: React.FC<PicsProgressProviderProps> = ({
 
   return (
     <PicsProgressContext.Provider
-      value={{ progress, isLoading, refreshProgress, updateProgress, dropProgressReads }}
+      value={{
+        progress,
+        isLoading,
+        isProgressKnown,
+        refreshProgress,
+        updateProgress,
+        dropProgressReads
+      }}
     >
       {children}
     </PicsProgressContext.Provider>

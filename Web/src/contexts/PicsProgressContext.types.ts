@@ -75,6 +75,7 @@ export interface PicsProgress {
 interface PicsProgressContextType {
   progress: PicsProgress | null;
   isLoading: boolean;
+  isProgressKnown: boolean;
   refreshProgress: () => Promise<void>;
   updateProgress: (updater: (prev: PicsProgress | null) => PicsProgress | null) => void;
   /** Drops every progress read still out, for a caller that reads again; that read ends the wait. */

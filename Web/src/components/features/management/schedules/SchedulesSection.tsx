@@ -1430,7 +1430,7 @@ const SchedulesSection: React.FC<SchedulesSectionProps> = ({
   const scheduleFlashClear = useTimeoutCallback(1400);
   const {
     progress: picsProgress,
-    isLoading: picsLoading,
+    isProgressKnown,
     refreshProgress,
     updateProgress
   } = usePicsProgress();
@@ -1439,12 +1439,12 @@ const SchedulesSection: React.FC<SchedulesSectionProps> = ({
   const depotScheduledMode = getDepotScheduledScanMode(picsProgress?.crawlIncrementalMode);
   // The progress blob is restored from sessionStorage on a reload, so a non-null picsProgress is
   // not evidence that this page load has an answer - it can predate the API key being added or the
-  // mappings being wiped. The fetch flag is the evidence.
+  // mappings being wiped. isProgressKnown turns true only after a good server answer arrives.
   // isSetupStatusKnown, not `setupStatus !== null`: a failed status call falls back to a
   // placeholder that reads as an incomplete setup, so testing for null answered "setup is not
   // finished" whenever the route had simply failed once, and both Steam modes went to
   // "(setup required)" on a fully configured install.
-  const isDepotScanModeKnown = !picsLoading && picsProgress !== null && isSetupStatusKnown;
+  const isDepotScanModeKnown = isProgressKnown && picsProgress !== null && isSetupStatusKnown;
   const isSetupCompleted = setupStatus?.isCompleted === true;
   // A full scan empties the mapping table at the start and refills it as it goes, so a count read
   // while a crawl is running says nothing about whether a baseline exists. Only the count at rest

@@ -97,6 +97,7 @@ const openStep = (start) => {
     fetch: () => reply,
     ApiService: { getFetchOptions: () => ({}) },
     setProgress,
+    setIsProgressKnown: () => undefined,
     sessionStore: { setItem: () => undefined },
     setIsLoading: () => undefined,
     progressRequestRef: { current: 0 },
