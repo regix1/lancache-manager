@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // See LICENSE and NOTICE.md in the repository root.
 
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using LancacheManager.Core.Interfaces;
 using LancacheManager.Infrastructure.Data;
@@ -38,6 +40,7 @@ public abstract class AuthFileStorageServiceBase<TAuthData, TPersistedAuthData>
     private IntegrationLogin? _pendingLogin;
     private long _generation;
     private long _version;
+    private FileStream? _renewalSpace;
     private bool _releasing;
     private bool _dispatching;
     private readonly HashSet<Guid> _usedAttempts = [];
@@ -475,19 +478,46 @@ public abstract class AuthFileStorageServiceBase<TAuthData, TPersistedAuthData>
             releaseVersion = _releaseVersion;
         }
 
-        using var limit = new CancellationTokenSource();
-        using CancellationTokenRegistration? stopping =
-            lifetime?.ApplicationStopping.Register(() => limit.CancelAfter(RenewalStopLimit));
-        TAnswer answer = await send(login, limit.Token);
-        lock (_lock)
+        // A sign-in pending or a missing credential returns above, so no space is reserved for a request that will not be sent.
+        FileStream reserved = ReserveRenewalSpace();
+        try
         {
-            // A count written beside the request only moved the version, so the current one is used here.
-            if (_releaseVersion != releaseVersion || account(GetAuthData()) != sentAccount
-                || TryUpdateAuth(_version, stored => updater(stored, answer), () => committed(answer), lease) is null)
-                return null;
+            using var limit = new CancellationTokenSource();
+            using CancellationTokenRegistration? stopping =
+                lifetime?.ApplicationStopping.Register(() => limit.CancelAfter(RenewalStopLimit));
+            TAnswer answer = await send(login, limit.Token);
+            lock (_lock)
+            {
+                // A count written beside the request only moved the version, so the current one is used here.
+                if (_releaseVersion != releaseVersion || account(GetAuthData()) != sentAccount)
+                    return null;
+                _renewalSpace = reserved;
+                try
+                {
+                    if (TryUpdateAuth(_version, stored => updater(stored, answer), () => committed(answer), lease) is null)
+                        return null;
+                }
+                finally
+                {
+                    _renewalSpace = null;
+                }
+            }
+            cancellationToken.ThrowIfCancellationRequested();
+            return answer;
         }
-        cancellationToken.ThrowIfCancellationRequested();
-        return answer;
+        finally
+        {
+            // Close before deleting so Windows releases the handle; harmless if WriteFile already closed and moved it.
+            reserved.Dispose();
+            try
+            {
+                DeleteFileIfThere(RenewalSpacePath);
+            }
+            catch (Exception cleanupEx) when (cleanupEx is IOException or UnauthorizedAccessException)
+            {
+                // Keep the renewal's own result or error when cleanup cannot remove the file.
+            }
+        }
     }
 
     public bool RunIfCurrent(long expectedVersion, Action action)
@@ -839,6 +869,7 @@ public abstract class AuthFileStorageServiceBase<TAuthData, TPersistedAuthData>
     {
         try
         {
+            DeleteFileIfThere(RenewalSpacePath);
             File.Delete(_authFilePath);
             _logger.LogInformation("Deleted invalid {AuthDataLabel} auth file", AuthDataLabel);
         }
@@ -870,7 +901,63 @@ public abstract class AuthFileStorageServiceBase<TAuthData, TPersistedAuthData>
         }
     }
 
+    // 64 KB of random bytes reserves space ahead of the renewal request: the encrypted login is a few KB, and
+    // random bytes still take disk space on file systems that compress zeros.
+    private const int ReservedBytes = 64 * 1024;
+
     private string DamagedCopyPath => _authFilePath + ".damaged";
+
+    private string RenewalSpacePath => _authFilePath + ".renewal";
+
+    private FileStream ReserveRenewalSpace()
+    {
+        EnsureDirectoryExists();
+        var options = new FileStreamOptions
+        {
+            Mode = FileMode.Create,
+            Access = FileAccess.Write,
+            Share = FileShare.None
+        };
+        if (OperatingSystem.IsLinux())
+        {
+            options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        }
+
+        var stream = new FileStream(RenewalSpacePath, options);
+        try
+        {
+            byte[] filler = new byte[ReservedBytes];
+            RandomNumberGenerator.Fill(filler);
+            stream.Write(filler);
+            stream.Flush(true);
+            if (OperatingSystem.IsLinux())
+            {
+                try
+                {
+                    File.SetUnixFileMode(RenewalSpacePath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Failed to set Unix file permissions on {AuthDataLabel} renewal file", AuthDataLabel);
+                }
+            }
+
+            return stream;
+        }
+        catch
+        {
+            stream.Dispose();
+            try
+            {
+                DeleteFileIfThere(RenewalSpacePath);
+            }
+            catch (Exception cleanupEx) when (cleanupEx is IOException or UnauthorizedAccessException)
+            {
+                // The caller gets the reservation's own error, not this one.
+            }
+            throw;
+        }
+    }
 
     /// <summary>
     /// Keeps the damaged text beside the credentials file before a save replaces that file.
@@ -1097,6 +1184,7 @@ public abstract class AuthFileStorageServiceBase<TAuthData, TPersistedAuthData>
                     foreach (string file in FilesIn(SavedLoginsFolder, "*")
                         .Concat(FilesIn(_authDirectory, "*.replaced"))
                         .Append(DamagedCopyPath)
+                        .Append(RenewalSpacePath)
                         .Append(_authFilePath + ".tmp"))
                     {
                         cancellationToken.ThrowIfCancellationRequested();
@@ -1140,13 +1228,18 @@ public abstract class AuthFileStorageServiceBase<TAuthData, TPersistedAuthData>
                 if (persisted is not null && GetOwnerAccountId(persisted) is { } owner && Clears(owner))
                 {
                     var retained = ClearStoredLogin(persisted);
-                    if (retained is null) DeleteFile(_authFilePath);
+                    if (retained is null)
+                    {
+                        DeleteFileIfThere(RenewalSpacePath);
+                        DeleteFile(_authFilePath);
+                    }
                     else
                     {
                         if (scratch is not null
                             && (GetOwnerAccountId(scratch) is not { } pendingOwner || !Clears(pendingOwner))
                             && JsonSerializer.Serialize(scratch) != JsonSerializer.Serialize(retained))
                             throw new IOException("Authentication scratch file belongs to a preserved login; resolve it before retrying the account reset.");
+                        DeleteFileIfThere(RenewalSpacePath);
                         WriteFile(_authFilePath, retained);
                     }
                     _cachedData = null;
@@ -1280,28 +1373,59 @@ public abstract class AuthFileStorageServiceBase<TAuthData, TPersistedAuthData>
         SetDirectoryPermissions(directory);
 
         var json = JsonSerializer.Serialize(persisted, new JsonSerializerOptions { WriteIndented = true });
-        var tempFile = path + ".tmp";
-        try
+        if (_renewalSpace is { } reserved && path == _authFilePath)
         {
-            File.WriteAllText(tempFile, json);
-            using (FileStream fs = File.OpenWrite(tempFile))
-            {
-                fs.Flush(true);
-            }
-
-            File.Move(tempFile, path, true);
-        }
-        catch
-        {
+            // Clear once consumed so a nested save cannot reuse the moved stream.
+            _renewalSpace = null;
+            byte[] bytes = Encoding.UTF8.GetBytes(json);
             try
             {
-                File.Delete(tempFile);
+                reserved.Position = 0;
+                reserved.Write(bytes);
+                reserved.SetLength(bytes.Length);
+                reserved.Flush(true);
+                reserved.Dispose();
+                File.Move(RenewalSpacePath, path, true);
             }
-            catch (Exception cleanupEx) when (cleanupEx is IOException or UnauthorizedAccessException)
+            catch
             {
-                // The caller gets the write's own error, not this one.
+                reserved.Dispose();
+                try
+                {
+                    File.Delete(RenewalSpacePath);
+                }
+                catch (Exception cleanupEx) when (cleanupEx is IOException or UnauthorizedAccessException)
+                {
+                    // The caller gets the write's own error, not this one.
+                }
+                throw;
             }
-            throw;
+        }
+        else
+        {
+            var tempFile = path + ".tmp";
+            try
+            {
+                File.WriteAllText(tempFile, json);
+                using (FileStream fs = File.OpenWrite(tempFile))
+                {
+                    fs.Flush(true);
+                }
+
+                File.Move(tempFile, path, true);
+            }
+            catch
+            {
+                try
+                {
+                    File.Delete(tempFile);
+                }
+                catch (Exception cleanupEx) when (cleanupEx is IOException or UnauthorizedAccessException)
+                {
+                    // The caller gets the write's own error, not this one.
+                }
+                throw;
+            }
         }
         if (OperatingSystem.IsLinux())
         {
@@ -1365,6 +1489,7 @@ public abstract class AuthFileStorageServiceBase<TAuthData, TPersistedAuthData>
             {
                 // Left by a save that was cut off; it can hold the login too
                 DeleteFileIfThere(_authFilePath + ".tmp");
+                DeleteFileIfThere(RenewalSpacePath);
                 DeleteFileIfThere(_authFilePath);
 
                 _cachedData = new TAuthData();

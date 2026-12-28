@@ -886,6 +886,176 @@ public sealed class EpicTokenWriteTests
         Assert.False(rig.Service.GetAuthStatus().LoginUnchecked);
     }
 
+    [Fact]
+    public async Task ARenewalDoesNotSendATokenWhenTheRenewalFileCannotBeWrittenAsync()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        using var rig = new RenewalRig();
+        string renewalPath = rig.Storage.GetCredentialsFilePath() + ".renewal";
+        File.CreateSymbolicLink(renewalPath, "/dev/full");
+
+        Assert.Equal("failed", await rig.RunAsync("refresh").WaitAsync(RenewalRig.Limit));
+
+        Assert.Empty(rig.Handler.SentTokens);
+        Assert.True(rig.Service.IsAuthenticated);
+        Assert.Null(new FileInfo(renewalPath).LinkTarget);
+        Assert.False(File.Exists(renewalPath));
+        Assert.Equal("original", rig.StoredToken());
+
+        // Once the folder accepts writes again, the next renewal sends the preserved token and stores the new one.
+        Assert.Equal("completed", await rig.RunAsync("refresh").WaitAsync(RenewalRig.Limit));
+        Assert.Equal(["original"], rig.Handler.SentTokens);
+        Assert.Equal("renewed-1", rig.StoredToken());
+        await rig.Service.LogoutAsync(rig.Owner).WaitAsync(RenewalRig.Limit);
+        Assert.False(rig.Service.IsAuthenticated);
+        Assert.Null(rig.StoredToken());
+    }
+
+    [Fact]
+    public async Task ARenewalWritesAtLeast64KbOwnerOnlyAndMovesTheSameInodeAsync()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        using var rig = new RenewalRig();
+        string credentialsPath = rig.Storage.GetCredentialsFilePath();
+        string renewalPath = credentialsPath + ".renewal";
+        long reservedLength = 0;
+        UnixFileMode reservedMode = UnixFileMode.None;
+        string? reservedInode = null;
+        rig.Handler.OnRenewal = () =>
+        {
+            if (OperatingSystem.IsLinux())
+            {
+                var reservedFile = new FileInfo(renewalPath);
+                Assert.True(reservedFile.Exists);
+                reservedLength = reservedFile.Length;
+                reservedMode = File.GetUnixFileMode(renewalPath);
+                reservedInode = FileInode(renewalPath);
+            }
+        };
+
+        Assert.Equal("completed", await rig.RunAsync("container").WaitAsync(RenewalRig.Limit));
+
+        Assert.True(reservedLength >= 64 * 1024, $"reserved file length was {reservedLength}");
+        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, reservedMode);
+        Assert.False(File.Exists(renewalPath));
+        Assert.Equal("renewed-1", rig.StoredToken());
+        Assert.Equal(reservedInode, FileInode(credentialsPath));
+        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(credentialsPath));
+    }
+
+    [Theory]
+    [InlineData("stored")]
+    [InlineData("refused")]
+    [InlineData("canceled-during-send")]
+    [InlineData("canceled-before-send")]
+    [InlineData("removed")]
+    [InlineData("replaced")]
+    public async Task ARenewalLeavesNoReservedFileOnAnyExitAsync(string exit)
+    {
+        using var rig = new RenewalRig();
+        string renewalPath = rig.Storage.GetCredentialsFilePath() + ".renewal";
+        using var cancel = new CancellationTokenSource();
+
+        switch (exit)
+        {
+            case "refused":
+                rig.Handler.OnRenewal = () => throw new ValidationException("refused");
+                break;
+            case "canceled-during-send":
+                rig.Handler.OnRenewal = () => throw new OperationCanceledException("canceled before answer");
+                break;
+            case "canceled-before-send":
+                await cancel.CancelAsync();
+                break;
+            case "removed":
+                rig.Handler.OnRenewal = () => rig.Storage.ClearAuthData();
+                break;
+            case "replaced":
+                rig.Handler.OnRenewal = () => rig.Storage.SaveAuthData(new EpicAuthData
+                {
+                    OwnerAccountId = rig.Owner.AccountId,
+                    RefreshToken = "other",
+                    AccountId = "acct-B"
+                });
+                break;
+        }
+
+        string outcome;
+        try
+        {
+            outcome = await rig.RunAsync("container", cancel.Token).WaitAsync(RenewalRig.Limit);
+        }
+        catch (ValidationException) when (exit == "refused")
+        {
+            outcome = "refused";
+        }
+
+        Assert.Equal(exit switch
+        {
+            "stored" => "completed",
+            "refused" => "refused",
+            _ => "canceled"
+        }, outcome);
+        Assert.False(File.Exists(renewalPath));
+        Assert.Null(new FileInfo(renewalPath).LinkTarget);
+    }
+
+    [Fact]
+    public async Task AGameCountSavedDuringARenewalLeavesTheReservedFileIntactAsync()
+    {
+        using var rig = new RenewalRig();
+        string renewalPath = rig.Storage.GetCredentialsFilePath() + ".renewal";
+        long lengthAfterCountSave = 0;
+        rig.Handler.OnRenewal = () =>
+        {
+            rig.Storage.UpdateAuthData(auth => auth.GamesDiscovered = 7, saveSavedLogin: false);
+            lengthAfterCountSave = new FileInfo(renewalPath).Length;
+        };
+
+        Assert.Equal("completed", await rig.RunAsync("container").WaitAsync(RenewalRig.Limit));
+
+        Assert.True(lengthAfterCountSave >= 64 * 1024, $"reserved file length after count save was {lengthAfterCountSave}");
+        Assert.False(File.Exists(renewalPath));
+        Assert.Equal("renewed-1", rig.StoredToken());
+        Assert.Equal(7, rig.Storage.GetAuthData().GamesDiscovered);
+    }
+
+    [Fact]
+    public async Task ARenewalRecreatesAMissingLoginFolderAndStoresTheNewLoginAsync()
+    {
+        using var rig = new RenewalRig();
+        string authDirectory = rig.Storage.GetAuthDirectory();
+        string renewalPath = rig.Storage.GetCredentialsFilePath() + ".renewal";
+        Directory.Delete(authDirectory, recursive: true);
+
+        Assert.Equal("completed", await rig.RunAsync("container").WaitAsync(RenewalRig.Limit));
+
+        Assert.Equal(["original"], rig.Handler.SentTokens);
+        Assert.Equal("renewed-1", rig.StoredToken());
+        Assert.False(File.Exists(renewalPath));
+    }
+
+    private static string FileInode(string path)
+    {
+        var statProcess = new ProcessStartInfo("stat") { RedirectStandardOutput = true, UseShellExecute = false };
+        statProcess.ArgumentList.Add("-c");
+        statProcess.ArgumentList.Add("%i");
+        statProcess.ArgumentList.Add(path);
+        using Process process = Process.Start(statProcess)!;
+        string output = process.StandardOutput.ReadToEnd().Trim();
+        process.WaitForExit();
+        Assert.Equal(0, process.ExitCode);
+        return output;
+    }
+
     private const string WaitingStage = "common.notifications.operationWaiting";
 
     private static TaskCompletionSource NewSignal() => new(TaskCreationOptions.RunContinuationsAsynchronously);

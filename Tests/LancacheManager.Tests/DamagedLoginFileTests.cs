@@ -60,6 +60,19 @@ public sealed class DamagedLoginFileTests
             + string.Join(Environment.NewLine, wrong));
     }
 
+    [Fact]
+    public async Task ALeftoverRenewalFileGoesWithItsLoginAndStaysForAnotherAccountAsync()
+    {
+        var wrong = new List<string>();
+        foreach (LoginStore store in EveryLoginStore())
+        {
+            await store.CheckLeftoverRenewalFileAsync(wrong);
+        }
+
+        Assert.True(wrong.Count == 0, "beside a leftover renewal file these do not hold:" + Environment.NewLine
+            + string.Join(Environment.NewLine, wrong));
+    }
+
     private static List<LoginStore> EveryLoginStore()
     {
         List<LoginStore> stores = typeof(AuthFileStorageServiceBase<,>).Assembly.GetTypes()
@@ -172,6 +185,7 @@ public sealed class DamagedLoginFileTests
         public abstract Task CheckSignInOffAsync(List<string> wrong);
         public abstract Task CheckAccountDeleteAsync(List<string> wrong);
         public abstract Task CheckFullDiskAsync(List<string> wrong);
+        public abstract Task CheckLeftoverRenewalFileAsync(List<string> wrong);
     }
 
     private sealed class LoginStore<TAuth, TPersisted>(
@@ -345,6 +359,43 @@ public sealed class DamagedLoginFileTests
                         () => token(store.GetAuthData()) == "kept-token");
                 });
             }
+        }
+
+        public override async Task CheckLeftoverRenewalFileAsync(List<string> wrong)
+        {
+            await DeleteMemberAsync(async (installation, memberId, delete) =>
+            {
+                AuthFileStorageServiceBase<TAuth, TPersisted> store = installed(installation.Logins);
+                string renewalPath = store.GetCredentialsFilePath() + ".renewal";
+                store.SaveAuthData(login(memberId, "member-token"));
+                await File.WriteAllTextAsync(renewalPath, "leftover-renewal");
+                await HoldsAsync(wrong, $"{name}: deleting the main login owner succeeds", delete);
+                Holds(wrong, $"{name}: deleting the main login owner removes the leftover renewal file",
+                    () => !File.Exists(renewalPath));
+            });
+
+            await DeleteMemberAsync(async (installation, memberId, delete) =>
+            {
+                AuthFileStorageServiceBase<TAuth, TPersisted> store = installed(installation.Logins);
+                string renewalPath = store.GetCredentialsFilePath() + ".renewal";
+                store.SaveAuthData(login(installation.Logins.Owner.AccountId, "owner-token"));
+                await File.WriteAllTextAsync(renewalPath, "leftover-renewal");
+                await HoldsAsync(wrong, $"{name}: deleting another account succeeds", delete);
+                Holds(wrong, $"{name}: deleting another account keeps the leftover renewal file",
+                    () => File.Exists(renewalPath));
+            });
+
+            await InNewFolderAsync(async (paths, encryption) =>
+            {
+                AuthFileStorageServiceBase<TAuth, TPersisted> store = create(paths, encryption);
+                string renewalPath = store.GetCredentialsFilePath() + ".renewal";
+                store.SaveAuthData(login(null, "shared-token"));
+                await File.WriteAllTextAsync(renewalPath, "leftover-renewal");
+                await using (IntegrationLease release = await store.BeginIntegrationReleaseAsync(SignInOff))
+                    store.CompleteIntegrationRelease(release);
+                Holds(wrong, $"{name}: logging out removes the leftover renewal file",
+                    () => !File.Exists(renewalPath));
+            });
         }
 
         /// <summary>Runs <paramref name="check"/> on an installation with the main administrator and one member, with the
