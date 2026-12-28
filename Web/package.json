@@ -11,7 +11,7 @@
     "dev": "vite",
     "build": "tsc && vite build && npm run validate:notifications -- --dist",
     "preview": "vite preview",
-    "lint": "eslint . --max-warnings 0 && npm run validate:notifications && node scripts/validate-badges.mjs && npm run validate:i18n-keys && npm run validate:i18n-strings && node scripts/validate-lancache-spelling.mjs && npm run validate:timestamps && node scripts/validate-overscroll.mjs && node scripts/validate-status-words.mjs && node scripts/validate-status-colors.mjs",
+    "lint": "eslint . --max-warnings 0 && npm run validate:notifications && node scripts/validate-badges.mjs && npm run validate:i18n-keys && npm run validate:i18n-strings && node scripts/validate-lancache-spelling.mjs && npm run validate:timestamps && node scripts/validate-overscroll.mjs && node scripts/validate-status-words.mjs && node scripts/validate-status-colors.mjs && npm run validate:notices",
     "lint:fix": "eslint . --fix",
     "test": "node --test \"scripts/test-*.mjs\" && node scripts/scan-lines.mjs",
     "test:nginx-reopen": "node --test scripts/test-nginx-reopen-availability.mjs",
@@ -53,6 +53,8 @@
     "validate:i18n-keys": "node scripts/validate-i18n-keys.mjs",
     "validate:i18n-strings": "node scripts/validate-i18n-strings.mjs",
     "validate:timestamps": "node scripts/validate-timestamps.mjs",
+    "notices": "node scripts/third-party-notices.mjs",
+    "validate:notices": "node scripts/third-party-notices.mjs --check",
     "validate:notifications": "node scripts/validate-stage-keys.mjs"
   },
   "dependencies": {

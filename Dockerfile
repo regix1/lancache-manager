@@ -217,7 +217,7 @@ COPY scripts/ /scripts/
 RUN chmod +x /entrypoint.sh /scripts/*.sh
 
 # License texts that go with every copy of the image.
-COPY LICENSE NOTICE.md /licenses/
+COPY LICENSE NOTICE.md THIRD-PARTY-NOTICES.txt third-party-source/ /licenses/
 
 # Create /tmp directory (data/logs/cache are created by the application)
 RUN mkdir -p /tmp && chmod 1777 /tmp

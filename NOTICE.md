@@ -16,6 +16,16 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 Source: https://github.com/regix1/lancache-manager
 
+## Parts by other authors
+
+The app and its Docker image contain software and a font by other authors. Their
+names, copyright lines and licenses are in
+[THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).
+
+The app uses SteamKit2, Copyright (C) 2018 Ryan Stecker & SteamRE Team.
+SteamKit2 and its use are covered by the GNU Lesser General Public License,
+version 2.1. That file holds the license text and says where the source is.
+
 ## Game pictures
 
 The pictures in `Api/LancacheManager/Infrastructure/Data/banners/` show artwork
