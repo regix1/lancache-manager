@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 use crate::cache_corruption_detector::{
     CorruptionCandidate, CorruptionEvidence, FileFingerprint, CORRUPTION_CONTRACT_VERSION,
 };

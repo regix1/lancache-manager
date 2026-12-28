@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 /**
  * How long one sign-in attempt gets before the manager gives up on it, on every surface that runs
  * a login: the Configure card's persistent-container attempt, the in-process login behind the

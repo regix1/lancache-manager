@@ -1,3 +1,7 @@
+/* LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+   SPDX-License-Identifier: AGPL-3.0-only
+   See LICENSE and NOTICE.md in the repository root. */
+
 /* ClientsSection: the list of clients beside the picked client's pane, on the shared split-view
    frame. Control heights come from the shared .control-h-md / .btn-icon-square--sm classes, so
    nothing here restates one. */

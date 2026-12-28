@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 //! Only the line count refuses to go on while the status of one log cannot be read, because the host saves
 //! that count as a position. The service count goes on with the logs that answer and names the one left out.
 //! The removal of another service's log and the purge of log entries go on too. The catch-all log and a log

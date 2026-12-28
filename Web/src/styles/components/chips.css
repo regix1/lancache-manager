@@ -1,3 +1,7 @@
+/* LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+   SPDX-License-Identifier: AGPL-3.0-only
+   See LICENSE and NOTICE.md in the repository root. */
+
 /* Removable address chip.
    One height and one corner language across every consumer, so a wrapped row of chips
    keeps a single baseline next to the control clusters it sits under. The radius comes

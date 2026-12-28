@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 //! After a power cut nginx's log keeps its length, but the last bytes it wrote read as zeros, and nginx
 //! adds its next line behind them. Wherever the cut fell, the import goes on past that record and stores
 //! the downloads logged after it.

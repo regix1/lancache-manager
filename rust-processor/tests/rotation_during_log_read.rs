@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 //! logrotate renames every log one number up while a program is still reading the older ones. Whichever log
 //! it had read by then, each reader still covers every log that was there when it started: the import stores
 //! every line once, both counts of `log_service_manager` count every line, and the repeated-MISS scan sees

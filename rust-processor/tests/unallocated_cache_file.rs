@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 //! A cache file whose blocks the filesystem has not allocated yet (nginx still writing it over
 //! NFS, or a compressing server that stores a run of zeros in no blocks) still takes its place
 //! on disk: its service stays listed in Services on Disk, counted by what the file takes rather

@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 //! nginx reads the `%XX` of an address once to name the cached file. The removal of a corrupted file that was
 //! requested with an encoded `?` or an encoded `%` removes that file, and no file whose name a second reading gives.
 #![cfg(target_os = "linux")]

@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 // Shared log-purge helper used by `cache_steam_remove`, `cache_purge_log_entries`
 // and `cache_corruption`.
 //

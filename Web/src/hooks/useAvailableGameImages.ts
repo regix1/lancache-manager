@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 import { useState, useEffect, useContext } from 'react';
 import { ImageCacheContext } from '@components/common/ImageCacheContext';
 import ApiService from '@services/api.service';

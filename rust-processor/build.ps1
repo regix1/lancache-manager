@@ -1,3 +1,7 @@
+# LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+# See LICENSE and NOTICE.md in the repository root.
+
 # Rust build script for multi-platform support
 # Supports: x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu
 

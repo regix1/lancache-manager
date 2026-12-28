@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 import type { ClientHostnamesReason } from '@services/api.service';
 
 // One i18n key per reason, or null when nothing should render. A Record keyed by every member of

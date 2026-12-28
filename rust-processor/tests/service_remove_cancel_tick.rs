@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 //! A canceled service removal writes one last progress tick. It must count deleted files out of
 //! the files the delete loop walks, as every tick before it does, or the card can read
 //! "120 of 3" for a service with three URLs and many slices each.

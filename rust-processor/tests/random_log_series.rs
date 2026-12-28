@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 //! Random series of what happens to a log folder: nginx writes, logrotate rotates and deletes, the status of
 //! one log cannot be read or it does not open, imports run and are canceled, purges take one service's lines
 //! out. The test keeps the position as the host does. Once every log answers and an import has run, every line

@@ -1,3 +1,7 @@
+/* LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+   SPDX-License-Identifier: AGPL-3.0-only
+   See LICENSE and NOTICE.md in the repository root. */
+
 /* Shared presentational primitives for the expanded content of Logs & Cache
    management sections (Disk Cache, Corruption Detection and Removal, Game Detection, Log Processing,
    Log Removal, Eviction). Matches the Schedules design language: bordered

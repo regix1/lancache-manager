@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 //! A log folder whose lines are numbered, with imports and purges that keep the position as the host does,
 //! shared by the tests of the place an import goes on from. After `forget_rows` the stored numbers are the
 //! lines the next import read, because the duplicate check then drops nothing.

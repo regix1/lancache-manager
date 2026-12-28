@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 //! One `cache_game_detect` full scan against a throwaway PostgreSQL schema, shared by the
 //! integration tests that read the Services on Disk total it reports.
 

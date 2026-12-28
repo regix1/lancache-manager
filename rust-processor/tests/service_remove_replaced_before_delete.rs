@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 //! Before deleting a per-service log file, `log_service_manager` reads its length and identity.
 //! Replacing the file between those two reads must keep the new file, and a non-NotFound error on
 //! either read must skip the delete and report a failure.

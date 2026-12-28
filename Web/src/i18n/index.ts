@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 import i18n from 'i18next';
 import { initReactI18next } from 'react-i18next';
 // Relative, not the @utils alias: the .mjs test harness compiles this file directly and does not

@@ -1,4 +1,8 @@
 #!/usr/bin/env node
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 // Regression harness for the dashboard batch cache leak.
 //
 // Unlike the other test-*.mjs scripts here, this one needs a RUNNING api and a

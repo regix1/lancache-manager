@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 export { default as SettingsSection } from './SettingsSection';
 export { default as IntegrationsSection } from './IntegrationsSection';
 export { default as StorageSection } from './StorageSection';

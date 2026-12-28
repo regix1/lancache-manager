@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 //! A named removal launched with `--key-index` saves the KEY headers its sweep read, and the next
 //! removal on the same datasource reads that index instead of every header again.
 #![cfg(unix)]

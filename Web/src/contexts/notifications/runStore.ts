@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 /**
  * The run store: every server-tracked operation this browser knows about, as plain state and pure
  * reducers with no React in them, so the notification context and its tests run the same code.

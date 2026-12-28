@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 //! Games on Disk and Services on Disk sit beside Used Space, which is the drive's allocated
 //! bytes. A cache file on a compressing or sparse filesystem lists a length larger than the
 //! blocks it holds, so detection has to count what the file takes on disk, or the parts add up

@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 /**
  * Text measurement utilities using Canvas API
  * Used for calculating pixel-accurate text widths for dynamic column sizing

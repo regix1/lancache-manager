@@ -1,3 +1,7 @@
+/* LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+   SPDX-License-Identifier: AGPL-3.0-only
+   See LICENSE and NOTICE.md in the repository root. */
+
 /* Custom schedule builder. Every control is a portalled or in-flow house component, so
    nothing here is positioned out of the modal body - the body clips an absolute child in
    both of its overflow modes.

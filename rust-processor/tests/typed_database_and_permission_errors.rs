@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 //! `log_processor` must classify a mid-ingest lost connection (`sqlx::Error::Io`) as
 //! `database_error` rather than a broken log file, and `log_purge` must classify errors by
 //! `io::ErrorKind::PermissionDenied` rather than matching `"Permission denied"` in error text.

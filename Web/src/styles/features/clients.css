@@ -1,3 +1,7 @@
+/* LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+   SPDX-License-Identifier: AGPL-3.0-only
+   See LICENSE and NOTICE.md in the repository root. */
+
 /* Clients page — a DENSE grid table inside one recessed well on desktop. One DOM: real columns
    from 768px up, and below 768px a two-column card grid where each figure stacks under its
    uppercase data-label and Last Activity spans full width so no figure wraps onto multiple lines.

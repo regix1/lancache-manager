@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 import type { StatusCheckDomainGroup, StatusCheckStatusResponse } from '@services/api.service';
 
 // Module-level stale-while-revalidate seed cache for the Status Check tab.

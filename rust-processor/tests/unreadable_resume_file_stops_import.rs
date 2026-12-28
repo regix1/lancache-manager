@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 //! The resume file says where an import goes on. While it is there and cannot be read, the import fails before
 //! it reads a log, and the next one goes on from the old place. A missing or damaged file stops no import.
 

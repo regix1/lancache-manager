@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 //! The external database form saves the host, port, database, user and password that a connection
 //! accepted. When the start script is refused that file, it leaves the user, port and database of the
 //! container's template in the environment (`scripts/postgres-setup.sh`, the export block), while the

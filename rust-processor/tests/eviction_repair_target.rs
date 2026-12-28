@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 //! A cache repair scan reads the repair document the server writes for a canceled, failed or
 //! restarted removal, and rechecks only the removed game's downloads, chosen by the same key the
 //! server's half of the repair uses.

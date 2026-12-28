@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 //! While the app may not open one log, the removal of a corrupted file still takes its lines out of the other
 //! logs and its rows out of the database and reports the end of its work, the first time and on every Retry.
 //! The host deleted the cached file before this step, so a step that fails leaves the misses of a file that is gone.

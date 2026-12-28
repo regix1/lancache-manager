@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 //! logrotate renames the logs of a service while its removal reads them. The names then stand for logs the
 //! removal never checked, one of them the new log nginx writes to, so none of these may be deleted.
 #![cfg(target_os = "linux")]

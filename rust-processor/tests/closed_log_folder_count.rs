@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 //! `log_service_manager count-lines` for a user who may not enter a folder on the way to the logs must
 //! not answer the finished 0-line count it gives for a log folder that does not exist.
 

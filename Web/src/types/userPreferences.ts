@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 /**
  * The three flags that together name one clock. None of them describes a state on its own, so they
  * are read, sent and broadcast as one tuple: two of the three written apart leave a row naming a

@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 //! Live download rows that tie on service, title and client keep one order from snapshot to
 //! snapshot, so the dashboard rows do not jump while one client downloads several games that
 //! share a title.

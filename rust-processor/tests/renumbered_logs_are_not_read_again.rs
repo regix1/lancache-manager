@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 //! Some mounts give every file a new number, for example after a remount. The logs are the same ones, so an
 //! import goes on where the last one stopped, and a purge and a line count still know which lines were read.
 //! The history that was there before the first import stays out.

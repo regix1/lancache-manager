@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 //! While the app may not open one log, a purge still rewrites the others, counts the refused one as a
 //! permission error and reports a finished publication: the host keeps the removal and warns that some log
 //! lines stay. A publication reported as failed makes the host fail the whole removal. The publication

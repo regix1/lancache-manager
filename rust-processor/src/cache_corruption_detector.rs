@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 use crate::cache_utils::{self, CacheSliceKind, ObservedByteRange};
 use crate::log_layout::{kind_for_stem, logical_stem, open_log_sources, SourceKind};
 use crate::log_reader::{is_permission_error, LogFileReader};

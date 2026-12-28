@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 //! A preloaded library that refuses to open the file named by `LANCACHE_TEST_DENY_PATH` (EACCES) or
 //! `LANCACHE_TEST_OPEN_ERROR_PATH` (EIO), shared by the tests of a log file the app may not read. It can
 //! also rotate logs under a running program: the first time the file named by

@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 import React from 'react';
 import { XboxAuthModal } from '@components/modals/auth/XboxAuthModal';
 import type { XboxAuthState, XboxAuthActions } from '@hooks/useXboxMappingAuth';

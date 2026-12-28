@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 //! A Steam chunk request that carries a CDN auth token in its query string must not leave the token
 //! in the stored download: `LastUrl` is sent to every session that lists downloads.
 

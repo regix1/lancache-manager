@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 //! Corruption scan commands must emit scan completion and failure stage keys, never removal keys.
 #![cfg(target_os = "linux")]
 

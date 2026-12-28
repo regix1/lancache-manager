@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 import { useCallback, useEffect, useState } from 'react';
 import { APP_EVENTS } from '@utils/constants';
 import { SERVICE_COLOR_VARS, UNKNOWN_COLOR_VAR, getServiceColorVar } from '@utils/serviceColors';

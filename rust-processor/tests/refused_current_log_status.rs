@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 //! A current log whose status fails with EACCES has size 0 in the pre-pass. As the only log, the
 //! import must fail; beside an empty log that opens, it must record saved_nothing_beside_refused_log.
 #![cfg(target_os = "linux")]

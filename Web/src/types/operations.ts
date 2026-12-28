@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 /**
  * Canonical operation lifecycle status used across SignalR progress events and
  * the notification system. Mirrors the backend `OperationStatus` enum.

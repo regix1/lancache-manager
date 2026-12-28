@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 // Explicit extension: this module is loaded directly by the node test runner, which resolves
 // value imports itself and cannot fill in a missing one.
 import { CLOCK_KEYS, type ClockPreferences } from '../types/userPreferences.ts';

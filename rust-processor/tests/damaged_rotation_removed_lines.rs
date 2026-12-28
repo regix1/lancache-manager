@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 //! A service log removal counts the readable lines of a damaged rotated log it deletes, the number the
 //! line count gave for the same files before the removal. A delete of whole log files reports their bytes,
 //! and needs no file of its own to do so.

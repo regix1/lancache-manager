@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 //! The first start of a new install counts the lines that are already in the logs, so that only later
 //! lines are imported. A log whose status cannot be read, in a folder that still lists it, must not be
 //! left out of `log_service_manager count-lines` as if it were not there: the start position would miss

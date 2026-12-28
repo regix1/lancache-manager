@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 /**
  * Corruption scan progress: the card's message, detail line and progress mode, plus the details
  * object the registry attaches to a corruption detection card.

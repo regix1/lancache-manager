@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 /** A create that got no answer: what it sent, and the ids that were listed before it was sent. */
 export interface UnansweredCreate<TSent, TId> {
   sent: TSent;

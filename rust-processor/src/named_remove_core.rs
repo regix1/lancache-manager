@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 //! Shared logic for the named removal bins (`cache_blizzard_remove`,
 //! `cache_riot_remove`, `cache_xbox_remove`).
 //!

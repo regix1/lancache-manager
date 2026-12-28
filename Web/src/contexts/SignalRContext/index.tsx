@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react';
 import * as signalR from '@microsoft/signalr';
 import { SIGNALR_BASE, APP_EVENTS } from '@utils/constants';

@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 /** The label a row shows for a client address, plus whether it stands in for that address. */
 interface ClientLabel {
   /** What the row shows: nickname, else short hostname, else the raw address. */

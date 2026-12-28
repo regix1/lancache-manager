@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 /**
  * A schedule expressed as a cron recurrence plus an optional time-of-day window, mirroring
  * the shape the API stores against a service. A service whose schedule is null runs on its

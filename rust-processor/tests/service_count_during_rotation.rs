@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 //! A cache with one log per service: logrotate renames the logs while the service count reads them, and
 //! every line that was there when the count started is still counted.
 #![cfg(target_os = "linux")]

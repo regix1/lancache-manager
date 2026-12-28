@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 //! A named game's removal deletes the cache files of the URLs its downloads requested and keeps a file
 //! another download still holds. Which downloads hold a file is decided by the datasource whose cache the
 //! removal sweeps, by the Blizzard service name the removal names (any of them, and only that one), and by the

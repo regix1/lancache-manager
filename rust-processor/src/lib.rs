@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 //! Shared code for the lancache binaries.
 //!
 //! These modules used to be pulled into each binary with `mod`, which compiled a separate

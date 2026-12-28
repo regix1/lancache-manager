@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 import type { ClientExclusionMode, ClientExclusionRule, ClientGroup } from '../../../../types';
 
 /** What a rule does to an address's traffic. Count is no stored rule at all. */

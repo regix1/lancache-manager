@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 //! Byte-offset resume points supplement the public line-count positions. File identities include
 //! the device, so a remount refuses a resume. If the sidecar is missing or invalidated, one pass
 //! uses the line skip and writes a fresh sidecar.

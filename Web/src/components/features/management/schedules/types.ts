@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 import type { CustomSchedule } from './custom-schedule/types';
 import type { ScheduledPrefillServiceId } from './scheduled-prefill/types';
 import type { RunWarning } from '@contexts/SignalRContext/types';

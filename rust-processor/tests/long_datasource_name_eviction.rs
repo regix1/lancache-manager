@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 //! A log row holds only the first 100 characters of its datasource's name. The eviction scan still finds the
 //! cache folder of such a datasource by the download's whole name, and never looks a download up in the folder
 //! of another datasource whose name begins with the same 100 characters.

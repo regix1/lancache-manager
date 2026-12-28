@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 //! Read-only Status Check content scan.
 //!
 //! The manager's Status Check asks "did recent downloads actually traverse the cache?" by

@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 /**
  * Peak Usage is a 12-column clock matrix. Rows are the two halves of the day
  * (hours 0–11 and 12–23). Columns are clock hours 0–11, so 03:00 and 15:00 share

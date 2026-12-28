@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 import { useCallback, useEffect, useRef, type RefObject } from 'react';
 import { useTimeFilter } from '@contexts/useTimeFilter';
 import { DESKTOP_MEDIA_QUERY, useIsDesktop, useMediaQuery } from './useMediaQuery';

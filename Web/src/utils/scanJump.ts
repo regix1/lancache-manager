@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 // Which Storage-section card the Management tab should open on and glow. The dashboard's stale
 // scan chips set one and then ask App to switch tabs; ManagementTab is not mounted at that moment,
 // so it cannot hear an event and reads the target on its own mount instead.

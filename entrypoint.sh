@@ -1,4 +1,7 @@
 #!/bin/bash
+# LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+# See LICENSE and NOTICE.md in the repository root.
 
 # Defense-in-depth (GitHub issue #25): ensure PostgreSQL server binaries are reachable even if the
 # image PATH was not configured. Harmless on the slim image — the directory simply won't exist.

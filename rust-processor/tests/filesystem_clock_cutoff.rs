@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 //! Verifies that cache mtime cutoffs and stability checks compare file mtimes against the
 //! cache filesystem's own clock rather than the host wall clock.
 #![cfg(all(unix, target_pointer_width = "64"))]

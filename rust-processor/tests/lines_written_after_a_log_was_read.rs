@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 //! nginx keeps a replaced or deleted log open and writes on into it until the host tells it to open the log again.
 //! The host copies those lines into the new log, so the result of a removal has to say how far the program read the
 //! old one: what the program kept, followed by everything behind that point, is each request once.

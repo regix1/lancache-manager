@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+# See LICENSE and NOTICE.md in the repository root.
+
 """
 verify_cache_key.py — THROWAWAY verification gate for the eviction false-positive fix.
 

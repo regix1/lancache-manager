@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 // Bulk-purge nginx access.log entries for a collection of evicted games.
 //
 // This binary is called by C#'s `CacheReconciliationService.RemoveEvictedRecordsAsync`

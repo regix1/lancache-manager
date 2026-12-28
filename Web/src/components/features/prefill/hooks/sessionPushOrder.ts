@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 /**
  * Stateless push-ordering helpers shared by the Prefill Sessions section and the page header.
  * Each caller holds its own per-session push counter map in a ref and passes it in.

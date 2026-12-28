@@ -1,3 +1,7 @@
+/* LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+   SPDX-License-Identifier: AGPL-3.0-only
+   See LICENSE and NOTICE.md in the repository root. */
+
 /* Status Check tab (Management > Status Check) - co-located styles.
    Only what Tailwind utilities + theme tokens can't express lives here:
    the hero status glyph and the resolution ribbon (the tab's signature element). */

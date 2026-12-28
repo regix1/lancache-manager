@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 import type { DropdownOption } from '@components/ui/EnhancedDropdown';
 import type { TFunction } from 'i18next';
 import type { NotificationDisplayMode } from './types';

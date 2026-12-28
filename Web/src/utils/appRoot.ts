@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 // Modals and the full-screen setup gates hide the app root while they are drawn, and they overlap:
 // a gate fading out while the next screen's gate opens, or a modal opening on the page a gate fades
 // onto. Each overlay holds the root once and releases it once, and the root comes back only when

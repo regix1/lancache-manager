@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 //! The key sweep finds the slices of a big file behind an eviction gap by the key they carry. A game that requested
 //! one file at two addresses has it once in the count, and all its slices stay when a later download asks for the
 //! file at any address. A saved key index gives the same answer as a new sweep.

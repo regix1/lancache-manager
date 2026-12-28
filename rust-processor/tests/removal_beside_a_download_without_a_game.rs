@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 //! A download the app has not matched to a game counts as another use of the files it requested. Removing a Steam or
 //! Epic game keeps them, except in a Steam depot only that game has, whose downloads are all this game's. The count
 //! shown before a removal is the number of files the removal then deletes.

@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 //! An rsync-mode clear of a cache whose folders are already empty (a second clear in a row, a new
 //! install) must complete. Its workers all reach the shared empty template folder at once, and a
 //! worker that fails to share it leaves its folder uncleared and fails the whole clear.

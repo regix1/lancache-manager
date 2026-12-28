@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 import { PERSISTENT_PREFILL_SERVICES } from '@components/features/prefill/persistentPrefillConstants';
 import { getEventName } from '@components/features/prefill/hooks/prefillConstants';
 import type { PersistentPrefillServiceId } from '@components/features/prefill/persistentPrefillTypes';

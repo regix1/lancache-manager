@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 //! `log_service_manager count-lines` must distinguish an unreadable current log file from a
 //! readable empty file and from a readable current file that has an unreadable rotated member.
 

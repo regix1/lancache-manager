@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 //! A datasource whose cache-domains service is named `blizzard-eu` is still Blizzard: the live
 //! speed card shows one row per World of Warcraft product a client downloads, as it does for a
 //! service named exactly `blizzard`.

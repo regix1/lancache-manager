@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 //! A Fast service removal reaches a slice behind an eviction hole only through the byte range the
 //! service's log rows recorded for it, so the service's URL query must return those ranges.
 #![cfg(unix)]

@@ -1,3 +1,7 @@
+/* LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+   SPDX-License-Identifier: AGPL-3.0-only
+   See LICENSE and NOTICE.md in the repository root. */
+
 @layer components {
   /* A banner arrives dim and soft and sharpens into place over the tinted box every banner slot
      already draws, so artwork blooms in as its bytes land instead of popping. Each image reveals

@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 //! Two requests can name one cached file with different addresses: the cache key leaves out what follows the `?` and
 //! reads `%7E` as `~`. A removal keeps such a file while another download uses it. On a bare-metal cache the Epic and
 //! Riot keys take the address as it was requested, so there each address has a file of its own and only the removed

@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 use crate::log_discovery::{discover_log_files, is_listed_file, LogFile};
 use crate::log_purge::{file_identity, FileIdentity};
 use crate::log_reader::open_file_shared_read;

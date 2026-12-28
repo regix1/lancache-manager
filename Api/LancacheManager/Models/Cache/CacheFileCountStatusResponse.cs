@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 namespace LancacheManager.Models;
 
 /// <summary>Status of the background count of the cache files a service removal would delete.</summary>

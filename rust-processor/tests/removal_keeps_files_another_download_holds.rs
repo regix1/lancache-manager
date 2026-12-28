@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 //! A removal deletes the cache files only the removed downloads hold. A file another download of the same
 //! datasource also requested stays, also when the datasource's name is longer than the log rows can store, and
 //! also when Steam has given the removed game's depot to another game since.

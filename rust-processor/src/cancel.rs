@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 /// Cooperative cancellation for Rust binaries via stdin protocol.
 ///
 /// C# writes `CANCEL\n` to the child's stdin (or closes it) to request cooperative stop.

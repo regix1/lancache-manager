@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 //! The cache walk's running count carries the exact bytes walked beside the GB it shows. The GB is
 //! rounded to a tenth, so the manager adds earlier datasources to the exact bytes and rounds once;
 //! adding to the rounded GB is what made the shown count drop between datasources.

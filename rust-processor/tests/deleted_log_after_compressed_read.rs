@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 //! logrotate compresses or deletes a log while an import reads it, or between two imports. The next import
 //! repeats no line and skips none.
 #![cfg(target_os = "linux")]

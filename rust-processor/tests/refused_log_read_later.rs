@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 //! While the status of one log cannot be read, an import names it and does not count past its unread lines,
 //! and once the log answers its lines are imported once. A log that was read to its end already is no error,
 //! and the import does not start over because of it.

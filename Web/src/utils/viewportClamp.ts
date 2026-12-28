@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 /** Menus keep 8px from the viewport edge; popovers and tooltips keep 12. */
 export const MENU_GUTTER_PX = 8;
 export const POPOVER_GUTTER_PX = 12;

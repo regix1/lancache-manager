@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 import { getIntegrationReasonKey } from '../../../types';
 
 /** The i18n key of why a sign-in is refused: the status could not be read, or the server's own reason. */

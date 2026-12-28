@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 //! A service's lines may sit in a log whose status the removal cannot read. The removal then changes no log,
 //! ends as failed and names that log. A removal that fails after it rewrote a log says how many lines it took
 //! from each series.

@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 //! Epic game removal and whole-service cache removal must honor `--newest-log-entry-id` and
 //! reread `late_holders` between deletion batches so cache files requested by downloads logged
 //! after the removal's cut stay on disk while older files are deleted.

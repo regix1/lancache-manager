@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 //! A cache whose files use more than one slice size: every walk that lists an object's slices for
 //! a count or a removal finds the object's slices at each size they are stored at, and a one-size
 //! lookup answers from its first hit.

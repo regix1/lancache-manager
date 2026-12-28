@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 //! A throwaway PostgreSQL schema with the tables `log_processor` writes, and one `log_processor`
 //! run over a log file into it, shared by the ingest integration tests.
 

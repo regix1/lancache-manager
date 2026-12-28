@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 //! logrotate can rename a log in the moment after a purge put the rewritten one in its place. nginx still writes into
 //! the old file, and the old file is gone from the folder, so the requests it logs there are lost unless the program
 //! tells the host how far it read that file.

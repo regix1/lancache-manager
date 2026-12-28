@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 //! `log_service_manager count` goes on without a log the app may not look at or open and names it, so the
 //! person knows which file is missing from the numbers. It fails when nothing else could be counted. A count
 //! is used again only when it read every log and no log changed since it began.

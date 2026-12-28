@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 //! An existing resume file that cannot be read must fail both `cache_purge_log_entries` (leaving
 //! logs untouched) and `log_service_manager count-lines --resume`.
 

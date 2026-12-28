@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 //! An unmapped-files run named for one service label counts and deletes only that label's files,
 //! inside limits sized for that label alone, and reports the other labels as still on disk.
 #![cfg(unix)]

@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 /**
  * A failure drawn in a `role="alert"` box, with a count that moves on every failure. A retry that
  * fails with the same text would otherwise leave React the same element with the same text, so a

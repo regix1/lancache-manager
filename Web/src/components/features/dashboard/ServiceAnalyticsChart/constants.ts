@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 import type { TabId } from './types';
 
 // TabId uses 'hit-ratio' but the i18n keys use 'hitRatio', so the two vocabularies

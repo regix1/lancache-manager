@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 //! nginx and the app share the cache folders and the logs through their owner, group and mode. A clear that
 //! empties a cache folder, and a removal that puts a new log in the place of an old one, must leave all three
 //! as they were, or the other program can no longer write or read there.

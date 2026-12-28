@@ -1,3 +1,7 @@
+/* LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+   SPDX-License-Identifier: AGPL-3.0-only
+   See LICENSE and NOTICE.md in the repository root. */
+
 /* Sign-in service marks and buttons. Google, GitHub, Microsoft and Apple each publish the button
    treatment their mark may sit on, so those colors are the published values rather than theme
    tokens; the theme only decides whether the light or the dark treatment is shown. The shared

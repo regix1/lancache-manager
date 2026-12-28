@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 /**
  * Addresses as typed text. Shared by every surface that lets someone write an address by hand,
  * because they all take the same shape of input: one address or a pasted list of them, separated

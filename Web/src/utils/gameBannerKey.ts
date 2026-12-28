@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 /**
  * Banner key helpers for Blizzard/Riot/Xbox games, which carry no Steam appId or Epic catalog id.
  * Their banner is keyed by the game key (Battle.net product code, Riot patchline, Xbox Store product

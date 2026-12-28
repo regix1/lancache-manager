@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 /** The first rule each account credential breaks, as a translation key, or null when it passes. */
 export interface AccountCredentialErrors {
   username: string | null;

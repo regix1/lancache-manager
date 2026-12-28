@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 //! After a purge the next import goes on where the last one stopped: it reads the lines nobody has read, in
 //! whichever log they are, and no other line.
 #![cfg(target_os = "linux")]

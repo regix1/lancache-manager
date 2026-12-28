@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 /**
  * Detail recovery. After a reload or a reconnect a run card is drawn from its run row alone, which
  * lacks what the per-type events carry: the entity ids that keep a page's buttons busy, the prefill

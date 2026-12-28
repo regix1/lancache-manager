@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 //! An Epic game removal matches purged log lines by URL alone. When the game requested a URL under
 //! both `epic` and `epicgames` and another download requested that URL under `epicgames`, the URL
 //! must stay out of `purge_urls`.

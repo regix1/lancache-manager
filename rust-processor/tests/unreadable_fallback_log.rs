@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 //! The bare-metal catch-all log (`fallback-access.log`) is never imported. While the app may not open
 //! it, an import still ends as completed and names no file, and a log purge that keeps unread lines
 //! still purges the services' logs. An import fails when the only service log is one the app may not open.

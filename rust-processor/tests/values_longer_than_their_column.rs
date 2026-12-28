@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 //! A request can carry a value longer than its column, which the import stores cut to the column's width. The
 //! stored row still stands for that request: reading its line again adds nothing, and a removal takes the
 //! row and the line away like any other.

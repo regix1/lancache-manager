@@ -1,3 +1,7 @@
+// LANCache Manager - Copyright (C) 2025-2026 Regix and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE and NOTICE.md in the repository root.
+
 namespace LancacheManager.Models;
 
 /// <summary>Operation-owned terminal metrics and current structured data-import progress.</summary>
