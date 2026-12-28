@@ -1309,7 +1309,10 @@ public sealed class EpicTokenWriteTests
                 NullLogger<UnifiedOperationTracker>.Instance);
             var state = DispatchProxy.Create<IStateService, RecordingState>();
             State = (RecordingState)(object)state;
-            Services = new ServiceCollection().AddSingleton<IOperationConflictChecker>(OperationConflictTestServices.Create(Tracker, NullLogger<OperationConflictChecker>.Instance)).BuildServiceProvider();
+            Services = new ServiceCollection()
+                .AddSingleton<IOperationConflictChecker>(OperationConflictTestServices.Create(Tracker, NullLogger<OperationConflictChecker>.Instance))
+                .AddSingleton<IHostApplicationLifetime>(new OperationRepairTests.HostLifetime())
+                .BuildServiceProvider();
             Service = new EpicMappingService(
                 NullLogger<EpicMappingService>.Instance,
                 new EpicApiDirectClient(_http, NullLogger<EpicApiDirectClient>.Instance),

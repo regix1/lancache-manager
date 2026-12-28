@@ -453,7 +453,7 @@ public abstract class AuthFileStorageServiceBase<TAuthData, TPersistedAuthData>
     /// </summary>
     public async Task<TAnswer?> RenewIntegrationLoginAsync<TAnswer>(
         IntegrationLease lease,
-        IHostApplicationLifetime? lifetime,
+        IHostApplicationLifetime lifetime,
         Func<TAuthData, string?> account,
         Func<TAuthData, CancellationToken, Task<TAnswer>> send,
         Action<TAuthData, TAnswer> updater,
@@ -462,7 +462,7 @@ public abstract class AuthFileStorageServiceBase<TAuthData, TPersistedAuthData>
         where TAnswer : class
     {
         cancellationToken.ThrowIfCancellationRequested();
-        lifetime?.ApplicationStopping.ThrowIfCancellationRequested();
+        lifetime.ApplicationStopping.ThrowIfCancellationRequested();
         TAuthData login;
         string? sentAccount;
         long releaseVersion;
@@ -483,8 +483,8 @@ public abstract class AuthFileStorageServiceBase<TAuthData, TPersistedAuthData>
         try
         {
             using var limit = new CancellationTokenSource();
-            using CancellationTokenRegistration? stopping =
-                lifetime?.ApplicationStopping.Register(() => limit.CancelAfter(RenewalStopLimit));
+            using CancellationTokenRegistration stopping =
+                lifetime.ApplicationStopping.Register(() => limit.CancelAfter(RenewalStopLimit));
             TAnswer answer = await send(login, limit.Token);
             lock (_lock)
             {

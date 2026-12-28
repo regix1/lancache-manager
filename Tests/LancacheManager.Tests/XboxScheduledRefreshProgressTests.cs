@@ -1635,7 +1635,7 @@ public partial class XboxScheduledRefreshProgressTests
             // Without a daemon the provider stays empty, so ResolveDaemonService returns null.
             var services = new ServiceCollection();
             if (createDaemon is not null) services.AddSingleton(createDaemon(mappingService));
-            if (lifetime is not null) services.AddSingleton(lifetime);
+            services.AddSingleton<IHostApplicationLifetime>(lifetime ?? new OperationRepairTests.HostLifetime());
             var scopeFactory = services.BuildServiceProvider()
                 .GetRequiredService<IServiceScopeFactory>();
 

@@ -687,7 +687,7 @@ public partial class XboxCatalogMappingService
             {
                 return await _authStorage.RenewIntegrationLoginAsync(
                     lease,
-                    scope.ServiceProvider.GetService<IHostApplicationLifetime>(),
+                    scope.ServiceProvider.GetRequiredService<IHostApplicationLifetime>(),
                     auth => auth.Xuid,
                     (auth, cancellationToken) => _authClient.RefreshAccessTokenAsync(auth.RefreshToken!, cancellationToken),
                     (stored, msaToken) =>

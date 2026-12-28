@@ -91,7 +91,7 @@ public partial class EpicMappingService
         {
             return await _authStorage.RenewIntegrationLoginAsync(
                 lease,
-                scope.ServiceProvider.GetService<IHostApplicationLifetime>(),
+                scope.ServiceProvider.GetRequiredService<IHostApplicationLifetime>(),
                 auth => auth.AccountId,
                 (auth, cancellationToken) => _epicApiClient.RefreshTokenAsync(auth.RefreshToken!, cancellationToken),
                 (stored, tokens) =>
