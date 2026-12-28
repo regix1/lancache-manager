@@ -5013,7 +5013,7 @@
       "battlenetNoLogin": "No account login required",
       "riotDescription": "Prefill public Riot CDN content for titles such as League of Legends, Teamfight Tactics and VALORANT.",
       "riotFeature1": "Prefill all products or select specific titles",
-      "riotFeature2": "League of Legends, Teamfight Tactics and VALORANT content",
+      "riotFeature2": "League of Legends, Teamfight Tactics, Legends of Runeterra and VALORANT content",
       "riotFeature3": "Force re-download and cache management",
       "riotNoLogin": "No account login required",
       "xboxDescription": "Prefill your Xbox and Microsoft Store library, pre-downloading game content for the titles in your account.",
@@ -5878,7 +5878,7 @@
         "primaryColor": {
           "label": "Primary Brand Color",
           "description": "Main brand color used throughout",
-          "affects": ["Primary buttons", "Links", "Active states", "Focus rings"]
+          "affects": ["Links", "Active states", "Focus rings"]
         },
         "secondaryColor": {
           "label": "Secondary Brand Color",
@@ -5978,7 +5978,15 @@
         "buttonBg": {
           "label": "Button Background",
           "description": "Primary button fill color",
-          "affects": ["Primary buttons", "Submit buttons", "CTAs"]
+          "affects": [
+            "Primary buttons",
+            "Submit buttons",
+            "CTAs",
+            "Selected segments",
+            "Selected days",
+            "Count badges",
+            "Current sign-in step"
+          ]
         },
         "buttonHover": {
           "label": "Button Hover",
@@ -7302,7 +7310,7 @@
     "garbageCollection": "GARBAGE COLLECTION",
     "collections": "Collections (0 / 1 / 2):",
     "collectionsDesc": "0: Short-lived, 1: Medium-lived, 2: Long-lived objects",
-    "autoRefresh": "Auto-refreshing every 5 seconds | Last updated: {{timestamp}}"
+    "autoRefresh": "Last updated: {{timestamp}}"
   },
   "notifications": {
     "epicGameMappingsUpdated": {

@@ -5008,7 +5008,7 @@
       "battlenetNoLogin": "无需账号登录",
       "riotDescription": "预填充公开的 Riot CDN 内容，例如《英雄联盟》、《云顶之弈》和《无畏契约》等游戏。",
       "riotFeature1": "预填充所有产品或选择特定游戏",
-      "riotFeature2": "《英雄联盟》、《云顶之弈》和《无畏契约》内容",
+      "riotFeature2": "《英雄联盟》、《云顶之弈》、《符文之地传说》和《无畏契约》内容",
       "riotFeature3": "强制重新下载和缓存管理",
       "riotNoLogin": "无需账号登录",
       "xboxDescription": "预填充您的 Xbox 和 Microsoft Store 库，为您账户中的游戏预先下载游戏内容。",
@@ -5871,7 +5871,7 @@
         "primaryColor": {
           "label": "主要品牌色",
           "description": "整个应用中使用的主要品牌色",
-          "affects": ["主要按钮", "链接", "活跃状态", "焦点环"]
+          "affects": ["链接", "活跃状态", "焦点环"]
         },
         "secondaryColor": {
           "label": "次要品牌色",
@@ -5971,7 +5971,15 @@
         "buttonBg": {
           "label": "按钮背景",
           "description": "主要按钮填充色",
-          "affects": ["主要按钮", "提交按钮", "行动号召按钮"]
+          "affects": [
+            "主要按钮",
+            "提交按钮",
+            "行动号召按钮",
+            "选中分段",
+            "选中日期",
+            "计数徽章",
+            "当前登录步骤"
+          ]
         },
         "buttonHover": {
           "label": "按钮悬停",
@@ -7261,7 +7269,7 @@
     "garbageCollection": "垃圾回收",
     "collections": "回收次数（0 / 1 / 2）：",
     "collectionsDesc": "0：短生命周期、1：中生命周期、2：长生命周期对象",
-    "autoRefresh": "每5秒自动刷新 | 最后更新：{{timestamp}}"
+    "autoRefresh": "最后更新：{{timestamp}}"
   },
   "notifications": {
     "epicGameMappingsUpdated": {

@@ -138,7 +138,15 @@ export const colorGroups: ColorGroup[] = [
       {
         key: 'textPlaceholder',
         supportsAlpha: true,
-        pages: []
+        pages: [
+          'dashboard',
+          'downloads',
+          'authenticate',
+          'users',
+          'events',
+          'prefill',
+          'management'
+        ]
       }
     ]
   },
@@ -246,32 +254,88 @@ export const colorGroups: ColorGroup[] = [
       {
         key: 'buttonBg',
         supportsAlpha: true,
-        pages: []
+        pages: [
+          'dashboard',
+          'downloads',
+          'clients',
+          'authenticate',
+          'users',
+          'events',
+          'prefill',
+          'management',
+          'charts'
+        ]
       },
       {
         key: 'buttonHover',
         supportsAlpha: true,
-        pages: ['downloads', 'events']
+        pages: [
+          'dashboard',
+          'downloads',
+          'authenticate',
+          'users',
+          'events',
+          'prefill',
+          'management'
+        ]
       },
       {
         key: 'buttonText',
         supportsAlpha: true,
-        pages: ['dashboard', 'downloads', 'users', 'events', 'prefill', 'management']
+        pages: [
+          'dashboard',
+          'downloads',
+          'clients',
+          'authenticate',
+          'users',
+          'events',
+          'prefill',
+          'management',
+          'charts'
+        ]
       },
       {
         key: 'inputBg',
         supportsAlpha: true,
-        pages: []
+        pages: [
+          'dashboard',
+          'downloads',
+          'clients',
+          'authenticate',
+          'users',
+          'events',
+          'prefill',
+          'management',
+          'charts'
+        ]
       },
       {
         key: 'inputBorder',
         supportsAlpha: true,
-        pages: []
+        pages: [
+          'dashboard',
+          'downloads',
+          'clients',
+          'authenticate',
+          'users',
+          'events',
+          'prefill',
+          'management',
+          'charts'
+        ]
       },
       {
         key: 'inputFocus',
         supportsAlpha: true,
-        pages: []
+        pages: [
+          'dashboard',
+          'downloads',
+          'authenticate',
+          'users',
+          'events',
+          'prefill',
+          'management'
+        ]
       },
       {
         key: 'selectedBg',
@@ -322,7 +386,8 @@ export const colorGroups: ColorGroup[] = [
       },
       {
         key: 'checkboxBorder',
-        supportsAlpha: true // Custom styling, supports alpha
+        supportsAlpha: true, // Custom styling, supports alpha
+        pages: ['downloads', 'management']
       },
       {
         key: 'checkboxBg',
@@ -361,11 +426,13 @@ export const colorGroups: ColorGroup[] = [
       },
       {
         key: 'sliderThumb',
-        supportsAlpha: true
+        supportsAlpha: true,
+        pages: ['management']
       },
       {
         key: 'sliderTrack',
-        supportsAlpha: true
+        supportsAlpha: true,
+        pages: ['management']
       },
       {
         key: 'dragHandleColor',
