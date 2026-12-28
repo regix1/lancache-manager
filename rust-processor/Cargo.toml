@@ -2,6 +2,7 @@
 name = "lancache_processor"
 version = "1.0.0"
 edition = "2021"
+license = "AGPL-3.0-only"
 
 # =============================================================================
 # BINARY EXECUTABLES
