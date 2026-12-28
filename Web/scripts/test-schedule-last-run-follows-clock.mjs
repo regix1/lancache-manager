@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import React from 'react';
-import { hookStore, turns } from './component-hooks.mjs';
-import { elementsIn, withStubs } from './component-tree.mjs';
-import { compileTree, declaredValue, inert, make } from './transpile-module.mjs';
+import { turns } from './component-hooks.mjs';
+import { elementsIn } from './component-tree.mjs';
+import { mountSchedulesSection } from './schedules-section.mjs';
+import { compileTree, make } from './transpile-module.mjs';
 
 /**
  * "Last run" in the list of schedules moves on by itself: one timer runs for the whole list, each
@@ -38,54 +38,19 @@ test('one minute timer moves the last run of every row and ends with the page', 
     stop(timer);
   });
 
-  const { hooks, draw, unmount } = hookStore();
-  const same = { t: (key) => key, notifyError: () => undefined };
-  const loading = { isLoading: false, setLoading: () => undefined, markLoaded: () => undefined };
-  const Section = make(
-    `${SCHEDULES}/SchedulesSection.tsx`,
-    'SchedulesSection',
-    withStubs(
-      `${SCHEDULES}/SchedulesSection.tsx`,
-      {
-        React: { ...React, ...hooks },
-        ...hooks,
-        memo: React.memo,
-        useMinuteClock: make('src/hooks/useMinuteClock.ts', 'useMinuteClock', hooks),
-        useTranslation: () => same,
-        useScheduleDisplayModes: () => ({ defaultMode: 'full' }),
-        useManagerLoading: () => loading,
-        useOptimisticPending: () => ({
-          isPending: () => false,
-          markStarting: () => undefined,
-          clearPending: () => undefined
-        }),
-        useSignalR: () => ({ on: () => undefined, off: () => undefined, isConnected: true }),
-        useNotifications: () => ({ addNotification: () => undefined, runs: [] }),
-        useNotifySuccess: () => ({ notifySuccess: () => undefined }),
-        useErrorHandler: () => same,
-        usePicsProgress: () => ({
-          progress: null,
-          isLoading: false,
-          refreshProgress: async () => undefined,
-          updateProgress: () => undefined
-        }),
-        useSteamWebApiStatus: () => ({ status: null }),
-        useSetupStatus: () => ({ setupStatus: null, isSetupStatusKnown: false }),
-        useReconnectRefetch: () => undefined,
-        readSchedules: declaredValue(`${SCHEDULES}/types.ts`, 'readSchedules'),
-        ApiService: {
-          getSchedules: async () => [schedule('logProcessing'), schedule('cacheSnapshot')]
-        }
-      },
-      () => inert()
-    )
-  );
+  const translate = (key) => key;
+  const { draw, unmount } = mountSchedulesSection((hooks) => ({
+    useMinuteClock: make('src/hooks/useMinuteClock.ts', 'useMinuteClock', hooks),
+    ApiService: {
+      getSchedules: async () => [schedule('logProcessing'), schedule('cacheSnapshot')]
+    }
+  }));
   const rows = () =>
-    elementsIn(
-      draw(() => Section({ isAdmin: true })),
-      () => undefined
-    ).filter(({ type, props }) => props.service && type?.$$typeof === Symbol.for('react.memo'));
-  const lastRuns = () => rows().map(({ props }) => formatLastRun(props.service.lastRunUtc, same.t));
+    elementsIn(draw(), () => undefined).filter(
+      ({ type, props }) => props.service && type?.$$typeof === Symbol.for('react.memo')
+    );
+  const lastRuns = () =>
+    rows().map(({ props }) => formatLastRun(props.service.lastRunUtc, translate));
 
   rows();
   await turns(4);

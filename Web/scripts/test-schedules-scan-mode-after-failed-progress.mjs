@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import React from 'react';
-import { hookStore, quietConsole, turns } from './component-hooks.mjs';
-import { elementsIn, withStubs } from './component-tree.mjs';
+import { quietConsole, turns } from './component-hooks.mjs';
+import { elementsIn } from './component-tree.mjs';
 import { mountProgress, running } from './pics-step.mjs';
+import { mountSchedulesSection } from './schedules-section.mjs';
 import { reply } from './sign-out-auth-service.mjs';
-import { bindLifted, declaredValue, inert, liftConstArrow, make } from './transpile-module.mjs';
+import { bindLifted, liftConstArrow } from './transpile-module.mjs';
 
 /**
  * The Schedules page restores a cached `pics_progress_cache` entry on reload. Until a fresh
@@ -37,53 +37,17 @@ const DEPOT_SCHEDULE = {
 
 const mountSchedulesOverProgress = (cachedProgress) => {
   const progress = mountProgress(cachedProgress);
-  const { hooks, draw, unmount: unmountSchedules } = hookStore();
-  const managerLoading = {
-    isLoading: false,
-    setLoading: () => undefined,
-    markLoaded: () => undefined
-  };
-  const errorHandler = { notifyError: () => undefined };
-  const Section = make(
-    SCHEDULES,
-    'SchedulesSection',
-    withStubs(
-      SCHEDULES,
-      {
-        React: { ...React, ...hooks },
-        ...hooks,
-        memo: React.memo,
-        useTranslation: () => ({ t: (key) => key }),
-        useScheduleDisplayModes: () => ({ defaultMode: 'full' }),
-        useMockMode: () => ({ mockMode: false }),
-        useManagerLoading: () => managerLoading,
-        useOptimisticPending: () => ({
-          isPending: () => false,
-          markStarting: () => undefined,
-          clearPending: () => undefined
-        }),
-        useSignalR: () => ({ on: () => undefined, off: () => undefined, isConnected: true }),
-        useNotifications: () => ({ addNotification: () => undefined, runs: [] }),
-        useNotifySuccess: () => ({ notifySuccess: () => undefined }),
-        useErrorHandler: () => errorHandler,
-        usePicsProgress: () => progress.shown(),
-        useSteamWebApiStatus: () => ({ status: { isFullyOperational: true } }),
-        useSetupStatus: () => ({ setupStatus: { isCompleted: true }, isSetupStatusKnown: true }),
-        useReconnectRefetch: () => undefined,
-        readSchedules: declaredValue(
-          'src/components/features/management/schedules/types.ts',
-          'readSchedules'
-        ),
-        getErrorMessage: (error) => String(error),
-        isUnansweredError: () => false,
-        ApiService: { getSchedules: async () => [DEPOT_SCHEDULE] }
-      },
-      () => inert()
-    )
-  );
+  const webApiStatus = { status: { isFullyOperational: true } };
+  const setupStatus = { setupStatus: { isCompleted: true }, isSetupStatusKnown: true };
+  const { draw, unmount: unmountSchedules } = mountSchedulesSection({
+    usePicsProgress: () => progress.shown(),
+    useSteamWebApiStatus: () => webApiStatus,
+    useSetupStatus: () => setupStatus,
+    ApiService: { getSchedules: async () => [DEPOT_SCHEDULE] }
+  });
   const render = () => {
     progress.shown();
-    return draw(() => Section({ isAdmin: true }));
+    return draw();
   };
   const readIncrementalRequirement = () => {
     const tree = render();

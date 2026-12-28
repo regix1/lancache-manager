@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import React from 'react';
-import { hookStore, turns } from './component-hooks.mjs';
-import { elementsIn, withStubs } from './component-tree.mjs';
+import { turns } from './component-hooks.mjs';
+import { elementsIn } from './component-tree.mjs';
 import { deferred } from './login-hook-drivers.mjs';
-import { declaredValue, inert, make, ordersOf } from './transpile-module.mjs';
+import { mountSchedulesSection } from './schedules-section.mjs';
+import { ordersOf } from './transpile-module.mjs';
 
 /**
  * A change on a Schedules page row (custom schedule, run on startup, notification mode,
@@ -14,7 +14,6 @@ import { declaredValue, inert, make, ordersOf } from './transpile-module.mjs';
  * change arrive.
  */
 
-const SCHEDULES = 'src/components/features/management/schedules/SchedulesSection.tsx';
 const KEY = 'gameDetection';
 
 const saved = {
@@ -75,7 +74,6 @@ const CHANGES = [
 
 /** The Schedules page with every schedules read and every save held until the test answers it. */
 const mountSchedules = () => {
-  const { hooks, draw, unmount } = hookStore();
   const page = { reads: [], saves: [], refetch: null };
   const held = (list) => () => {
     const answer = deferred();
@@ -83,69 +81,23 @@ const mountSchedules = () => {
     return answer.promise;
   };
   const save = held(page.saves);
-  const translate = (key) => key;
-  const managerLoading = {
-    isLoading: false,
-    setLoading: () => undefined,
-    markLoaded: () => undefined
-  };
-  const errorHandler = { notifyError: () => undefined };
-  const Section = make(
-    SCHEDULES,
-    'SchedulesSection',
-    withStubs(
-      SCHEDULES,
-      {
-        React: { ...React, ...hooks },
-        ...hooks,
-        memo: React.memo,
-        useTranslation: () => ({ t: translate }),
-        useScheduleDisplayModes: () => ({ defaultMode: 'full' }),
-        useMockMode: () => ({ mockMode: false }),
-        useManagerLoading: () => managerLoading,
-        useOptimisticPending: () => ({
-          isPending: () => false,
-          markStarting: () => undefined,
-          clearPending: () => undefined
-        }),
-        useSignalR: () => ({ on: () => undefined, off: () => undefined, isConnected: true }),
-        useNotifications: () => ({ addNotification: () => undefined, runs: [] }),
-        useNotifySuccess: () => ({ notifySuccess: () => undefined }),
-        useErrorHandler: () => errorHandler,
-        usePicsProgress: () => ({
-          progress: null,
-          isLoading: false,
-          refreshProgress: async () => undefined,
-          updateProgress: () => undefined
-        }),
-        useSteamWebApiStatus: () => ({ status: null }),
-        useSetupStatus: () => ({ setupStatus: null, isSetupStatusKnown: false }),
-        useReconnectRefetch: (_connected, refetch) => {
-          page.refetch = refetch;
-        },
-        readSchedules: declaredValue(
-          'src/components/features/management/schedules/types.ts',
-          'readSchedules'
-        ),
-        getErrorMessage: (error) => String(error),
-        isUnansweredError: () => false,
-        ApiService: {
-          getSchedules: held(page.reads),
-          setScheduleCustomSchedule: save,
-          setScheduleRunOnStartup: save,
-          setScheduleNotificationMode: save,
-          setScheduleNotificationDisplayMode: save,
-          clearScheduleNotificationDisplayMode: save,
-          setScheduleScanMode: save
-        }
-      },
-      () => inert()
-    )
-  );
-  const shown = () => draw(() => Section({ isAdmin: true }));
+  const { draw, unmount } = mountSchedulesSection({
+    useReconnectRefetch: (_connected, refetch) => {
+      page.refetch = refetch;
+    },
+    ApiService: {
+      getSchedules: held(page.reads),
+      setScheduleCustomSchedule: save,
+      setScheduleRunOnStartup: save,
+      setScheduleNotificationMode: save,
+      setScheduleNotificationDisplayMode: save,
+      clearScheduleNotificationDisplayMode: save,
+      setScheduleScanMode: save
+    }
+  });
   const row = () =>
-    elementsIn(shown(), () => undefined).find((el) => el.props?.service?.key === KEY);
-  return { page, shown, row, unmount };
+    elementsIn(draw(), () => undefined).find((el) => el.props?.service?.key === KEY);
+  return { page, shown: draw, row, unmount };
 };
 
 test('a schedules read out before a row change never draws the old value while the save is out', async () => {
