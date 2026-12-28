@@ -172,6 +172,12 @@ public sealed class ExternalSignInService
                 await _accessService.FinishOwedAccountForgetsAsync();
                 if (!_accessService.IdentityStillAllowed(settings, issuer, subject, accountId))
                 {
+                    // Remove the link GetOrCreateAccountId wrote before returning, matching the later !stillAllowed path.
+                    OidcSettings? current = _accessService.GetLoginSettings(settings.Id, setup: false);
+                    if (current is null || current.AccountIds.ContainsValue(accountId))
+                    {
+                        _accessService.ForgetAccounts([accountId]);
+                    }
                     return null;
                 }
                 settings = _accessService.GetLoginSettings(settings.Id, setup: false) ?? settings;
