@@ -229,7 +229,7 @@ public sealed partial class CacheScanDetectionPhaseTests
             incremental))!.Value;
         OperationInfo terminal = await run.WaitForTerminalAsync(id).WaitAsync(TimeSpan.FromSeconds(10));
         await run.WaitForCompletedRepairAsync(id);
-        await run.WaitForWorkerAsync();
+        await GameDetectionVisibilityRaceTests.WaitForWorkerAsync(run.Detection);
         return (terminal, run.Notifications.Events.Count(sent => sent.Event == SignalREvents.PrefillCacheChanged));
     }
 

@@ -99,7 +99,7 @@ public sealed class ForceStoppedDetectionSummaryTests
             new RunNotice(NotificationMode.All, RunTrigger.Manual),
             incremental: true))!.Value;
 
-        Assert.Equal(id, await run.WaitForWorkerAsync());
+        Assert.Equal(id, await GameDetectionVisibilityRaceTests.WaitForWorkerAsync(run.Detection));
 
         Assert.True(intercepted);
         Assert.True(forceKilled);
@@ -192,7 +192,7 @@ public sealed class ForceStoppedDetectionSummaryTests
             new RunNotice(NotificationMode.All, RunTrigger.Manual),
             incremental: true))!.Value;
 
-        Assert.Equal(id, await run.WaitForWorkerAsync());
+        Assert.Equal(id, await GameDetectionVisibilityRaceTests.WaitForWorkerAsync(run.Detection));
 
         SignalRNotifications.GameDetectionComplete complete = await completedEvent.Task.WaitAsync(Bound);
         Assert.True(canceled);

@@ -140,12 +140,7 @@ public class GameDetectionVisibilityRaceTests
         var stale = new RunNotice(NotificationMode.Silent, RunTrigger.Scheduled);
         var staleId = await ctx.Service.StartDetectionAsync(stale, incremental: true);
         Assert.NotNull(staleId);
-        var current = ((Guid, Task)?)typeof(GameCacheDetectionService)
-            .GetField("_currentDetectionTask", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .GetValue(ctx.Service);
-        Assert.NotNull(current);
-        Assert.Equal(staleId!.Value, current.Value.Item1);
-        await current.Value.Item2;
+        Assert.Equal(staleId!.Value, await WaitForWorkerAsync(ctx.Service));
 
         // A visible manual start arrives; its stale-cleanup pass completes the abandoned silent run.
         var visible = new RunNotice(NotificationMode.All, RunTrigger.Manual);
@@ -156,6 +151,17 @@ public class GameDetectionVisibilityRaceTests
         Assert.True(ctx.Notifications.Completed(staleId.Value));
         Assert.Same(stale, ctx.Tracker.NoticeOf(staleId.Value));
         Assert.Same(visible, ctx.Tracker.NoticeOf(newId!.Value));
+    }
+
+    /// <summary>Waits until the task of the detection started last has ended, and returns that run's id.</summary>
+    internal static async Task<Guid> WaitForWorkerAsync(GameCacheDetectionService detection)
+    {
+        (Guid OperationId, Task Worker)? detectionTask = ((Guid, Task)?)typeof(GameCacheDetectionService)
+            .GetField("_currentDetectionTask", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .GetValue(detection);
+        Assert.NotNull(detectionTask);
+        await detectionTask.Value.Worker.WaitAsync(TimeSpan.FromSeconds(10));
+        return detectionTask.Value.OperationId;
     }
 
     [Fact]
@@ -656,17 +662,6 @@ public class GameDetectionVisibilityRaceTests
                 await Task.Delay(25);
             }
             return Repairs.Tracker.GetOperation(operationId)!;
-        }
-
-        /// <summary>Waits until the task of the detection started last has ended, and returns that run's id.</summary>
-        public async Task<Guid> WaitForWorkerAsync()
-        {
-            (Guid OperationId, Task Worker)? detectionTask = ((Guid, Task)?)typeof(GameCacheDetectionService)
-                .GetField("_currentDetectionTask", BindingFlags.Instance | BindingFlags.NonPublic)!
-                .GetValue(Detection);
-            Assert.NotNull(detectionTask);
-            await detectionTask.Value.Worker.WaitAsync(TimeSpan.FromSeconds(10));
-            return detectionTask.Value.OperationId;
         }
 
         public async Task<OperationRepair> WaitForCompletedRepairAsync(Guid operationId)
